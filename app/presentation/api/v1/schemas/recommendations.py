@@ -125,11 +125,12 @@ class TodayContextResponse(BaseModel):
 
 
 class AppliedContextResponse(BaseModel):
-    """BE#78 — echoes the context override that shaped this refresh, so FE can
-    explain why the outfit changed."""
+    """The override applied to this recommendation. Free text is only echoed on submission."""
 
     override_text: str | None = None
     constraints: list[str] = []
+    source: Literal["chip", "free_text"] | None = None
+    chip_id: str | None = None
 
 
 class ResurfaceInsightResponse(BaseModel):

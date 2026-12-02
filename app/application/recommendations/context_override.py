@@ -16,6 +16,8 @@ session-scoped (applied to one generation), never persisted as a preference.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from typing import Literal
 
 from app.application.ports.llm import LlmPort
 
@@ -96,15 +98,44 @@ async def constraints_from_text(text: str | None, llm: LlmPort | None) -> list[s
     return _dedupe([t for t in raw if isinstance(t, str)])
 
 
-async def resolve_constraints(
+@dataclass(frozen=True)
+class AppliedOverride:
+    constraints: list[str]
+    chip_id: str | None = None
+
+    @property
+    def source(self) -> Literal["chip", "free_text"]:
+        return "chip" if self.chip_id is not None else "free_text"
+
+    def provenance(self) -> dict[str, str]:
+        if self.chip_id is None:
+            return {"source": "free_text"}
+        return {"source": "chip", "chip_id": self.chip_id}
+
+    @classmethod
+    def from_snapshot(cls, snapshot: dict[str, object]) -> AppliedOverride | None:
+        origin = snapshot.get("override")
+        constraints = snapshot.get("constraints")
+        if not isinstance(origin, dict) or not isinstance(constraints, list) or not constraints:
+            return None
+        if not all(isinstance(token, str) and token in CONSTRAINT_TAXONOMY for token in constraints):
+            return None
+        chip = origin.get("chip_id")
+        if origin.get("source") == "chip" and isinstance(chip, str) and chip in CHIP_CONSTRAINTS:
+            return cls(constraints, chip)
+        if origin.get("source") == "free_text" and chip is None:
+            return cls(constraints)
+        return None
+
+
+async def resolve_override(
     chip_id: str | None, text: str | None, source: str | None, llm: LlmPort | None
-) -> list[str]:
-    """Combine chip + free-text constraints. A chip is authoritative and cheap;
-    free text is only LLM-parsed when there's no chip (source == 'free_text' or
-    no chip_id), keeping the common chip path off the LLM entirely."""
+) -> AppliedOverride | None:
+    """A recognised chip wins. Only an eligible free-text request uses the LLM."""
     chip = constraints_from_chip(chip_id)
     if chip:
-        return chip
+        return AppliedOverride(chip, chip_id)
     if source == "chip":
-        return []
-    return await constraints_from_text(text, llm)
+        return None
+    constraints = await constraints_from_text(text, llm)
+    return AppliedOverride(constraints) if constraints else None

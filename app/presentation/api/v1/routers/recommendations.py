@@ -25,7 +25,7 @@ from app.application.outfits.scoring.dynamic import compute_dynamic_scores
 from app.application.outfits.wear import WearOutfit
 from app.application.outfits.wear_feedback import WearFeedback, WearFeedbackDetails
 from app.application.recommendations.background import schedule_today_recompute
-from app.application.recommendations.context_override import EXCLUDE_DRESS, resolve_constraints
+from app.application.recommendations.context_override import EXCLUDE_DRESS, AppliedOverride, resolve_override
 from app.application.recommendations.feasibility import (
     OPTIONAL_SHOES_GUIDANCE,
     complete_stored_outfits,
@@ -385,6 +385,11 @@ async def today_response(
     identity = _recommendation_identity(daily)
     status = daily.status
     context = daily.context_json if isinstance(daily.context_json, dict) else {}
+    applied = (
+        AppliedOverride.from_snapshot(context)
+        if daily.recommendation_date == today and get_settings().ENABLE_CONTEXT_OVERRIDES
+        else None
+    )
     constraints = context.get("constraints")
     allow_dress = not (isinstance(constraints, list) and EXCLUDE_DRESS in constraints)
     outfits = sorted(daily.outfits, key=lambda o: o.rank_order)
@@ -431,6 +436,10 @@ async def today_response(
         guidance_text=guidance,
         outfits=enriched,
         context=_build_context_response(daily.context_json),
+        applied_context=(
+            AppliedContextResponse(constraints=applied.constraints, source=applied.source, chip_id=applied.chip_id)
+            if applied is not None else None
+        ),
     )
 
 
@@ -632,6 +641,7 @@ async def get_today_recommendation(
         timezone_name=settings.timezone or app_settings.DEFAULT_TIMEZONE,
         reasoning=get_settings().ENABLE_TODAY_REASONING,
         vision_style=get_settings().ENABLE_VISION_STYLE_LEARNING,
+        context_overrides=app_settings.ENABLE_CONTEXT_OVERRIDES,
     )
     # A slow pre-adoption/deletion request may still fill its old cache key.
     # Namespace by durable state so subsequent reads cannot consume that fill.
@@ -778,21 +788,17 @@ async def refresh_today(
     # constraints; emit the signal and echo applied_context. Flag-gated and only
     # when an override is present, so legacy refresh stays unchanged.
     override = payload.context_override if payload else None
-    context_constraints: list[str] = []
-    applied_context: AppliedContextResponse | None = None
+    applied: AppliedOverride | None = None
     if override is not None and get_settings().ENABLE_CONTEXT_OVERRIDES:
-        context_constraints = await resolve_constraints(
+        applied = await resolve_override(
             override.chip_id, override.text, override.source, llm_service()
         )
-        if not context_constraints:
+        if applied is None:
             raise FriendlyException(
                 error_codes.VALIDATION_ERROR,
                 "context override could not be applied",
                 status_code=422,
             )
-        applied_context = AppliedContextResponse(
-            override_text=override.text, constraints=context_constraints
-        )
 
     daily = await refresh_today_recommendation(
         current_user.id,
@@ -800,7 +806,7 @@ async def refresh_today(
         style_repo,
         target_date=target_date,
         scene=scene,
-        context_constraints=context_constraints,
+        applied_override=applied,
     )
     # Re-fetch with eager-loaded outfits + items so today_response can
     # build the response without triggering lazy loads when Pydantic
@@ -814,17 +820,14 @@ async def refresh_today(
             status_code=500,
         )
     daily = refreshed
-    if applied_context is not None:
+    if applied is not None:
         await IngestRecommendationEvent(repository).execute(
             current_user.id,
             event_type=RecommendationEventType.CONTEXT_OVERRIDE_SUBMITTED.value,
             signal_strength="medium",
             source_surface="today",
             recommendation_id=daily.id,
-            metadata={
-                "chip_id": override.chip_id if override else None,
-                "constraints": context_constraints,
-            },
+            metadata={**applied.provenance(), "constraints": applied.constraints},
         )
 
     # Drop every cached date/scene/flag variant so all consumers see this revision.
@@ -838,7 +841,9 @@ async def refresh_today(
         scene,
         current_time=local_now.time(),
     )
-    today_data.applied_context = applied_context
+    if today_data.applied_context is not None and override is not None:
+        # Preserve the submission echo. Only provenance is stored or returned on subsequent reads.
+        today_data.applied_context.override_text = override.text
     return ResponseModel(data=today_data)
 
 

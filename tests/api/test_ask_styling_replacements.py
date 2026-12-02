@@ -96,7 +96,16 @@ async def test_self_replacement_never_writes_and_a_real_edit_is_replayable(
         assert after != before
         replay = await client.post(endpoint, json=edit)
         assert replay.status_code == 200 and replay.json() == result
+        collision = await client.post(endpoint, json={**request(spare, spare), "request_id": edit["request_id"]})
+        assert collision.status_code == 409 and "request_id" in collision.json()["message"]
         assert await _saved_designs(db_session, user_id) == after
+        if entrypoint == "ask":
+            locked = await client.post(endpoint, json={
+                "expected_revision": result["revision"], "request_id": str(uuid.uuid4()), "locked_item_ids": [spare],
+            })
+            assert locked.status_code == 200, locked.text
+            assert locked.json()["constraints"]["locked_item_ids"] == [spare]
+            assert locked.json()["outfit"]["items"] == new_outfit["items"]
 
 
 async def test_previously_accepted_self_edit_replays_its_saved_revision(
