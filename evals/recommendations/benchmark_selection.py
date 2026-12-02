@@ -55,6 +55,8 @@ async def compare(baseline: ModuleType, n: int, samples: int) -> None:
 
     old, new = (statistics.median(group) for group in measurements)
     print(f"| {len(wardrobe)} | {len(pool)} | {samples} | {old:.2f} | {new:.2f} | {old / new:.2f}× | {matched} |")
+    if not matched:
+        raise AssertionError(f"Selection changed on the {len(wardrobe)}-item wardrobe")
 
 
 async def main() -> None:
