@@ -107,6 +107,7 @@ jobs:
         run: make recommendation-eval
       - name: Compare selection on ranking performance PRs
         if: github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'perf:')
+        shell: bash
         run: |
           engine=app/application/recommendations/engine.py
           if git diff --quiet HEAD^1 HEAD -- "$engine"; then exit 0; fi
