@@ -95,6 +95,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
@@ -103,6 +105,13 @@ jobs:
         run: uv sync --group dev --frozen
       - name: Run deterministic recommendation eval
         run: make recommendation-eval
+      - name: Compare selection on ranking performance PRs
+        if: github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'perf:')
+        run: |
+          engine=app/application/recommendations/engine.py
+          if git diff --quiet HEAD^1 HEAD -- "$engine"; then exit 0; fi
+          git show "HEAD^1:$engine" > "$RUNNER_TEMP/base_engine.py"
+          uv run python -m evals.recommendations.benchmark_selection "$RUNNER_TEMP/base_engine.py" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload recommendation eval report
         if: always()
         uses: actions/upload-artifact@v4

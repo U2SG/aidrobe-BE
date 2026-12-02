@@ -75,9 +75,33 @@ async def test_full_results_match_rebuilding_lookup_with_duplicates_ties_and_rep
     assert await current.generate(wardrobe, **options) == expected
 
 
+@pytest.mark.parametrize("last_category, expected", [("bottom", "other"), ("top", "t")])
+async def test_last_record_for_a_duplicate_id_decides_which_main_slot_is_already_taken(
+    monkeypatch: pytest.MonkeyPatch, last_category: str, expected: str,
+) -> None:
+    first_category = "top" if last_category == "bottom" else "bottom"
+    wardrobe = [garment("x", first_category), garment("x", last_category), garment("t", "top"),
+                garment("other", "top"), garment("s", "shoes")]
+    pool = [candidate("safe", ["x", "t", "s"]), candidate("fast", ["t", "s"]), candidate("fast", ["other", "s"])]
+    engine = RecommendationEngine()
+    monkeypatch.setattr(engine, "_build_candidates", AsyncMock(return_value=(pool, [], False)))
+    result = await engine.generate(wardrobe)
+    assert [outfit.item_ids for outfit in result.outfits] == [["x", "t", "s"], [expected, "s"]]
+
+
+async def test_scoring_uses_the_items_in_the_combo_when_other_garments_share_their_ids() -> None:
+    wardrobe = [garment("x", "top"), garment("y", "bottom"), garment("s", "shoes"),
+                garment("x", "outerwear"), garment("y", "dress")]
+    result = await RecommendationEngine().generate(wardrobe, recent_worn_main_item_ids={"x"})
+    scores = [entry.score_breakdown["freshness_score"] for entry in result.candidates
+              if entry.item_ids == ["x", "y", "s"]]
+    assert scores == [0.3, 0.3, 0.3]
+
+
 @pytest.mark.parametrize("ids", [[], ["s"], ["missing"]])
-async def test_empty_noncore_and_unknown_ids_keep_existing_lookup_behavior(monkeypatch: pytest.MonkeyPatch,
-                                                                           ids: list[str]) -> None:
+async def test_empty_noncore_and_unknown_ids_keep_existing_lookup_behavior(
+    monkeypatch: pytest.MonkeyPatch, ids: list[str],
+) -> None:
     wardrobe = [garment("t", "top"), garment("b", "bottom"), garment("s", "shoes")]
     pool = [candidate("safe", ids)]
     engine = RecommendationEngine()
