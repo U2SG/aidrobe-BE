@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -15,6 +15,7 @@ from app.infrastructure.persistence.models.ask_conversation import AskConversati
 from app.infrastructure.persistence.models.recommendation import DailyRecommendation, Outfit, OutfitItem
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.infrastructure.persistence.session import get_db_session
+from app.presentation.api.v1.routers import recommendations
 from tests.api.test_designer_sessions import _setup
 
 
@@ -51,8 +52,10 @@ async def test_self_replacement_never_writes_and_a_real_edit_is_replayable(
             endpoint = f"/v1/ask/conversations/{styling['conversation_id']}/outfit-revisions"
         else:
             # A normal daily has no conversation. An invalid edit must not open one.
+            now = datetime(2026, 7, 1, 9, tzinfo=UTC)
+            monkeypatch.setattr(recommendations, "utc_now", lambda: now)
             await RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session)).generate_for_user(
-                user_id, date.today(), "nightly",
+                user_id, now.date(), "nightly",
             )
             today = await client.get("/v1/recommendations/today")
             assert today.status_code == 200, today.text
