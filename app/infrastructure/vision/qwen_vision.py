@@ -10,6 +10,7 @@ from app.application.ports.vision import StyleAnalysis, VisionResult
 from app.common.garment_materials import GARMENT_MATERIALS
 from app.common.locale import DEFAULT_LOCALE, resolve_locale
 from app.config.settings import Settings
+from app.infrastructure.llm.qwen_llm import _thinking_off
 from app.infrastructure.storage.source_image import image_data_uri, load_source_bytes
 
 # Human-readable language names per locale for the prompt instruction. zh-CN
@@ -249,6 +250,7 @@ class QwenVision:
                 }
             ],
             "response_format": {"type": "json_object"},
+            **_thinking_off(self.settings.QWEN_VISION_MODEL),
         }
         headers = {
             "Authorization": f"Bearer {self.settings.QWEN_API_KEY}",
@@ -395,6 +397,7 @@ class QwenVision:
                 }
             ],
             "response_format": {"type": "json_object"},
+            **_thinking_off(self.settings.QWEN_VISION_MODEL),
         }
         if temperature is not None:
             payload["temperature"] = temperature

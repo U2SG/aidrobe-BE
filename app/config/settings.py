@@ -36,8 +36,9 @@ class Settings(BaseSettings):
     VISION_MAX_CALLS_PER_USER_HOUR: int = 60
     VISION_TIMEOUT_SECONDS: float = 10.0
     QWEN_API_KEY: str | None = None
-    # qwen-vl-max and qwen-turbo were retired on DashScope (model_not_found, 2026-11).
-    QWEN_VISION_MODEL: str = "qwen3-vl-plus"
+    # qwen-vl-max and qwen-turbo were retired on DashScope (model_not_found, 2026-11);
+    # qwen3-vl-plus retires 2027-03-01 (Model Studio notice 118917, successor qwen3.8-flash).
+    QWEN_VISION_MODEL: str = "qwen3.8-flash"
     QWEN_VISION_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
     # wanx image edit (V4 OOTD poster) — async ImageSynthesis API, same
     # DashScope key as vision. Background-only mask repaint keeps the
