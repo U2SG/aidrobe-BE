@@ -9,7 +9,7 @@ regardless of the flag so flipping it back is a clean rollback.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -185,6 +185,14 @@ async def ask(
     )
 
 
+async def _history_display_settings(session: AsyncSession, user_id: uuid.UUID) -> tuple[str | None, date]:
+    row = (await session.execute(
+        select(UserSettings.locale, UserSettings.timezone).where(UserSettings.user_id == user_id)
+    )).one_or_none()
+    locale, timezone = row if row is not None else (None, None)
+    return locale, local_datetime(utc_now(), timezone, get_settings().DEFAULT_TIMEZONE).date()
+
+
 @router.get("/history", response_model=list[AskHistoryItem])
 async def ask_history(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -214,9 +222,7 @@ async def ask_history(
     all_refs: list[str] = []
     for row in rows:
         all_refs.extend(str(ref) for ref in (row.item_refs or []))
-    settings_locale = await session.scalar(
-        select(UserSettings.locale).where(UserSettings.user_id == current_user.id)
-    )
+    settings_locale, action_date = await _history_display_settings(session, current_user.id)
     snapshots = await build_item_ref_snapshots(
         session, current_user.id, all_refs, settings_locale=settings_locale
     )
@@ -249,7 +255,7 @@ async def ask_history(
                 item_ref_snapshots=_to_schema(row_snaps),
                 created_at=row.created_at,
                 trip_intent=_trip_intent_from_context(row.context),
-                styling=await _styling_from_metadata(session, current_user.id, row.context),
+                styling=await _styling_from_metadata(session, current_user.id, row.context, action_date),
                 design_brief=_brief_from_metadata(row.context),
             )
         )
@@ -257,7 +263,7 @@ async def ask_history(
 
 
 async def _styling_from_metadata(
-    session: AsyncSession, user_id: uuid.UUID, metadata: dict[str, object] | None,
+    session: AsyncSession, user_id: uuid.UUID, metadata: dict[str, object] | None, action_date: date,
 ) -> StylingResponse | None:
     if not get_settings().ENABLE_DESIGNER_SESSIONS:
         return None
@@ -269,7 +275,7 @@ async def _styling_from_metadata(
     except ValueError:
         return None
     revision = await StylingService(session, user_id).get_revision(revision_id)
-    return await render_styling(session, user_id, revision)
+    return await render_styling(session, user_id, revision, action_date=action_date)
 
 
 def _brief_from_metadata(metadata: dict[str, object] | None) -> DesignBrief | None:
@@ -307,7 +313,7 @@ async def get_conversation(
         AskSession.id.in_(session_ids), AskSession.user_id == current_user.id,
     ))) if session_ids else []
     by_session = {turn.id: turn for turn in turns}
-    settings_locale = await session.scalar(select(UserSettings.locale).where(UserSettings.user_id == current_user.id))
+    settings_locale, action_date = await _history_display_settings(session, current_user.id)
     snapshots = await build_item_ref_snapshots(
         session, current_user.id, [str(ref) for turn in turns for ref in (turn.item_refs or [])],
         settings_locale=settings_locale,
@@ -322,7 +328,7 @@ async def get_conversation(
         restored.append(AskConversationMessage(
             id=message.id, ask_session_id=message.ask_session_id, role=message.role,
             content=message.content, created_at=message.created_at,
-            styling=await _styling_from_metadata(session, current_user.id, message.message_metadata),
+            styling=await _styling_from_metadata(session, current_user.id, message.message_metadata, action_date),
             design_brief=_brief_from_metadata(message.message_metadata),
             item_refs=refs, item_ref_snapshots=_to_schema([by_item[ref] for ref in refs if ref in by_item]),
             trip_intent=_trip_intent_from_context(turn.context) if turn is not None else None,
@@ -339,7 +345,8 @@ async def get_conversation(
     return AskConversationResponse(
         conversation_id=conversation.id, title=conversation.title,
         styling=(
-            await render_styling(session, current_user.id, current) if settings.ENABLE_DESIGNER_SESSIONS else None
+            await render_styling(session, current_user.id, current, action_date=action_date)
+            if settings.ENABLE_DESIGNER_SESSIONS else None
         ),
         design_brief=service.brief(conversation, current) if settings.ENABLE_DESIGNER_SESSIONS else None,
         packing_list=render_packing_list(packing_list) if packing_list is not None else None,
@@ -390,7 +397,7 @@ async def adopt_styling(
         day=payload.date, default_day=local_today,
     )
     await invalidate_daily_recommendation_cache(redis_client, current_user.id)
-    result = await render_styling(session, current_user.id, revision)
+    result = await render_styling(session, current_user.id, revision, action_date=local_today)
     assert result is not None
     return result
 

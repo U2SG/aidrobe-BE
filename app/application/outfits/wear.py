@@ -19,7 +19,7 @@ class WearOutfit:
 
     async def execute(
         self, outfit_id: uuid.UUID, user_id: uuid.UUID, worn_date: date
-    ) -> WearHistory:
+    ) -> tuple[WearHistory, bool]:
         # Contract: get_outfit_for_user MUST eagerly load `outfit.items`
         # (selectinload). Lazy-load here would raise MissingGreenlet under async.
         outfit = await self.repository.get_outfit_for_user(outfit_id, user_id)
@@ -38,7 +38,7 @@ class WearOutfit:
         )
 
         if not inserted:
-            return wear_history
+            return wear_history, False
 
         # BE#40 — a real (non-duplicate) wear is a learning signal. Gated on
         # `inserted` so duplicate wear posts (same user/outfit/day) don't
@@ -69,4 +69,4 @@ class WearOutfit:
                 )
             )
 
-        return wear_history
+        return wear_history, True

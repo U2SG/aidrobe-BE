@@ -66,6 +66,11 @@ class ReasoningItem(BaseModel):
     model_config = {"extra": "ignore"}
 
 
+class OutfitWearStateResponse(BaseModel):
+    worn_date: date
+    is_worn: bool
+
+
 class OutfitResponse(BaseModel):
     outfit_id: UUID
     type: str
@@ -73,6 +78,7 @@ class OutfitResponse(BaseModel):
     reason: str
     time_sensitivity: str = "standard"
     is_favorited: bool = False
+    wear_state: OutfitWearStateResponse | None = None
     items: list[RecommendationItemResponse]
     # Phase B explainability — all None when their feature flag is off.
     scores: OutfitScoresResponse | None = None
@@ -172,6 +178,8 @@ class WearOutfitRequest(BaseModel):
 
 class WearOutfitResponse(BaseModel):
     success: bool
+    worn_date: date | None = None
+    recorded: bool | None = None
 
 
 class FavoriteOutfitResponse(BaseModel):

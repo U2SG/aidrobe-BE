@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from testcontainers.redis import RedisContainer
 
@@ -16,11 +17,15 @@ from app.application.recommendations.generator import RecommendationGenerator
 from app.config.settings import Settings
 from app.infrastructure.cache.client import get_redis_client
 from app.infrastructure.cache.keys import build_user_recommendation_cache_pattern
+from app.infrastructure.persistence.models.operation_log import OperationLog
 from app.infrastructure.persistence.models.recommendation import WearHistory
 from app.infrastructure.persistence.models.user import UserSettings
+from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.infrastructure.persistence.session import get_db_session
+from app.presentation.api.v1.routers import ask
 from app.presentation.api.v1.routers import recommendations as router
+from tests.api.test_designer_sessions import _setup
 from tests.api.test_today_refresh import _build_app, _seed_user_with_wardrobe
 
 NOW = datetime(2026, 6, 25, 17, tzinfo=UTC)
@@ -67,6 +72,9 @@ async def test_two_devices_observe_committed_wear_across_cache_days_and_versions
             other = await _seed_user_with_wardrobe(session)
             for user_id in (owner, other):
                 session.add(UserSettings(user_id=user_id, timezone="Asia/Shanghai"))
+            await session.execute(update(WardrobeItem).where(WardrobeItem.user_id == owner).values(
+                cover_image_url="https://example.com/garment.jpg",
+            ))
             generator = RecommendationGenerator(SqlAlchemyRecommendationRepository(session))
             await generator.generate_for_user(owner, DAY, "nightly")
             await generator.generate_for_user(owner, tomorrow, "nightly")
@@ -81,9 +89,13 @@ async def test_two_devices_observe_committed_wear_across_cache_days_and_versions
 
             async with device(owner) as first, device(owner) as second, device(other) as foreign:
                 cold = await get_data(second, "/today")
-                selected = cold["outfits"][0]["outfit_id"]
+                gate = (await get_data(second, "/first-outfit"))["first_outfit"]
+                selected = gate["outfit_id"]
                 path = f"/outfits/{selected}"
-                state(cold["outfits"][0], DAY, False)
+                assert selected in {outfit["outfit_id"] for outfit in cold["outfits"]}
+                state(gate, DAY, False)
+                for outfit in cold["outfits"]:
+                    state(outfit, DAY, False)
                 (key,) = [key async for key in cache.scan_iter(match=build_user_recommendation_cache_pattern(owner))]
                 snapshot = json.loads(await cache.get(key))
                 # An old process may finish filling an outdated cache after the wear commits.
@@ -91,16 +103,24 @@ async def test_two_devices_observe_committed_wear_across_cache_days_and_versions
                     outfit.pop("wear_state", None)
                 favorite = await first.post(BASE + path + "/favorite")
                 assert favorite.status_code == 200
-                for client, inserted in ((first, True), (second, False)):
-                    marked = await client.post(BASE + path + "/wear", json={})
-                    assert marked.status_code == 200, marked.text
-                    assert marked.json()["data"] == {
-                        "success": True, "worn_date": DAY.isoformat(), "recorded": inserted,
-                    }
+                # Foreign historical imports can reference the same ID. Only this owner's history counts.
+                async with sessions.begin() as session:
+                    session.add(WearHistory(user_id=other, outfit_id=uuid.UUID(selected), worn_date=DAY,
+                                            selected_at=NOW, created_at=NOW))
+                state(await get_data(second, path), DAY, False)
+                receipts = await asyncio.gather(*(client.post(BASE + path + "/wear", json={})
+                                                   for client in (first, second)))
+                for receipt in receipts:
+                    assert receipt.status_code == 200, receipt.text
+                    assert receipt.json()["data"]["success"] and receipt.json()["data"]["worn_date"] == DAY.isoformat()
+                assert sorted(receipt.json()["data"]["recorded"] for receipt in receipts) == [False, True]
                 async with sessions() as session:
                     assert await session.scalar(select(func.count()).select_from(WearHistory).where(
                         WearHistory.user_id == owner, WearHistory.outfit_id == uuid.UUID(selected),
                         WearHistory.worn_date == DAY,
+                    )) == 1
+                    assert await session.scalar(select(func.count()).select_from(OperationLog).where(
+                        OperationLog.user_id == owner, OperationLog.event == "outfit_worn",
                     )) == 1
 
                 await cache.set(key, json.dumps(snapshot))
@@ -110,11 +130,13 @@ async def test_two_devices_observe_committed_wear_across_cache_days_and_versions
                 assert [o["outfit_id"] for o in hot["outfits"]] == [o["outfit_id"] for o in cold["outfits"]]
                 for outfit in hot["outfits"]:
                     state(outfit, DAY, outfit["outfit_id"] == selected)
-                assert hot["outfits"][0]["is_favorited"] is True
+                assert {outfit["outfit_id"] for outfit in hot["outfits"] if outfit["is_favorited"]} == {selected}
+                state((await get_data(second, "/first-outfit"))["first_outfit"], DAY, True)
                 state(await get_data(second, path), DAY, True)
                 state((await get_data(second, "/outfits/favorites"))["items"][0], DAY, True)
                 await cache.delete(key)
-                state((await get_data(second, "/today"))["outfits"][0], DAY, True)
+                for outfit in (await get_data(second, "/today"))["outfits"]:
+                    state(outfit, DAY, outfit["outfit_id"] == selected)
 
                 assert (await foreign.get(BASE + path)).status_code == 404
                 assert (await foreign.post(BASE + path + "/wear", json={})).status_code == 404
@@ -146,3 +168,39 @@ async def test_two_devices_observe_committed_wear_across_cache_days_and_versions
                 state(fallback["outfits"][0], DAY + timedelta(days=2), False)
     finally:
         await engine.dispose()
+
+
+async def test_ask_revision_and_history_use_the_action_day_even_when_adopted_for_another_date(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, _, _, _ = await _setup(db_session, monkeypatch)
+    now = NOW
+    for module in (ask, router):
+        monkeypatch.setattr(module, "utc_now", lambda: now)
+    today = now.date()  # The Ask fixture configures UTC.
+    tomorrow = today + timedelta(days=1)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver",
+                           headers={"X-User-Id": str(user_id)}) as client:
+        created = await client.post("/v1/ask", json={
+            "question": "帮我搭一套衣服", "design_mode": True, "request_id": str(uuid.uuid4()),
+        })
+        assert created.status_code == 200, created.text
+        draft = created.json()["styling"]
+        state(draft["outfit"], today, False)
+        conversation = f"/v1/ask/conversations/{draft['conversation_id']}"
+        adopted = await client.post(conversation + "/adopt", json={
+            "expected_revision": draft["revision"], "request_id": str(uuid.uuid4()), "date": tomorrow.isoformat(),
+        })
+        assert adopted.status_code == 200 and adopted.json()["recommendation_date"] == tomorrow.isoformat()
+        state(adopted.json()["outfit"], today, False)
+        ack = await client.post(f"{BASE}/outfits/{draft['outfit']['outfit_id']}/wear",
+                                json={"worn_date": tomorrow.isoformat()})
+        assert ack.status_code == 200
+        for day, expected_worn in ((today, False), (tomorrow, True)):
+            now = datetime.combine(day, NOW.timetz())
+            restored = (await client.get(conversation)).json()
+            state(restored["styling"]["outfit"], day, expected_worn)
+            historical = next(message["styling"] for message in restored["messages"] if message["styling"])
+            state(historical["outfit"], day, expected_worn)
+            history = (await client.get("/v1/ask/history")).json()
+            state(history[0]["styling"]["outfit"], day, expected_worn)
