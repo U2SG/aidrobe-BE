@@ -143,7 +143,10 @@ async def test_graph_read_budget_is_independent_of_wardrobe_size(
     owner = User()
     db_session.add(owner)
     await db_session.flush()
-    items = [WardrobeItem(user_id=owner.id, title="shirt", category=Category.TOP.value) for _ in range(size)]
+    items = [
+        WardrobeItem(user_id=owner.id, title="shirt", category=Category.TOP.value, color_main="blue")
+        for _ in range(size)
+    ]
     db_session.add_all(items)
     await db_session.flush()
 
@@ -155,15 +158,23 @@ async def test_graph_read_budget_is_independent_of_wardrobe_size(
         if statement.lstrip().upper().startswith("SELECT") and "wardrobe_item_relationships" in statement:
             reads += 1
 
+    repo = SqlAlchemyWardrobeRelationshipRepository(db_session)
     event.listen(connection, "before_cursor_execute", count_read)
     try:
+        if enabled:
+            for item in items:
+                await repo.positive_pairs(item.id)
+                await repo.rejected_pairs(item.id)
+        legacy_reads = reads
+        reads = 0
         edges = await RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session))._load_relationship_edges(
-            owner.id, SqlAlchemyWardrobeRelationshipRepository(db_session), items,
+            owner.id, repo, items,
             Settings(APP_ENV="dev", ENABLE_WARDROBE_GRAPH=enabled),
         )
     finally:
         event.remove(connection, "before_cursor_execute", count_read)
     assert edges == []
+    assert legacy_reads == (2 * size if enabled else 0)
     assert reads == expected_reads
 
 
