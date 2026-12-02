@@ -2,9 +2,11 @@ import uuid
 from itertools import combinations
 from typing import Any, cast
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import Uuid, and_, any_, bindparam, case, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.application.recommendations.colors import COLOR_CONFLICTS, NEUTRAL_COLORS
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -55,6 +57,41 @@ class SqlAlchemyWardrobeRelationshipRepository:
             .order_by(WardrobeItemRelationship.score.asc())
         )
         return list(result)
+
+    async def recommendation_edges(
+        self,
+        user_id: uuid.UUID,
+        item_ids: list[uuid.UUID],
+    ) -> list[WardrobeItemRelationship]:
+        if not item_ids:
+            return []
+        edge = WardrobeItemRelationship
+        # One array parameter also covers wardrobes above the driver's scalar parameter limit.
+        position = {item_id: index for index, item_id in enumerate(dict.fromkeys(item_ids))}
+        candidates = any_(bindparam("candidate_ids", list(position), type_=ARRAY(Uuid())))
+        owned = select(WardrobeItem.id).where(WardrobeItem.user_id == user_id)
+        positive = and_(edge.relationship_type.in_(POSITIVE_RELATIONSHIP_TYPES), edge.score >= 0.3)
+        rejected = or_(edge.relationship_type.in_(REJECTED_RELATIONSHIP_TYPES), edge.score < -0.3)
+        rows = await self.session.scalars(
+            select(edge)
+            .options(load_only(
+                edge.source_item_id, edge.target_item_id, edge.relationship_type, edge.score, edge.confidence,
+            ))
+            .where(
+                or_(edge.source_item_id == candidates, edge.target_item_id == candidates),
+                edge.source_item_id.in_(owned),
+                edge.target_item_id.in_(owned),
+                or_(positive, rejected),
+            )
+            .order_by(positive.desc(), case((positive, -edge.score), else_=edge.score), edge.id)
+        )
+        # The trace records edges in the order their first candidate encountered them.
+        # Stable sorting retains the database's positive/negative score order within that group.
+        end = len(position)
+        return sorted(
+            rows,
+            key=lambda row: min(position.get(row.source_item_id, end), position.get(row.target_item_id, end)),
+        )
 
     async def upsert_relationship(
         self,
