@@ -213,3 +213,32 @@ async def test_graph_read_preserves_legacy_edge_order_thresholds_and_owner(db_se
             Settings(APP_ENV="dev", ENABLE_WARDROBE_GRAPH=True),
         )
         assert actual == expected
+
+
+async def test_equal_score_edges_have_repeatable_trace_order(db_session: AsyncSession) -> None:
+    owner, ids = await _seed_user_and_items(db_session)
+    repo = SqlAlchemyWardrobeRelationshipRepository(db_session)
+    positives = []
+    rejections = []
+    for partner in ("blue", "black"):
+        for kind, group in (("pairs_well", positives), ("avoid_pairing", rejections)):
+            row = await repo.upsert_relationship(
+                source_item_id=ids["red"], target_item_id=ids[partner], relationship_type=kind,
+                score=0.5, confidence=1.0, source="user_feedback",
+            )
+            group.append(row)
+    shirt = await db_session.get(WardrobeItem, ids["red"])
+    assert shirt is not None
+    edges = await RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session))._load_relationship_edges(
+        owner, repo, [shirt], Settings(APP_ENV="dev", ENABLE_WARDROBE_GRAPH=True),
+    )
+    # Positive edges precede explicit rejections even at the same score. Within each
+    # group the persistent row ID resolves ties independently of the Postgres plan.
+    expected = [
+        RelationshipEdge(
+            str(row.source_item_id), str(row.target_item_id), row.relationship_type, row.score, row.confidence,
+        )
+        for group in (positives, rejections)
+        for row in sorted(group, key=lambda r: r.id)
+    ]
+    assert edges == expected
