@@ -63,7 +63,7 @@ def histogram_distance(a: list[float], b: list[float]) -> float:
 
 def dhash(image: Image.Image) -> int:
     gray = image.convert("L").resize((9, 8))
-    pixels = list(gray.getdata())
+    pixels = gray.tobytes()  # "L" mode: one byte per pixel, row-major
     value = 0
     for row in range(8):
         for col in range(8):

@@ -104,7 +104,8 @@ class Settings(BaseSettings):
     CLIP_EMBEDDING_TIMEOUT_SECONDS: float = 10.0
     WEATHER_PROVIDER: str = "none"
     QWEATHER_API_KEY: str | None = None
-    QWEATHER_BASE_URL: str = "https://devapi.qweather.com"
+    # Per-account API Host (https://<id>.re.qweather.com); the shared devapi host is retired.
+    QWEATHER_BASE_URL: str = ""
     OPENWEATHER_API_KEY: str = ""
     WEATHER_CACHE_TTL_SECONDS: int = 3600
     WEATHER_TIMEOUT_SECONDS: float = 5.0
