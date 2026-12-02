@@ -60,9 +60,13 @@ RECENT_WEAR_DAYS = 7
 _REQUEST_FINGERPRINT = "_request_fingerprint"
 
 
+def canonical_packing_scene(scene: str) -> str:
+    key = scene.strip().lower()
+    return SCENE_ALIASES.get(key, key)
+
+
 def _categories_for_scene(scene: str) -> list[str]:
-    key = scene.lower()
-    key = SCENE_ALIASES.get(key, key)
+    key = canonical_packing_scene(scene)
     categories = SCENE_CATEGORIES.get(key)
     if categories is None:
         logger.info("packing.unknown_scene", scene=scene)
@@ -85,10 +89,9 @@ class _PackingRequest:
 def _design_trip_day(scene: str | None, scenes: list[str], days: int) -> int:
     if scene is None:
         return 1
-    design_scene = SCENE_ALIASES.get(scene, scene)
+    design_scene = canonical_packing_scene(scene)
     for day, trip_scene in enumerate(scenes[:days], start=1):
-        key = trip_scene.lower()
-        if SCENE_ALIASES.get(key, key) == design_scene:
+        if canonical_packing_scene(trip_scene) == design_scene:
             return day
     raise FriendlyException(
         error_codes.VALIDATION_ERROR, "Include a trip occasion that matches the saved outfit.", 422,
@@ -336,6 +339,7 @@ class GeneratePackingList:
             days=days,
             weather=parse_weather_hint(weather_hint),
             daily_weather=daily_weather,
+            departure_date=departure_date,
             engine=gen.engine,
             disliked_colors=disliked_colors,
             relationship_edges=relationship_edges,

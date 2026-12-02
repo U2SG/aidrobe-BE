@@ -41,9 +41,13 @@ async def test_unavailable_shoes_or_excluded_skirt_cannot_complete_an_outfit() -
     unwearable_shoes = EngineItem("old-shoes", "Shoes", "shoes", "black", fit_status="no_longer_fits")
 
     without_shoes = await RecommendationEngine().generate([top, skirt, coat, unwearable_shoes])
-    without_bottom = await RecommendationEngine().generate([top, skirt, coat, shoes], context_constraints=[EXCLUDE_DRESS])
+    without_bottom = await RecommendationEngine().generate(
+        [top, skirt, coat, shoes], context_constraints=[EXCLUDE_DRESS]
+    )
 
     for result in (without_shoes, without_bottom):
         assert result.status == "insufficient_items"
         assert not result.outfits
         assert not result.candidates
+    assert without_shoes.guidance_text and "鞋" in without_shoes.guidance_text
+    assert without_bottom.guidance_text and "下装" in without_bottom.guidance_text

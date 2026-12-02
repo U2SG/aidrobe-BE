@@ -96,6 +96,7 @@ async def _seed_user_and_items(session: AsyncSession) -> uuid.UUID:
         ("White shirt", Category.TOP.value, "white"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
     ]:
         session.add(
             WardrobeItem(

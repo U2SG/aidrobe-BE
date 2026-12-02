@@ -104,14 +104,14 @@ async def test_three_items_can_produce_at_least_one_outfit() -> None:
     result = await RecommendationEngine().generate(
         [
             EngineItem("1", "White shirt", "top", "white"),
-            EngineItem("2", "Blue shirt", "top", "blue"),
+            EngineItem("2", "Black shoes", "shoes", "black"),
             EngineItem("3", "Black pants", "bottom", "black"),
         ]
     )
 
     assert result.status == "ready"
     assert len(result.outfits) >= 1
-    assert {"1", "3"} in [set(outfit.item_ids) for outfit in result.outfits]
+    assert {"1", "2", "3"} in [set(outfit.item_ids) for outfit in result.outfits]
 
 
 @pytest.mark.asyncio
@@ -122,11 +122,12 @@ async def test_three_final_outfits_do_not_repeat_main_item_when_possible() -> No
             EngineItem("2", "Blue shirt", "top", "blue"),
             EngineItem("3", "Gray shirt", "top", "gray"),
             EngineItem("4", "Black pants", "bottom", "black"),
+            EngineItem("s1", "Black shoes", "shoes", "black"),
         ]
     )
 
     main_items = [outfit.item_ids[0] for outfit in result.outfits]
-    assert len(main_items) == len(set(main_items))
+    assert len(main_items) == len(set(main_items)) == 3
 
 
 @pytest.mark.asyncio
@@ -139,6 +140,7 @@ async def test_same_top_reused_with_different_bottoms_when_tops_are_scarce() -> 
             EngineItem("1", "White shirt", "top", "white"),
             EngineItem("2", "Black pants", "bottom", "black"),
             EngineItem("3", "Beige pants", "bottom", "beige"),
+            EngineItem("s1", "Black shoes", "shoes", "black"),
         ]
     )
 
@@ -156,6 +158,7 @@ async def test_recent_worn_main_item_is_downgraded() -> None:
             EngineItem("1", "White shirt", "top", "white"),
             EngineItem("2", "Blue shirt", "top", "blue"),
             EngineItem("3", "Black pants", "bottom", "black"),
+            EngineItem("s1", "Black shoes", "shoes", "black"),
         ],
         recent_worn_main_item_ids={"1"},
     )
@@ -171,9 +174,11 @@ async def test_reasons_are_template_generated_and_include_subscores() -> None:
             EngineItem("1", "White shirt", "top", "white"),
             EngineItem("2", "Blue shirt", "top", "blue"),
             EngineItem("3", "Black pants", "bottom", "black"),
+            EngineItem("s1", "Black shoes", "shoes", "black"),
         ]
     )
 
+    assert result.outfits
     assert all(outfit.reason_text for outfit in result.outfits)
     assert all("color_score" in outfit.score_breakdown for outfit in result.outfits)
     # BE#38 — each selected outfit carries >= 2 grounded reasons.
@@ -215,21 +220,22 @@ async def test_repetition_penalty_downgrades_recently_worn_similar_outfit() -> N
 
 @pytest.mark.asyncio
 async def test_avoid_exact_repeats_excludes_recent_outfit_when_alternatives_exist() -> None:
-    # BE#39 — the exact look {1,3} was recently recommended/worn; with the flag
+    # BE#39 — the exact look {1,3,s1} was recently recommended/worn; with the flag
     # on it must not be re-selected while other combos are available.
     items = [
         EngineItem("1", "White shirt", "top", "white"),
         EngineItem("2", "Blue shirt", "top", "blue"),
         EngineItem("3", "Black pants", "bottom", "black"),
         EngineItem("4", "Grey pants", "bottom", "grey"),
+        EngineItem("s1", "Black shoes", "shoes", "black"),
     ]
     result = await RecommendationEngine().generate(
         items,
-        recent_worn_outfit_item_ids=[{"1", "3"}],
+        recent_worn_outfit_item_ids=[{"1", "3", "s1"}],
         avoid_exact_repeats=True,
     )
     assert result.outfits
-    assert {"1", "3"} not in [set(o.item_ids) for o in result.outfits]
+    assert {"1", "3", "s1"} not in [set(o.item_ids) for o in result.outfits]
 
 
 @pytest.mark.asyncio
@@ -392,6 +398,7 @@ async def test_disliked_color_penalizes_matching_outfits() -> None:
         EngineItem("1", "Red shirt", "top", "red"),
         EngineItem("2", "Blue shirt", "top", "blue"),
         EngineItem("3", "Black pants", "bottom", "black"),
+        EngineItem("s1", "Black shoes", "shoes", "black"),
     ]
     baseline = await RecommendationEngine().generate(items)
     penalized = await RecommendationEngine().generate(items, disliked_colors={"red"})
@@ -402,8 +409,8 @@ async def test_disliked_color_penalizes_matching_outfits() -> None:
                 return outfit.score_total
         return None
 
-    red_baseline = _score_for(baseline, {"1", "3"})
-    red_penalized = _score_for(penalized, {"1", "3"})
+    red_baseline = _score_for(baseline, {"1", "3", "s1"})
+    red_penalized = _score_for(penalized, {"1", "3", "s1"})
     # The red outfit must score strictly lower once red is disliked.
     assert red_baseline is not None
     assert red_penalized is not None
@@ -417,9 +424,11 @@ async def test_no_disliked_colors_is_legacy_behavior() -> None:
         EngineItem("1", "Red shirt", "top", "red"),
         EngineItem("2", "Blue shirt", "top", "blue"),
         EngineItem("3", "Black pants", "bottom", "black"),
+        EngineItem("s1", "Black shoes", "shoes", "black"),
     ]
     a = await RecommendationEngine().generate(items)
     b = await RecommendationEngine().generate(items, disliked_colors=set())
+    assert a.outfits
     assert [o.score_total for o in a.outfits] == [o.score_total for o in b.outfits]
 
 

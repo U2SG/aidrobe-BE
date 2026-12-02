@@ -1,6 +1,8 @@
 import uuid
 from datetime import date
+from unittest.mock import AsyncMock
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +41,7 @@ async def test_generator_creates_ready_recommendation(db_session: AsyncSession) 
     await db_session.flush()
     await add_item(db_session, user.id, "White shirt", Category.TOP.value, "white")
     await add_item(db_session, user.id, "Blue shirt", Category.TOP.value, "blue")
+    await add_item(db_session, user.id, "Brown shoes", Category.SHOES.value, "brown")
     await add_item(db_session, user.id, "Black pants", Category.BOTTOM.value, "black")
 
     daily = await RecommendationGenerator(
@@ -79,6 +82,7 @@ async def test_generator_regenerates_same_user_date(db_session: AsyncSession) ->
     await db_session.flush()
     await add_item(db_session, user.id, "White shirt", Category.TOP.value, "white")
     await add_item(db_session, user.id, "Blue shirt", Category.TOP.value, "blue")
+    await add_item(db_session, user.id, "Brown shoes", Category.SHOES.value, "brown")
     await add_item(db_session, user.id, "Black pants", Category.BOTTOM.value, "black")
     generator = RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session))
 
@@ -98,7 +102,10 @@ async def test_generator_regenerates_same_user_date(db_session: AsyncSession) ->
     assert second.trace.id == first_trace_id
 
 
-async def test_stored_trace_replays_deterministically(db_session: AsyncSession) -> None:
+async def test_stored_trace_replays_deterministically(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.application.recommendations.feedback_learning import LearningSignals
     from evals.recommendations.replay import (
         compare_versions,
         load_replay_input,
@@ -112,12 +119,18 @@ async def test_stored_trace_replays_deterministically(db_session: AsyncSession) 
     await add_item(db_session, user.id, "Black pants", Category.BOTTOM.value, "black")
     await add_item(db_session, user.id, "White shoes", Category.SHOES.value, "white")
 
-    daily = await RecommendationGenerator(
-        SqlAlchemyRecommendationRepository(db_session)
-    ).generate_for_user(user.id, date(2026, 5, 1), "manual")
+    generator = RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session))
+    monkeypatch.setattr(
+        generator,
+        "_load_learning_signals",
+        AsyncMock(return_value=LearningSignals(thermal_offset_c=-3, formality_bias=-1)),
+    )
+    daily = await generator.generate_for_user(user.id, date(2026, 5, 1), "manual")
     assert daily.trace is not None
 
     replay_input = load_replay_input(daily.trace)
+    assert replay_input.parameters.thermal_offset_c == -3.0
+    assert replay_input.parameters.formality_bias == -1
     first = await replay_exact(daily.trace)
     second = await replay_exact(daily.trace)
 

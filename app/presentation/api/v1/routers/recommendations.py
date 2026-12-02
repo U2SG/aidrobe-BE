@@ -7,7 +7,7 @@ import structlog
 from fastapi import APIRouter, Depends, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.design_types import StylingConstraints
@@ -25,7 +25,12 @@ from app.application.outfits.scoring.dynamic import compute_dynamic_scores
 from app.application.outfits.wear import WearOutfit
 from app.application.outfits.wear_feedback import WearFeedback, WearFeedbackDetails
 from app.application.recommendations.background import schedule_today_recompute
-from app.application.recommendations.context_override import resolve_constraints
+from app.application.recommendations.context_override import EXCLUDE_DRESS, resolve_constraints
+from app.application.recommendations.feasibility import (
+    complete_stored_outfits,
+    missing_first_outfit_slots,
+    missing_outfit_guidance,
+)
 from app.application.recommendations.feedback_tags import get_tags_for_scene
 from app.application.recommendations.generator import RecommendationGenerator
 from app.application.recommendations.get_today import GetTodayRecommendation
@@ -37,11 +42,12 @@ from app.bootstrap.container import llm_service, weather_service
 from app.common import error_codes
 from app.common.category_to_role import map_category_to_role
 from app.common.enums import (
-    ItemStatus,
+    FitStatus,
     RecommendationEventType,
     RecommendationGenerationSource,
     RecommendationStatus,
     TimeSensitivity,
+    WardrobeItemStatus,
 )
 from app.common.exceptions import FriendlyException
 from app.common.i18n import I18nMessage
@@ -172,12 +178,25 @@ def outfit_response(outfit: Outfit) -> OutfitResponse:
     return _build_base_outfit_response(outfit)
 
 
+async def _load_outfit_items(
+    session: AsyncSession, outfits: list[Outfit], *filters: ColumnElement[bool],
+) -> dict[uuid.UUID, WardrobeItem]:
+    item_ids = {piece.item_id for outfit in outfits for piece in outfit.items}
+    if not item_ids:
+        return {}
+    rows = await session.scalars(
+        select(WardrobeItem).where(WardrobeItem.id.in_(item_ids), *filters).execution_options(populate_existing=True)
+    )
+    return {item.id: item for item in rows}
+
+
 async def _enrich_outfits(
     session: AsyncSession,
     outfits: list[Outfit],
     today: date,
     context_json: dict[str, Any] | None = None,
     favorited_outfit_ids: set[uuid.UUID] | None = None,
+    items_by_id: dict[uuid.UUID, WardrobeItem] | None = None,
 ) -> list[OutfitResponse]:
     """Batch-fetch WardrobeItem rows for all outfits, compute dynamic scores /
     obstacles / prep per outfit. Each pipeline gated by its own feature flag —
@@ -188,14 +207,10 @@ async def _enrich_outfits(
     if not (settings.ENABLE_OUTFIT_SCORES or settings.ENABLE_OBSTACLES or settings.ENABLE_PREP_STEPS):
         return base
 
-    # Single batch query for all wardrobe items referenced across outfits.
-    item_ids = {oi.item_id for o in outfits for oi in o.items}
-    if not item_ids:
+    if not outfits:
         return base
-    rows = (
-        await session.execute(select(WardrobeItem).where(WardrobeItem.id.in_(item_ids)))
-    ).scalars().all()
-    items_by_id: dict[uuid.UUID, WardrobeItem] = {it.id: it for it in rows}
+    if items_by_id is None:
+        items_by_id = await _load_outfit_items(session, outfits)
     season = current_season(today)
 
     enriched: list[OutfitResponse] = []
@@ -311,23 +326,38 @@ async def _refresh_favorite_flags(
         outfit.is_favorited = outfit.outfit_id in favorited
 
 
-async def _coverage_gap_hint(session: AsyncSession, user_id: uuid.UUID) -> str | None:
-    """Detect a wardrobe shape that blocks combinations despite having items —
-    e.g. several tops but no bottoms (or vice versa). Returns a nudge to fill the
-    missing category, or None when the wardrobe is balanced enough to combine."""
-    rows = (
-        await session.execute(
-            select(WardrobeItem.category, func.count())
-            .where(
-                WardrobeItem.user_id == user_id,
-                WardrobeItem.status == ItemStatus.WEARABLE.value,
-                WardrobeItem.fit_status != "no_longer_fits",
-                WardrobeItem.deleted_at.is_(None),
-            )
-            .group_by(WardrobeItem.category)
+def _today_item_filter(
+    user_id: uuid.UUID, *, allow_dress: bool, include_obstacles: bool = False,
+) -> ColumnElement[bool]:
+    statuses: list[str] = [WardrobeItemStatus.WEARABLE.value]
+    if include_obstacles:
+        statuses.extend([WardrobeItemStatus.DIRTY.value, WardrobeItemStatus.LOST.value])
+    eligible = and_(
+        WardrobeItem.user_id == user_id,
+        WardrobeItem.status.in_(statuses),
+        WardrobeItem.fit_status != FitStatus.NO_LONGER_FITS.value,
+        WardrobeItem.deleted_at.is_(None),
+    )
+    if not allow_dress:
+        eligible = and_(
+            eligible, WardrobeItem.category != "dress", WardrobeItem.sub_category.is_distinct_from("skirt"),
         )
-    ).all()
+    return eligible
+
+
+async def _coverage_gap_hint(
+    session: AsyncSession, user_id: uuid.UUID, status: str, *, allow_dress: bool,
+) -> str | None:
+    if status not in (RecommendationStatus.INSUFFICIENT_ITEMS.value, RecommendationStatus.READY.value):
+        return None
+    counts_query = select(WardrobeItem.category, func.count()).where(
+        _today_item_filter(user_id, allow_dress=allow_dress)
+    )
+    rows = (await session.execute(counts_query.group_by(WardrobeItem.category))).all()
     counts = {category: count for category, count in rows}
+    if status == RecommendationStatus.INSUFFICIENT_ITEMS.value:
+        missing = missing_first_outfit_slots(counts, allow_dress=allow_dress)
+        return missing_outfit_guidance(missing) if missing else "当前推荐中还没有完整的搭配"
     tops = counts.get("top", 0)
     bottoms = counts.get("bottom", 0)
     dresses = counts.get("dress", 0)
@@ -350,15 +380,24 @@ async def today_response(
     current_time: time | None = None,
 ) -> TodayRecommendationResponse:
     identity = _recommendation_identity(daily)
-    guidance = None
-    if daily.status == RecommendationStatus.INSUFFICIENT_ITEMS.value:
-        guidance = "再加一件下装就能搭"
-    elif daily.status == RecommendationStatus.READY.value:
-        # "ready" can still hide a structural gap: e.g. 5 tops but 0 bottoms only
-        # yields a single dress-based outfit. The client's insufficient-items
-        # banner never fires here, so surface a hint to unlock more combinations.
-        guidance = await _coverage_gap_hint(session, daily.user_id)
+    status = daily.status
+    context = daily.context_json if isinstance(daily.context_json, dict) else {}
+    constraints = context.get("constraints")
+    allow_dress = not (isinstance(constraints, list) and EXCLUDE_DRESS in constraints)
     outfits = sorted(daily.outfits, key=lambda o: o.rank_order)
+    items_by_id = None
+    if status == RecommendationStatus.READY.value:
+        # Keep the saved outfit and its actions in history. Today only offers
+        # it when the same clothes still fill their original roles.
+        eligible = _today_item_filter(
+            daily.user_id, allow_dress=allow_dress, include_obstacles=get_settings().ENABLE_OBSTACLES,
+        )
+        items_by_id = await _load_outfit_items(session, outfits, eligible)
+        current_roles = {item.id: item.category for item in items_by_id.values()}
+        outfits = complete_stored_outfits(outfits, current_roles)
+        if not outfits:
+            status = RecommendationStatus.INSUFFICIENT_ITEMS.value
+    guidance = await _coverage_gap_hint(session, daily.user_id, status, allow_dress=allow_dress)
     selected_outfits = _select_outfits_for_remaining_time(
         outfits, departure_time, current_time=current_time
     )
@@ -371,8 +410,9 @@ async def today_response(
             session,
             selected_outfits,
             today,
-            context_json=daily.context_json if isinstance(daily.context_json, dict) else None,
+            context_json=context,
             favorited_outfit_ids=favorited,
+            items_by_id=items_by_id,
         )
         if daily.id is not None
         else []
@@ -384,7 +424,7 @@ async def today_response(
         generation_source=identity.generation_source,
         trace_id=identity.trace_id,
         recommendation_date=daily.recommendation_date,
-        status=daily.status,
+        status=status,
         guidance_text=guidance,
         outfits=enriched,
         context=_build_context_response(daily.context_json),

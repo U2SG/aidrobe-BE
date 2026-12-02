@@ -346,6 +346,36 @@ def _enable_planner(monkeypatch: pytest.MonkeyPatch, *, designer_sessions: bool 
     monkeypatch.setattr(packing_generate, "get_settings", lambda: settings)
 
 
+async def test_departure_date_reaches_the_selection_and_persisted_checklist(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_planner(monkeypatch)
+    user_id = uuid.uuid4()
+    await _ensure_user(db_session, user_id)
+    winter = await _seed_item(db_session, user_id, "top")
+    summer = await _seed_item(db_session, user_id, "top")
+    winter.season_tags = {"tags": ["winter"]}
+    summer.season_tags = {"tags": ["summer"]}
+    await _seed_item(db_session, user_id, "bottom")
+    await _seed_item(db_session, user_id, "shoes")
+    await db_session.flush()
+    headers = {"X-User-Id": str(user_id)}
+    async with _client(_build_app(db_session)) as client:
+        for departure, expected, other in (("2027-01-15", winter, summer), ("2027-07-15", summer, winter)):
+            created = await client.post(
+                "/v1/packing-lists", headers=headers,
+                json={"scenes": ["leisure"], "days": 1, "departure_date": departure},
+            )
+            assert created.status_code == 200, created.text
+            body = created.json()
+            fetched = await client.get(f"/v1/packing-lists/{body['packing_list_id']}", headers=headers)
+            assert fetched.status_code == 200, fetched.text
+            persisted = fetched.json()
+            daily_ids = set(persisted["plan"]["daily_outfits"][0]["item_ids"])
+            assert str(expected.id) in daily_ids and str(other.id) not in daily_ids
+            assert daily_ids == {item["item_id"] for item in persisted["items"]}
+
+
 async def test_planner_returns_persisted_plan_with_daily_outfits_and_missing_items(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -386,7 +416,7 @@ async def test_planner_returns_persisted_plan_with_daily_outfits_and_missing_ite
         assert plan["weather_summary"] == "偏冷，可能有雨"
         assert plan["summary"] == "2天Tokyo行李清单（商务，休闲）"
         assert all("天" in p["reason"] for p in plan["packing_items"])
-        assert plan["daily_outfits"][0]["reasoning"][0] == "适合商务"
+        assert plan["daily_outfits"][0]["reasoning"][0] == "当天安排：商务"
         # business needs outerwear (absent) + rain/light-shoes → missing warnings.
         categories = {m["category"] for m in plan["missing_items"]}
         assert "outerwear" in categories

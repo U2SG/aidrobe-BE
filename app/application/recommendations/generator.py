@@ -376,6 +376,8 @@ class RecommendationGenerator:
             llm_provider=llm_provider,
             llm_model=llm_model,
             deterministic_seed=None,
+            thermal_offset_c=learning.thermal_offset_c,
+            formality_bias=learning.formality_bias,
         )
         trace_payload["context"]["wardrobe_read_at"] = wardrobe_read_at.isoformat()
         trace = existing_trace or RecommendationTrace(

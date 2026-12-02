@@ -44,6 +44,7 @@ async def test_recompute_today_generates_once_then_debounces(db_session: AsyncSe
         ("White shirt", Category.TOP.value, "white"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
     ]:
         db_session.add(
             WardrobeItem(
@@ -209,6 +210,7 @@ async def test_departure_job_generates_once_for_user_local_date(
         ("White shirt", Category.TOP.value, "white"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
     ]:
         db_session.add(
             WardrobeItem(
@@ -256,6 +258,7 @@ async def test_schedule_recompute_force_regenerates_after_rapid_mutations(
     for title, category, color in [
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
     ]:
         db_session.add(
             WardrobeItem(
@@ -377,6 +380,7 @@ async def test_recompute_skips_daily_with_wear_history(db_session: AsyncSession)
         ("White shirt", Category.TOP.value, "white"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
     ]:
         db_session.add(
             WardrobeItem(
@@ -421,6 +425,7 @@ async def _seed_wardrobe_with_today(
         ("White shirt", Category.TOP.value, "white"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
         ("Grey pants", Category.BOTTOM.value, "grey"),
     ]:
         db_session.add(

@@ -31,6 +31,7 @@ async def _seed_user_and_items(
         ("red", "Red shirt", Category.TOP.value, "red"),
         ("blue", "Blue shirt", Category.TOP.value, "blue"),
         ("black", "Black pants", Category.BOTTOM.value, "black"),
+        ("shoes", "Brown shoes", Category.SHOES.value, "brown"),
     ]:
         item = WardrobeItem(
             user_id=user.id,

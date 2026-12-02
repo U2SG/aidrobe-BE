@@ -254,6 +254,72 @@ async def test_today_hides_incomplete_outfits_persisted_by_an_older_engine(db_se
     assert data["status"] == "insufficient_items" and data["outfits"] == []
 
 
+@pytest.mark.parametrize("change", ["recategorized", "deleted", "no_longer_fits", "excluded_skirt"])
+async def test_today_checks_the_current_clothes_and_keeps_the_saved_outfit(
+    db_session: AsyncSession, change: str,
+) -> None:
+    user_id = uuid.uuid4()
+    await seed_ready_recommendation(db_session, user_id)
+    repo = SqlAlchemyRecommendationRepository(db_session)
+    daily = await repo.get_daily(user_id, _default_local_today())
+    assert daily is not None
+    shoe = await db_session.scalar(select(WardrobeItem).where(
+        WardrobeItem.user_id == user_id, WardrobeItem.category == "shoes",
+    ))
+    assert shoe is not None
+    original_ids = {outfit.id for outfit in daily.outfits}
+    if change == "recategorized":
+        shoe.category = "top"
+    elif change == "deleted":
+        shoe.deleted_at = utc_now()
+    elif change == "no_longer_fits":
+        shoe.fit_status = "no_longer_fits"
+    else:
+        # A category edit can leave an independently editable subcategory behind.
+        shoe.sub_category = "skirt"
+        daily.context_json = {"constraints": ["exclude_dress"]}
+    await db_session.flush()
+
+    app = build_recommendations_app(db_session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/v1/recommendations/today", headers={"X-User-Id": str(user_id)})
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["status"] == "insufficient_items" and data["outfits"] == []
+    assert "鞋" in data["guidance_text"]
+    saved = await repo.get_daily(user_id, _default_local_today())
+    assert saved is not None and saved.status == "ready"
+    assert {outfit.id for outfit in saved.outfits} == original_ids
+
+
+@pytest.mark.parametrize(("status", "kind"), [("dirty", "laundry"), ("lost", "lost")])
+async def test_today_keeps_a_temporary_obstacle_and_its_replacement(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, status: str, kind: str,
+) -> None:
+    user_id = uuid.uuid4()
+    await seed_ready_recommendation(db_session, user_id)
+    shoe = await db_session.scalar(select(WardrobeItem).where(
+        WardrobeItem.user_id == user_id, WardrobeItem.category == "shoes",
+    ))
+    assert shoe is not None
+    shoe.status = status
+    spare = WardrobeItem(user_id=user_id, title="Spare sneakers", category="shoes", color_main="white")
+    db_session.add(spare)
+    await db_session.flush()
+    app = build_recommendations_app(db_session, Settings(APP_ENV="dev", ENABLE_OBSTACLES=True), monkeypatch)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/v1/recommendations/today", headers={"X-User-Id": str(user_id)})
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["status"] == "ready" and data["outfits"]
+    for outfit in data["outfits"]:
+        obstacle = next(entry for entry in outfit["obstacles"] if entry["item_id"] == str(shoe.id))
+        assert obstacle["kind"] == kind
+        assert str(spare.id) in obstacle["replacement_candidate_ids"]
+
+
 async def test_missing_today_returns_insufficient_not_generating(db_session: AsyncSession) -> None:
     user_id = uuid.uuid4()
     app = build_recommendations_app(db_session)

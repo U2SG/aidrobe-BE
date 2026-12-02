@@ -71,6 +71,7 @@ async def test_worker_recomputes_today_and_finalizes_job(
             ("White shirt", Category.TOP.value, "white"),
             ("Blue shirt", Category.TOP.value, "blue"),
             ("Black pants", Category.BOTTOM.value, "black"),
+            ("Brown shoes", Category.SHOES.value, "brown"),
         ]:
             session.add(
                 WardrobeItem(

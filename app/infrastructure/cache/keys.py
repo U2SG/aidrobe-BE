@@ -6,8 +6,8 @@ from datetime import date, time
 # populate — otherwise entries written by the previous deploy validate
 # successfully with null defaults and serve incomplete payloads until the
 # day-end TTL. "p2" = recommendation identity metadata (BE#131); "p3" = trace_id
-# actually populated now that decision traces are persisted.
-_PAYLOAD_VERSION = "p3"
+# actually populated; "p4" excludes incomplete outfits from pre-fix daily payloads.
+_PAYLOAD_VERSION = "p4"
 
 
 def build_daily_recommendation_cache_key(
