@@ -56,6 +56,7 @@ async def seed_ready_recommendation(session: AsyncSession, user_id: uuid.UUID) -
         ("White shirt", Category.TOP.value, "white"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Sneakers", Category.SHOES.value, "white"),
     ]:
         session.add(
             WardrobeItem(
@@ -214,10 +215,7 @@ async def test_persisted_insufficient_daily_still_carries_identity(
     assert data["trace_id"]
 
 
-async def test_ready_with_only_tops_surfaces_coverage_gap_hint(db_session: AsyncSession) -> None:
-    # Tops but no bottoms: still "ready" (one stacked look), yet the wardrobe is
-    # structurally unable to combine. The insufficient-items banner never fires
-    # here, so the response must carry a nudge to add the missing category.
+async def test_only_tops_reports_missing_slots_in_today(db_session: AsyncSession) -> None:
     user_id = uuid.uuid4()
     await seed_tops_only_recommendation(db_session, user_id)
     app = build_recommendations_app(db_session)
@@ -231,9 +229,29 @@ async def test_ready_with_only_tops_surfaces_coverage_gap_hint(db_session: Async
 
     assert response.status_code == 200
     data = response.json()["data"]
-    assert data["status"] == "ready"
-    assert data["guidance_text"]
-    assert "下装" in data["guidance_text"]
+    assert data["status"] == "insufficient_items"
+    assert data["outfits"] == []
+    assert "下装" in data["guidance_text"] and "鞋" in data["guidance_text"]
+
+
+async def test_today_hides_incomplete_outfits_persisted_by_an_older_engine(db_session: AsyncSession) -> None:
+    user_id = uuid.uuid4()
+    await seed_ready_recommendation(db_session, user_id)
+    repo = SqlAlchemyRecommendationRepository(db_session)
+    daily = await repo.get_daily(user_id, _default_local_today())
+    assert daily is not None and daily.outfits
+    for outfit in daily.outfits:
+        outfit.items[:] = [piece for piece in outfit.items if piece.role != "bottom"]
+    await db_session.flush()
+
+    app = build_recommendations_app(db_session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/v1/recommendations/today", headers={"X-User-Id": str(user_id)})
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["recommendation_id"] == str(daily.id)
+    assert data["status"] == "insufficient_items" and data["outfits"] == []
 
 
 async def test_missing_today_returns_insufficient_not_generating(db_session: AsyncSession) -> None:
