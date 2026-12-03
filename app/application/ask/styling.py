@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.design_types import DesignBrief, StylingConstraints
+from app.application.recommendations.context_override import AppliedOverride
 from app.application.recommendations.feasibility import missing_first_outfit_slots
 from app.common import error_codes
 from app.common.enums import Category, RecommendationGenerationSource
@@ -213,7 +214,8 @@ class StylingService:
     ) -> AskStylingRevision:
         conversation.styling_revision += 1
         conversation.design_constraints = constraints.model_dump(mode="json")
-        conversation.design_base_outfit_id = None
+        if daily is not None:
+            conversation.design_base_outfit_id = outfit.id
         row = AskStylingRevision(
             conversation_id=conversation.id, user_id=self.user_id, revision=conversation.styling_revision,
             outfit_id=outfit.id, constraints=constraints.model_dump(mode="json"),
@@ -247,6 +249,11 @@ class StylingService:
                 raise conflict("The piece to replace is not in this outfit")
             if item_id in constraints.locked_item_ids:
                 raise conflict("Unlock this piece before replacing it")
+            if item_id == replacement_id:
+                raise FriendlyException(
+                    error_codes.VALIDATION_ERROR, "Choose a different wardrobe item to replace this piece", 422,
+                    data={"reason": "same_replacement_item"},
+                )
             old = next(item for item in base.items if item.item_id == item_id)
             replacement = await self.session.scalar(select(WardrobeItem).where(
                 WardrobeItem.id == replacement_id, WardrobeItem.user_id == self.user_id,
@@ -291,18 +298,28 @@ class StylingService:
         outfit = await self._outfit(items, title=base.title, reason="已按你的选择更新搭配，其余单品保持不变。")
         return await self._save(conversation, outfit, constraints, request_id, request_hash)
 
-    async def _adopt_outfit(self, outfit: Outfit, constraints: StylingConstraints, day: date) -> DailyRecommendation:
+    async def _adopt_outfit(
+        self, outfit: Outfit, constraints: StylingConstraints, day: date, source_outfit_id: uuid.UUID | None,
+    ) -> DailyRecommendation:
         await self.recommendations.lock_daily_write(self.user_id, day)
         if outfit.daily_recommendation_id is not None:
             daily = await self.recommendations.get_daily(self.user_id, day)
             if daily is None or daily.id != outfit.daily_recommendation_id:
                 raise conflict("This outfit was already adopted elsewhere. Start a new version to adopt it again.")
             return daily
+        context: dict[str, Any] = {"constraints": constraints.notes, "goal": constraints.goal,
+                                   "target_style": constraints.target_style}
+        if source_outfit_id is not None:
+            snapshot = await self.session.scalar(select(DailyRecommendation.context_json).join(Outfit).where(
+                Outfit.id == source_outfit_id, DailyRecommendation.user_id == self.user_id,
+                DailyRecommendation.recommendation_date == day,
+            ))
+            if applied := AppliedOverride.from_snapshot(snapshot or {}):
+                context.update(constraints=applied.constraints, override=applied.provenance())
         daily = await self.recommendations.archive_current_and_revise(DailyRecommendation(
             user_id=self.user_id, recommendation_date=day, status="ready",
             generation_source=RecommendationGenerationSource.DESIGNER.value,
-            context_json={"constraints": constraints.notes, "goal": constraints.goal,
-                          "target_style": constraints.target_style},
+            context_json=context,
         ))
         outfit.daily_recommendation_id = daily.id
         await self.session.flush()
@@ -333,7 +350,7 @@ class StylingService:
             constraints = constraints.model_copy(update={
                 "target_date": target, "preference_overrides": [], "exploration": False,
             })
-        daily = await self._adopt_outfit(outfit, constraints, target)
+        daily = await self._adopt_outfit(outfit, constraints, target, conversation.design_base_outfit_id)
         return await self._save(conversation, outfit, constraints, request_id, request_hash, daily)
 
     async def revise_outfit(
@@ -350,23 +367,19 @@ class StylingService:
             AskStylingRevision.user_id == self.user_id, AskStylingRevision.outfit_id == outfit_id,
         ).order_by(AskStylingRevision.created_at.desc(), AskStylingRevision.revision.desc()).limit(1))
         current = await self.current(source.conversation_id) if source is not None else None
+        conversation = None
         if current is not None and current.outfit_id == outfit_id:
             owned_conversation = await self.conversations.get_owned_conversation(self.user_id, current.conversation_id)
             assert owned_conversation is not None
             brief = self.brief(owned_conversation, current)
-            if base.daily_recommendation_id is not None and brief is not None and brief.needs_outfit_update:
-                # Today's already adopted result remains usable independently of
-                # a pending conversational redesign. Do not erase that brief.
-                conversation = await self.conversations.create_conversation(user_id=self.user_id, title=base.title)
-            else:
+            # Keep an adopted outfit independent of its pending conversational redesign.
+            if base.daily_recommendation_id is None or brief is None or not brief.needs_outfit_update:
                 conversation = await self.lock_conversation(
                     current.conversation_id, owned_conversation.styling_revision
                 )
                 self.require_current_outfit(conversation, current)
         elif base.daily_recommendation_id is None:
             raise conflict("This draft is no longer current. Reload the conversation.")
-        else:
-            conversation = await self.conversations.create_conversation(user_id=self.user_id, title=base.title)
         constraints = StylingConstraints.model_validate(current.constraints) if (
             current is not None and current.outfit_id == outfit_id
         ) else StylingConstraints()
@@ -380,8 +393,11 @@ class StylingService:
             if daily is None or daily.id != source_daily.id:
                 raise conflict("Today's outfit changed. Reload it before replacing a piece.")
         items = await self._replacement(base, constraints, (item_id, replacement_item_id))
+        if conversation is None:
+            conversation = await self.conversations.create_conversation(user_id=self.user_id, title=base.title)
         outfit = await self._outfit(items, title=base.title, reason="已按你的选择更换单品，其余搭配保持不变。")
         adopted = (
-            await self._adopt_outfit(outfit, constraints, source_daily.recommendation_date) if source_daily else None
+            await self._adopt_outfit(outfit, constraints, source_daily.recommendation_date, base.id)
+            if source_daily else None
         )
         return await self._save(conversation, outfit, constraints, request_id, request_hash, adopted)

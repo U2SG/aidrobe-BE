@@ -973,7 +973,7 @@ async def answer_question(
                     and (inspiration_id is not None or source.learn_status == "learned")):
                 palette = set(_visual_terms(analysis.get("color_palette")))
                 inspiration_styles = _visual_terms(analysis.get("style_tags"))
-    base_id = base_outfit_id or conversation.design_base_outfit_id
+    base_id = base_outfit_id or (conversation.design_base_outfit_id if current_styling is None else None)
     base_outfit = await styling_service.owned_outfit(base_id) if designing and base_id is not None else None
     if designing:
         context = {**({"scene": design_constraints.scene} if design_constraints.scene else {}), **(context or {})}
@@ -1452,6 +1452,8 @@ async def answer_question(
         apply_visual_style(source, new_analysis)
     if designing:
         conversation = await styling_service.lock_conversation(conversation.id, expected_revision or 0)
+        if base_outfit is not None:
+            conversation.design_base_outfit_id = base_outfit.id
         if butler is not None and butler.design_constraints is not None:
             design_constraints = butler.design_constraints
         if packing_answer is not None:
@@ -1466,8 +1468,6 @@ async def answer_question(
             )
         else:
             await styling_service.save_brief(conversation, design_constraints)
-            if base_outfit is not None:
-                conversation.design_base_outfit_id = base_outfit.id
         current_brief = styling_service.brief(conversation, current_styling)
     if not designing:
         await session.refresh(conversation)

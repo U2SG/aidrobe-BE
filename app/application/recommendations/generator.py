@@ -12,6 +12,7 @@ from app.application.outfits.scoring.static import compute_static_breakdown, get
 from app.application.ports.llm import LlmPort
 from app.application.ports.weather import WeatherInfo, WeatherPort
 from app.application.preferences.memory import live_negative_values_by_type, resolve_effective_preferences
+from app.application.recommendations.context_override import AppliedOverride
 from app.application.recommendations.decision_trace import (
     TRACE_SCHEMA_VERSION,
     build_decision_trace_payload,
@@ -80,7 +81,7 @@ class RecommendationGenerator:
         scene: str | None = None,
         *,
         refresh: bool = False,
-        context_constraints: list[str] | None = None,
+        applied_override: AppliedOverride | None = None,
         preserve_refresh_after: datetime | None = None,
         wardrobe_snapshot: tuple[datetime, list[WardrobeItem]] | None = None,
     ) -> DailyRecommendation:
@@ -89,6 +90,7 @@ class RecommendationGenerator:
         feedback) stays attached to those outfits — that is the whole point
         of revisioning. `refresh=False` (default) is the background-recompute
         path: it short-circuits on engagement and overwrites in place."""
+        context_constraints = applied_override.constraints if applied_override is not None else []
         if not refresh:
             existing = await self.repository.get_daily(user_id, target_date)
             if existing and await self.repository.daily_has_engagement(existing.id):
@@ -199,7 +201,7 @@ class RecommendationGenerator:
             relationship_edges=relationship_edges,
             suppressed_outfit_item_ids=suppressed_outfit_item_ids,
             indoor_climate=indoor_climate,
-            context_constraints=context_constraints or [],
+            context_constraints=context_constraints,
             thermal_offset_c=learning.thermal_offset_c,
             formality_bias=learning.formality_bias,
         )
@@ -222,9 +224,11 @@ class RecommendationGenerator:
         context_snapshot = _build_context_snapshot(
             weather,
             scene,
-            context_constraints or [],
+            context_constraints,
             captured_at=weather_resolved_at or captured_at,
         )
+        if applied_override is not None and context_snapshot is not None:
+            context_snapshot["override"] = applied_override.provenance()
         daily = DailyRecommendation(
             user_id=user_id,
             recommendation_date=target_date,
@@ -359,7 +363,7 @@ class RecommendationGenerator:
                 user_settings.commute_exposure if user_settings is not None else None
             ),
             indoor_climate=indoor_climate,
-            normalized_constraints=context_constraints or [],
+            normalized_constraints=context_constraints,
             wardrobe_items=items,
             memory_items=memory_items,
             engine_result=result,
@@ -379,6 +383,8 @@ class RecommendationGenerator:
             formality_bias=learning.formality_bias,
         )
         trace_payload["context"]["wardrobe_read_at"] = wardrobe_read_at.isoformat()
+        if applied_override is not None:
+            trace_payload["context"]["override"] = applied_override.provenance()
         trace = existing_trace or RecommendationTrace(
             id=trace_id,
             daily_recommendation_id=daily.id,

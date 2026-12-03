@@ -18,6 +18,7 @@ def build_daily_recommendation_cache_key(
     timezone_name: str | None = None,
     reasoning: bool = False,
     vision_style: bool = False,
+    context_overrides: bool = False,
 ) -> str:
     departure_part = departure_time.isoformat() if departure_time is not None else "none"
     scene_part = scene or "none"
@@ -33,7 +34,7 @@ def build_daily_recommendation_cache_key(
     return (
         f"recommendations:today:{user_id}:{recommendation_date.isoformat()}"
         f":{departure_part}:{scene_part}:{timezone_part}:{reasoning_part}:{vision_part}"
-        f":{_PAYLOAD_VERSION}"
+        f":o{int(context_overrides)}:{_PAYLOAD_VERSION}"
     )
 
 

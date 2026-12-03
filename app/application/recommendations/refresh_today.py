@@ -13,6 +13,7 @@ from datetime import date
 
 import structlog
 
+from app.application.recommendations.context_override import AppliedOverride
 from app.application.recommendations.generator import RecommendationGenerator
 from app.bootstrap.container import llm_service, weather_service
 from app.common import error_codes
@@ -75,7 +76,7 @@ async def refresh_today_recommendation(
     *,
     target_date: date,
     scene: str | None = None,
-    context_constraints: list[str] | None = None,
+    applied_override: AppliedOverride | None = None,
 ) -> DailyRecommendation:
     """Generate a new revision for today.
 
@@ -98,5 +99,5 @@ async def refresh_today_recommendation(
         generation_source="refresh",
         scene=scene,
         refresh=True,
-        context_constraints=context_constraints,
+        applied_override=applied_override,
     )

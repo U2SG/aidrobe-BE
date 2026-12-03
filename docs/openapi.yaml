@@ -5432,12 +5432,23 @@ components:
           type: array
           title: Constraints
           default: []
+        source:
+          anyOf:
+          - type: string
+            enum:
+            - chip
+            - free_text
+          - type: 'null'
+          title: Source
+        chip_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chip Id
       type: object
       title: AppliedContextResponse
-      description: 'BE#78 — echoes the context override that shaped this refresh,
-        so FE can
-
-        explain why the outfit changed.'
+      description: The override applied to this recommendation. Free text is only
+        echoed on submission.
     ApplyImportNoteRequest:
       properties:
         note:

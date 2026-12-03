@@ -8,9 +8,10 @@ from app.application.recommendations.context_override import (
     LOW_KEY,
     REDUCE_WEATHER,
     REMOVABLE_LAYER,
+    AppliedOverride,
     constraints_from_chip,
     constraints_from_text,
-    resolve_constraints,
+    resolve_override,
 )
 from app.application.recommendations.engine import EngineItem, RecommendationEngine
 from app.common.enums import Category
@@ -62,11 +63,11 @@ async def test_free_text_degrades_on_empty_or_bad_json() -> None:
 async def test_resolve_prefers_chip_and_skips_llm_for_chip_source() -> None:
     llm = _FakeLlm('{"constraints": ["comfort"]}')
     # chip is authoritative — LLM not consulted
-    assert await resolve_constraints("meeting", "想舒服", "chip", llm) == [FORMAL]
+    assert await resolve_override("meeting", "想舒服", "chip", llm) == AppliedOverride([FORMAL], "meeting")
     # explicit chip source with no known chip → no free-text fallback
-    assert await resolve_constraints(None, "想舒服", "chip", llm) == []
+    assert await resolve_override(None, "想舒服", "chip", llm) is None
     # free_text source → LLM path
-    assert await resolve_constraints(None, "想舒服", "free_text", llm) == [COMFORT]
+    assert await resolve_override(None, "想舒服", "free_text", llm) == AppliedOverride([COMFORT])
 
 
 # --- engine effects ----------------------------------------------------------
