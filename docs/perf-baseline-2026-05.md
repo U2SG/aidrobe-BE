@@ -16,6 +16,12 @@ Source: `docs/backend-gaps-plan.md` section 4, Phase 0 performance/cost baseline
 | LLM failure rate (per day) | < 2% | `async_jobs.duration` | TBD — to fill after wrk run | Daily failed / total LLM calls |
 | OCR (V4) p95 e2e | < 30s | `async_jobs.duration` | TBD — to fill after wrk run | Phase E/V4 OCR path |
 
+## Today request measurements in CI
+
+The **Today request performance** workflow measures three paths independently with real PostgreSQL and Redis: a hot `GET /today`, a Redis miss with an existing daily recommendation, and a `POST /today/refresh` that creates a revision. Each runs against 30- and 201-item synthetic wardrobes. The request timer spans the in-process ASGI call with fixed external providers and a committed request transaction. Device rendering and network transit require separate measurements.
+
+On a relevant `perf:` pull request, the workflow runs the same profile against the base and the proposed version on one runner. The job summary reports p50/p95 and query counts. The `today-request-profile` artifact contains the per-version measurements and the response fields used to check that both versions recommended the same outfits. A manual run profiles the selected revision.
+
 ## How to Measure
 
 Placeholder commands for the first baseline pass:
