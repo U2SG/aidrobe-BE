@@ -261,6 +261,7 @@ class RecommendationEngine:
         # (most varied); level 2 fills the leftover slots allowing the same top in
         # a *different core pairing* (same shirt, different trousers). We stop at
         # the core combo — two variants never differ by shoes/accessory alone.
+        item_by_id = {item.item_id: item for item in wearable}
         ordered_types = [OutfitType.SAFE.value, OutfitType.FAST.value, OutfitType.STYLISH.value]
         chosen: dict[str, EngineOutfit] = {}
         used_main: set[str] = set()
@@ -292,18 +293,18 @@ class RecommendationEngine:
                     continue
                 best = max(pool, key=lambda candidate: candidate.score_total)
                 chosen[outfit_type] = best
-                main_item = self._main_item(best.item_ids, wearable)
+                main_item = self._main_item(best.item_ids, item_by_id)
                 if main_item:
                     used_main.add(main_item)
-                used_core.add(self._core_key(best.item_ids, wearable))
+                used_core.add(self._core_key(best.item_ids, item_by_id))
 
         _fill(
-            lambda candidate: self._main_item(candidate.item_ids, wearable),
+            lambda candidate: self._main_item(candidate.item_ids, item_by_id),
             used_main,
             exclude_recent=avoid_exact_repeats,
         )
         _fill(
-            lambda candidate: self._core_key(candidate.item_ids, wearable),
+            lambda candidate: self._core_key(candidate.item_ids, item_by_id),
             used_core,
             exclude_recent=avoid_exact_repeats,
         )
@@ -312,7 +313,7 @@ class RecommendationEngine:
             # type unfilled, relax the exclusion so we still return outfits
             # rather than fewer than the wardrobe could otherwise support.
             _fill(
-                lambda candidate: self._core_key(candidate.item_ids, wearable),
+                lambda candidate: self._core_key(candidate.item_ids, item_by_id),
                 used_core,
                 exclude_recent=False,
             )
@@ -324,7 +325,6 @@ class RecommendationEngine:
 
         # BE#38 — attach grounded reasoning to the chosen outfits only (cheap:
         # ≤3, not per-candidate). Grounded in the same signals scoring used.
-        item_by_id = {item.item_id: item for item in wearable}
         preferred_colors = set((style_profile or {}).get("color_weights", {}))
         selected = [
             replace(
@@ -335,7 +335,7 @@ class RecommendationEngine:
                     fit_statuses=[
                         item_by_id[i].fit_status for i in outfit.item_ids if i in item_by_id
                     ],
-                    is_fresh=self._main_item(outfit.item_ids, wearable)
+                    is_fresh=self._main_item(outfit.item_ids, item_by_id)
                     not in recent_worn_main_item_ids,
                     weather=weather,
                     preferred_colors=preferred_colors,
@@ -343,7 +343,7 @@ class RecommendationEngine:
                     # and the freshness-relevant main item so provenance can attach
                     # specific UUIDs to each reason entry.
                     item_ids=[i for i in outfit.item_ids if i in item_by_id],
-                    main_item_id=self._main_item(outfit.item_ids, wearable),
+                    main_item_id=self._main_item(outfit.item_ids, item_by_id),
                     indoor_climate=indoor_climate.tendency if indoor_climate else None,
                     thermal_offset_c=thermal_offset_c,
                     formality_bias=formality_bias,
@@ -496,7 +496,8 @@ class RecommendationEngine:
         colors = [item.color_main for item in combo]
         categories = [item.category for item in combo]
         utility_score = color_score(colors)
-        main_item_id = self._main_item([item.item_id for item in combo], combo)
+        item_ids = [item.item_id for item in combo]
+        main_item_id = self._main_item(item_ids, {item.item_id: item for item in combo})
         freshness_score = 0.3 if main_item_id in recent_worn_main_item_ids else 1.0
         aesthetic_score = compute_aesthetic_score(colors, categories, style_profile)
         time_cost_score = self._time_cost_score(combo)
@@ -610,7 +611,7 @@ class RecommendationEngine:
             outfit_type=outfit_type,
             title=title,
             reason_text=reason,
-            item_ids=[item.item_id for item in combo],
+            item_ids=item_ids,
             score_total=round(max(0.0, total), 4),
             score_breakdown=score_breakdown,
         )
@@ -636,7 +637,7 @@ class RecommendationEngine:
                 [item.color_main for item in combo],
                 [item.category for item in combo],
                 weather=weather,
-                is_fresh=self._main_item(outfit.item_ids, combo) not in recent_worn_main_item_ids,
+                is_fresh=self._main_item(outfit.item_ids, item_by_id) not in recent_worn_main_item_ids,
             )
             polished = await self.llm.polish_reason(prompt)
             if polished.strip():
@@ -939,20 +940,18 @@ class RecommendationEngine:
             )
         return adjusted
 
-    def _main_item(self, item_ids: list[str], items: list[EngineItem]) -> str | None:
-        item_by_id = {item.item_id: item for item in items}
+    def _main_item(self, item_ids: list[str], item_by_id: dict[str, EngineItem]) -> str | None:
         for item_id in item_ids:
             item = item_by_id[item_id]
             if item.category in {Category.TOP.value, Category.DRESS.value}:
                 return item_id
         return item_ids[0] if item_ids else None
 
-    def _core_key(self, item_ids: list[str], items: list[EngineItem]) -> tuple[str, ...]:
+    def _core_key(self, item_ids: list[str], item_by_id: dict[str, EngineItem]) -> tuple[str, ...]:
         """Identity of an outfit's *core* (top + bottom, or a dress) — the pieces
         that decide whether two variants are genuinely different looks. Shoes,
         outerwear and accessories are deliberately excluded so that swapping only
         a bag/shoe does not count as a new outfit."""
-        item_by_id = {item.item_id: item for item in items}
         core_categories = {Category.TOP.value, Category.BOTTOM.value, Category.DRESS.value}
         return tuple(
             sorted(
