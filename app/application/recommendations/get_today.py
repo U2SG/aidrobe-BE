@@ -16,8 +16,8 @@ class GetTodayRecommendation:
     def __init__(self, repository: SqlAlchemyRecommendationRepository) -> None:
         self.repository = repository
 
-    async def execute(self, user_id: uuid.UUID, today: date) -> DailyRecommendation:
-        daily = await self.repository.get_daily(user_id, today)
+    async def execute(self, user_id: uuid.UUID, today: date, *, for_display: bool = False) -> DailyRecommendation:
+        daily = await self.repository.get_daily(user_id, today, for_display=for_display)
         if daily is not None:
             if daily.status == RecommendationStatus.READY.value and not daily.outfits:
                 # Issue #100 — /today intermittently reads back a ready daily
@@ -34,7 +34,7 @@ class GetTodayRecommendation:
                 )
             return daily
 
-        fallback = await self.repository.get_latest_before(user_id, today)
+        fallback = await self.repository.get_latest_before(user_id, today, for_display=for_display)
         if fallback is not None:
             return fallback
 

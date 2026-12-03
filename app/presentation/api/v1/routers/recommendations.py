@@ -624,7 +624,7 @@ async def get_today_recommendation(
             )
         target = target_date
         mode = "tomorrow" if target > today else "today"
-    cache_key = build_daily_recommendation_cache_key(
+    cache_prefix = build_daily_recommendation_cache_key(
         current_user.id,
         target,
         settings.departure_time,
@@ -644,28 +644,36 @@ async def get_today_recommendation(
     memory_version = (
         current_user.memory_context_reset_at.isoformat() if current_user.memory_context_reset_at else "none"
     )
-    cache_key += f":daily={daily_identity or 'none'}:memory={memory_version}"
+
+    def cache_key(recommendation_id: uuid.UUID | None) -> str:
+        return f"{cache_prefix}:daily={recommendation_id or 'none'}:memory={memory_version}"
+
     try:
-        cached = await redis_client.get(cache_key)
+        cached = await redis_client.get(cache_key(daily_identity))
     except RedisError:
         logger.warning("daily_recommendation_cache_get_failed", user_id=str(current_user.id))
         cached = None
     if cached is not None:
         payload = cached.decode() if isinstance(cached, bytes) else cached
         response = ResponseModel[TodayRecommendationResponse].model_validate_json(payload)
-        if response.data is not None:
+        # Older writers could fill the probed key after a new revision was published.
+        if (
+            response.data is not None
+            and daily_identity is not None
+            and response.data.recommendation_id == daily_identity
+        ):
             await _refresh_outfit_actions(session, current_user.id, response.data.outfits, target)
             await _backfill_weather_if_missing(response.data, settings.location)
-        return response
+            return response
 
     repository = SqlAlchemyRecommendationRepository(session)
-    had_cache = await repository.get_daily(current_user.id, target) is not None
     if mode == "tomorrow":
         # BE#77 — tomorrow must NOT fall back to today's recommendation (that's
         # exactly the stale copy the contract forbids). Read tomorrow's row;
         # when absent, generate on demand against tomorrow's context (forecast
         # weather when available, honest no-weather degrade otherwise).
-        daily = await repository.get_daily(current_user.id, target)
+        daily = await repository.get_daily(current_user.id, target, for_display=True)
+        had_cache = daily is not None
         if daily is None:
             await RecommendationGenerator(
                 repository,
@@ -675,7 +683,7 @@ async def get_today_recommendation(
             ).generate_for_user(current_user.id, target, "tomorrow_preview")
             # Re-fetch eager-loaded (outfits + items) so today_response doesn't
             # trigger lazy loads — same reason as the refresh endpoint.
-            daily = await repository.get_daily(current_user.id, target)
+            daily = await repository.get_daily(current_user.id, target, for_display=True)
         if daily is None:  # pragma: no cover — generate_for_user persists a row
             raise FriendlyException(
                 error_codes.INTERNAL_ERROR,
@@ -683,7 +691,8 @@ async def get_today_recommendation(
                 status_code=500,
             )
     else:
-        daily = await GetTodayRecommendation(repository).execute(current_user.id, target)
+        daily = await GetTodayRecommendation(repository).execute(current_user.id, target, for_display=True)
+        had_cache = daily.id is not None and daily.recommendation_date == target
         if not had_cache:
             await schedule_today_recompute(current_user.id, repository)
     await SqlAlchemyOperationLogRepository(session).add(
@@ -729,8 +738,9 @@ async def get_today_recommendation(
     # then writes the stale fallback back into Redis.
     if had_cache or mode == "tomorrow":
         try:
+            # A revision may have landed since the identity probe, including a new tomorrow preview.
             await redis_client.set(
-                cache_key,
+                cache_key(daily.id),
                 response.model_dump_json(),
                 ex=seconds_until_local_day_end(
                     now, settings.timezone, app_settings.DEFAULT_TIMEZONE
@@ -811,7 +821,7 @@ async def refresh_today(
     # build the response without triggering lazy loads when Pydantic
     # walks the relationship tree (those would raise MissingGreenlet
     # in async/sync mixed FastAPI serialization).
-    refreshed = await repository.get_daily(current_user.id, daily.recommendation_date)
+    refreshed = await repository.get_daily(current_user.id, daily.recommendation_date, for_display=True)
     if refreshed is None:  # pragma: no cover — refresh just wrote it
         raise FriendlyException(
             error_codes.INTERNAL_ERROR,
