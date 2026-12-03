@@ -47,7 +47,6 @@ from app.infrastructure.persistence.models.recommendation import (
 )
 from app.infrastructure.persistence.models.user import UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
-from app.infrastructure.persistence.models.wardrobe_relationship import WardrobeItemRelationship
 from app.infrastructure.persistence.repositories.recommendation_repo import (
     SqlAlchemyRecommendationRepository,
 )
@@ -449,12 +448,7 @@ class RecommendationGenerator:
             # a read failure must not leave the shared session in an ABORTED
             # transaction and poison the rest of generate_for_user.
             async with self.repository.session.begin_nested():
-                rows_by_id: dict[uuid.UUID, WardrobeItemRelationship] = {}
-                for item in items:
-                    for row in await relationship_repository.positive_pairs(item.id):
-                        rows_by_id[row.id] = row
-                    for row in await relationship_repository.rejected_pairs(item.id):
-                        rows_by_id[row.id] = row
+                rows = await relationship_repository.recommendation_edges(user_id, [item.id for item in items])
             return [
                 RelationshipEdge(
                     source_item_id=str(row.source_item_id),
@@ -463,7 +457,7 @@ class RecommendationGenerator:
                     score=float(row.score),
                     confidence=float(row.confidence),
                 )
-                for row in rows_by_id.values()
+                for row in rows
             ]
         except Exception as exc:
             logger.warning(
