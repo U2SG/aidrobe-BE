@@ -1,4 +1,4 @@
-"""Compare selection on a pre-scored pool using two production engine revisions."""
+"""Check complete engine outputs and time selection on a pre-scored pool."""
 
 import argparse
 import asyncio
@@ -6,13 +6,18 @@ import importlib.util
 import platform
 import statistics
 import sys
-from dataclasses import asdict
+from copy import deepcopy
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter
 from types import ModuleType
+from typing import Any
+from unittest import TestCase
 from unittest.mock import AsyncMock
 
+from app.application.ports.weather import WeatherInfo
 from app.application.recommendations import engine as current
+from evals.recommendations import runner
 
 
 def load_baseline(path: Path) -> ModuleType:
@@ -23,6 +28,73 @@ def load_baseline(path: Path) -> ModuleType:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+async def check_generation(
+    baseline: ModuleType, name: str, items: list[current.EngineItem], **options: Any,
+) -> int:
+    # Use each revision's own input dataclasses and computed item properties.
+    results = []
+    for module in (baseline, current):
+        wardrobe = [module.EngineItem(**asdict(item)) for item in items]
+        result = await module.RecommendationEngine().generate(wardrobe, **deepcopy(options))
+        results.append(asdict(result))
+    TestCase().assertDictEqual(results[0], results[1], msg=f"Full generation differs for {name}")
+    count = len(results[0]["candidates"])
+    print(f"| {name} | {count} |")
+    return count
+
+
+async def compare_generation(baseline: ModuleType) -> None:
+    print("## Full generation equivalence")
+    print()
+    print("Checks complete EngineResult values, including every ordered candidate, score, breakdown and reason.")
+    print()
+    print("| Scenario | Candidates |")
+    print("| --- | ---: |")
+    corpus = runner.load_corpus(runner.DEFAULT_CORPUS_PATH)
+    clock = runner.FixedClock(corpus.fixed_clock)
+    counts = []
+    for scenario in corpus.scenarios:
+        repo = runner.InMemoryScenarioRepository(scenario)
+        learned = scenario.learned_signals
+        counts.append(await check_generation(
+            baseline, scenario.id, repo.wearable_items(), target_date=scenario.request.target_date,
+            style_profile=learned.style_profile, fit_profile=learned.fit_profile,
+            weather=await runner._resolve_weather(scenario, runner.FakeWeatherAdapter(scenario), clock),
+            indoor_climate=runner._derive_indoor_climate(repo, clock),
+            context_constraints=scenario.request.active_constraints, disliked_colors=set(learned.disliked_colors),
+            recent_worn_main_item_ids=repo.recent_main_item_ids(),
+            recent_worn_outfit_item_ids=repo.recent_outfit_item_ids(),
+            avoid_exact_repeats=learned.avoid_exact_repeats,
+            suppressed_outfit_item_ids=[set(ids) for ids in learned.suppressed_outfits],
+            relationship_edges=[current.RelationshipEdge(**edge.model_dump()) for edge in learned.relationship_edges],
+        ))
+
+    # Item IDs can coincide across recognition rows. Keep this no-shoes case
+    # outside the curated corpus, whose schema enforces unique wardrobe IDs.
+    wardrobe = [
+        current.EngineItem("x", "Shirt", "top", "white", formality_score=20, season_tags=("winter",)),
+        current.EngineItem("b", "Trousers", "bottom", "black", formality_score=30),
+        current.EngineItem("x", "Jacket", "outerwear", "red", formality_score=90),
+        current.EngineItem("d", "Dress", "dress", "blue", formality_score=70),
+    ]
+    options = dict(
+        target_date=clock.now.date(), weather=WeatherInfo(17, 17, 0.7, "rain"),
+        thermal_offset_c=3.0, formality_bias=1, recent_worn_main_item_ids={"x"},
+        recent_worn_outfit_item_ids=[{"x", "b"}], avoid_exact_repeats=True,
+        context_constraints=["comfort", "formal"], disliked_colors={"red"},
+        relationship_edges=[current.RelationshipEdge("x", "b", "pairs_well", 0.7, 0.85),
+                            current.RelationshipEdge("d", "x", "avoid_pairing", 0.6, 0.95)],
+        suppressed_outfit_item_ids=[{"x", "b"}],
+    )
+    for name, items, profile in (
+        ("cold-start-feedback", wardrobe, {}),
+        ("fit-only-feedback", [replace(item, fit_status="tight") for item in wardrobe], {}),
+        ("style-profile-feedback", wardrobe, {"color_weights": {"red": 0.12525, "white": 0.81235}}),
+    ):
+        counts.append(await check_generation(baseline, name, items, style_profile=profile, **options))
+    print(f"\nMatched {len(counts)} cases and {sum(counts)} ordered candidates.\n")
 
 
 async def compare(baseline: ModuleType, n: int, samples: int) -> None:
@@ -64,6 +136,7 @@ async def main() -> None:
     parser.add_argument("baseline_engine", type=Path)
     args = parser.parse_args()
     baseline = load_baseline(args.baseline_engine)
+    await compare_generation(baseline)
     print("## Pre-scored selection elapsed time")
     print()
     print(f"Python {platform.python_version()}, paired on one runner, alternating order, one warm-up per revision.")
