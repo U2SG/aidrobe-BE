@@ -9,7 +9,9 @@ from app.application.recommendations.engine import EngineItem, RecommendationEng
 
 
 @pytest.mark.parametrize("branch", ["cold", "fit", "style"])
-async def test_each_kept_combination_scores_its_common_inputs_once(monkeypatch: pytest.MonkeyPatch, branch: str) -> None:
+async def test_each_kept_combination_scores_its_common_inputs_once(
+    monkeypatch: pytest.MonkeyPatch, branch: str,
+) -> None:
     items = [
         EngineItem("t1", "shirt", "top", "white"),
         EngineItem("t2", "shirt", "top", "blue"),
