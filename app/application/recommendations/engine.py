@@ -13,10 +13,15 @@ from app.application.recommendations.context_override import (
     EXCLUDE_DRESS,
     FORMAL,
     LOW_KEY,
+    PACKING_SCENE_PREFIX,
     REDUCE_WEATHER,
     REMOVABLE_LAYER,
 )
-from app.application.recommendations.feasibility import has_first_outfit_core
+from app.application.recommendations.feasibility import (
+    OPTIONAL_SHOES_GUIDANCE,
+    missing_outfit_guidance,
+    missing_outfit_slots,
+)
 from app.application.recommendations.indoor_climate import IndoorClimateSignal
 from app.application.recommendations.reasoning import build_reasoning
 from app.application.recommendations.warmth_rules import (
@@ -129,6 +134,8 @@ class EngineItem:
     # Traits recorded in a decision trace; trace replay uses them instead of re-deriving
     # (the trace keeps derived labels, not titles or materials).
     recorded_warmth_traits: frozenset[str] | None = None
+    # Explicit, normalized garment tags for an itinerary, never inferred user preferences.
+    packing_occasions: frozenset[str] = frozenset()
 
     @property
     def warmth_traits(self) -> frozenset[str]:
@@ -208,16 +215,22 @@ class RecommendationEngine:
         recent_worn_outfit_item_ids = recent_worn_outfit_item_ids or []
         disliked_colors = disliked_colors or set()
         wearable = [item for item in items if item.fit_status != NO_LONGER_FITS]
-        if len(wearable) < 3 and not has_first_outfit_core(
-            item.category for item in wearable
-        ):
+        allow_dress = EXCLUDE_DRESS not in context_constraints
+        if not allow_dress:
+            wearable = [
+                item for item in wearable if item.category != Category.DRESS.value and item.sub_category != "skirt"
+            ]
+        categories = {item.category for item in wearable}
+        missing = missing_outfit_slots(categories, allow_dress=allow_dress)
+        dress_feels_like_c = feels_like_c(weather, thermal_offset_c)
+        if missing:
             return EngineResult(
                 status="insufficient_items",
                 outfits=[],
-                guidance_text="再加一件下装就能搭",
+                guidance_text=missing_outfit_guidance(missing),
+                feels_like_c=dress_feels_like_c,
             )
 
-        dress_feels_like_c = feels_like_c(weather, thermal_offset_c)
         candidates, warmth_exclusions, warmth_relaxed = await self._build_candidates(
             wearable,
             recent_worn_main_item_ids,
@@ -232,13 +245,6 @@ class RecommendationEngine:
             current_season(target_date) if target_date is not None else None,
             formality_bias,
         )
-        if not candidates:
-            return EngineResult(
-                status="insufficient_items",
-                outfits=[],
-                guidance_text="再加一件下装就能搭",
-                feels_like_c=dress_feels_like_c,
-            )
         candidates = self._apply_relationship_ranking(
             candidates,
             relationship_edges or [],
@@ -359,6 +365,7 @@ class RecommendationEngine:
         return EngineResult(
             status="ready",
             outfits=selected,
+            guidance_text=OPTIONAL_SHOES_GUIDANCE if Category.SHOES.value not in categories else None,
             candidates=candidates,
             llm_boundary_used=any(outfit.llm_boundary_used for outfit in selected),
             feels_like_c=dress_feels_like_c,
@@ -387,22 +394,11 @@ class RecommendationEngine:
         context_constraints = context_constraints or []
         dress_feels_like_c = feels_like_c(weather, thermal_offset_c)
         traits = {item.item_id: item.warmth_traits for item in items}
-        # BE#78 — "不想穿裙子" excludes dresses AND skirts (stored as bottom items
-        # with sub_category == "skirt") for this request. Filter once, up front,
-        # so every combo path — including the no-combo fallback — honors it.
-        if EXCLUDE_DRESS in context_constraints:
-            usable = [
-                item
-                for item in items
-                if item.category != Category.DRESS.value and item.sub_category != "skirt"
-            ]
-        else:
-            usable = items
-        tops = [item for item in usable if item.category == Category.TOP.value]
-        bottoms = [item for item in usable if item.category == Category.BOTTOM.value]
-        dresses = [item for item in usable if item.category == Category.DRESS.value]
-        outerwears = [item for item in usable if item.category == Category.OUTERWEAR.value]
-        shoes = [item for item in usable if item.category == Category.SHOES.value]
+        tops = [item for item in items if item.category == Category.TOP.value]
+        bottoms = [item for item in items if item.category == Category.BOTTOM.value]
+        dresses = [item for item in items if item.category == Category.DRESS.value]
+        outerwears = [item for item in items if item.category == Category.OUTERWEAR.value]
+        shoes = [item for item in items if item.category == Category.SHOES.value]
         candidates: list[EngineOutfit] = []
 
         combos: list[list[EngineItem]] = []
@@ -411,17 +407,25 @@ class RecommendationEngine:
                 combos.append([top, bottom])
         for dress in dresses:
             combos.append([dress])
-        if not combos and usable:
-            combos.append(usable[: min(len(usable), 3)])
 
-        # One layer / one pair of shoes is attached to every look: take the first
-        # one that suits today's feels-like (sandals on a cold day, a puffer on a
-        # hot one), else the first one as before.
+        packing_scene = _packing_scene(context_constraints)
+
+        # Attach one layer and one pair of shoes. For trips, prefer a scene
+        # match among weather-safe items. Keep the original order on ties.
         def _weather_ok_first(pool: list[EngineItem]) -> EngineItem:
-            return next(
-                (item for item in pool if item_warmth_violation(traits[item.item_id], dress_feels_like_c) is None),
-                pool[0],
-            )
+            first_safe = None
+            for item in pool:
+                if item_warmth_violation(traits[item.item_id], dress_feels_like_c) is not None:
+                    continue
+                if first_safe is None:
+                    first_safe = item
+                if (
+                    packing_scene is None
+                    or packing_scene in item.packing_occasions
+                    or _matches_dress_code(packing_scene, item.formality_score)
+                ):
+                    return item
+            return first_safe or pool[0]
 
         if outerwears:
             outer = _weather_ok_first(outerwears)
@@ -433,12 +437,7 @@ class RecommendationEngine:
 
         if shoes:
             shoe = _weather_ok_first(shoes)
-            combos = [
-                combo + [shoe]
-                if all(item.category != Category.SHOES.value for item in combo)
-                else combo
-                for combo in combos
-            ]
+            combos = [combo + [shoe] for combo in combos]
 
         warmth_exclusions: list[WarmthExclusion] = []
         kept: list[list[EngineItem]] = []
@@ -791,15 +790,17 @@ class RecommendationEngine:
         has_outer = Category.OUTERWEAR.value in categories
         if REMOVABLE_LAYER in constraints and has_outer:
             bonus += 0.10
-        if FORMAL in constraints:
+        scene = FORMAL if FORMAL in constraints else _packing_scene(constraints)
+        if scene in (FORMAL, "casual"):
             mean = _mean_formality(combo)
-            if mean is not None:
-                # Recognised formality: reward business-level looks.
-                bonus += 0.10 if mean >= BUSINESS_FORMALITY else 0.0
-            elif has_outer:
+            if _matches_dress_code(scene, mean):
+                bonus += 0.10
+            elif scene == FORMAL and mean is None and has_outer:
                 # No formality metadata; a layer reads more polished — a mild,
                 # honest nudge. applied_context tells FE what was requested regardless.
                 bonus += 0.06
+        elif scene is not None and any(scene in item.packing_occasions for item in combo):
+            bonus += 0.10  # A matching outfit receives one bonus, regardless of tag count.
         if COMFORT in constraints:
             # Reward low-effort, easy-to-wear looks (time_cost already captures this).
             bonus += 0.10 * time_cost_score
@@ -960,6 +961,21 @@ class RecommendationEngine:
                 if item_by_id[item_id].category in core_categories
             )
         )
+
+
+def _packing_scene(constraints: list[str]) -> str | None:
+    for value in constraints:
+        if value.startswith(PACKING_SCENE_PREFIX):
+            return value.removeprefix(PACKING_SCENE_PREFIX)
+    return None
+
+
+def _matches_dress_code(scene: str | None, formality: float | None) -> bool:
+    if formality is None:
+        return False
+    return (scene == FORMAL and formality >= BUSINESS_FORMALITY) or (
+        scene == "casual" and formality <= CASUAL_FORMALITY
+    )
 
 
 def _mean_formality(combo: list[EngineItem]) -> float | None:

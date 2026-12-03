@@ -53,7 +53,7 @@ def test_parse_weather_hint_keywords() -> None:
 # ── insufficient wardrobe ────────────────────────────────────────────
 async def test_insufficient_wardrobe_yields_no_daily_outfits() -> None:
     plan = await build_trip_plan(
-        candidate_items=[_item("top", "white")],  # < 3 → engine insufficient
+        candidate_items=[_item("top", "white")],
         scenes=["casual"],
         days=3,
         weather=None,
@@ -62,6 +62,19 @@ async def test_insufficient_wardrobe_yields_no_daily_outfits() -> None:
     assert plan.daily_outfits == []
     # The wardrobe gap is surfaced as missing items rather than silently empty.
     assert plan.missing_items
+
+
+async def test_top_and_bottom_make_a_packing_plan_when_shoes_are_missing() -> None:
+    items = [_item("top", "white"), _item("bottom", "black")]
+    for item in items:
+        item.id = uuid.uuid4()
+    plan = await build_trip_plan(
+        candidate_items=items, scenes=["casual"], days=2, weather=None, engine=RecommendationEngine(),
+    )
+    expected = {str(item.id) for item in items}
+    assert [set(outfit.item_ids) for outfit in plan.daily_outfits] == [expected, expected]
+    assert {piece.item_id for piece in plan.packing_items} == expected
+    assert [gap.category for gap in plan.missing_items] == ["shoes"]
 
 
 # ── cold / rainy trip ────────────────────────────────────────────────

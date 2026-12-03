@@ -87,6 +87,8 @@ class RecommendationEngineParameters:
     suppressed_outfit_item_ids: tuple[frozenset[str], ...]
     indoor_climate: IndoorClimateSignal | None
     context_constraints: tuple[str, ...]
+    thermal_offset_c: float = 0.0
+    formality_bias: int = 0
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,7 @@ class RecommendationRunnerInput:
     items: tuple[EngineItem, ...]
     parameters: RecommendationEngineParameters
     deterministic_seed: int | None = None
+    missing_trace_inputs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -217,6 +220,8 @@ async def run_recommendation_input(
         ],
         indoor_climate=active_parameters.indoor_climate,
         context_constraints=list(active_parameters.context_constraints),
+        thermal_offset_c=active_parameters.thermal_offset_c,
+        formality_bias=active_parameters.formality_bias,
     )
 
 

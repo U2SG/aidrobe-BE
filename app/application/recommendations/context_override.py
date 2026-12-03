@@ -22,6 +22,9 @@ from app.application.ports.llm import LlmPort
 # Closed constraint taxonomy (engine knows how to apply each).
 EXCLUDE_DRESS = "exclude_dress"
 FORMAL = "formal"
+# Packing derives these only from an explicit itinerary occasion. They are not
+# chips or free-text overrides, so they stay outside CONSTRAINT_TAXONOMY.
+PACKING_SCENE_PREFIX = "packing_scene:"
 COMFORT = "comfort"
 REMOVABLE_LAYER = "removable_layer"
 LOW_KEY = "low_key"

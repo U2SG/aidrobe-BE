@@ -39,6 +39,7 @@ async def _seed(session: AsyncSession) -> tuple[uuid.UUID, dict[str, uuid.UUID]]
         ("Red shirt", Category.TOP.value, "red"),
         ("Blue shirt", Category.TOP.value, "blue"),
         ("Black pants", Category.BOTTOM.value, "black"),
+        ("Brown shoes", Category.SHOES.value, "brown"),
     ]:
         item = WardrobeItem(
             user_id=user.id,

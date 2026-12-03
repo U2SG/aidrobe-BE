@@ -13,7 +13,11 @@ import uuid
 from datetime import date
 from typing import Literal
 
-from app.application.recommendations.feasibility import has_first_outfit_core, missing_first_outfit_slots
+from app.application.recommendations.feasibility import (
+    complete_stored_outfits,
+    has_first_outfit_core,
+    missing_first_outfit_slots,
+)
 from app.application.recommendations.generator import RecommendationGenerator
 from app.common import error_codes
 from app.common.enums import RecommendationStatus
@@ -154,12 +158,7 @@ class FirstOutfitGate:
 def _valid_outfits(daily: DailyRecommendation | None, items_with_images: dict[uuid.UUID, str]) -> list[Outfit]:
     if daily is None or daily.status != RecommendationStatus.READY.value:
         return []
-    return [
-        outfit
-        for outfit in daily.outfits
-        if all(items_with_images.get(item.item_id) == item.role for item in outfit.items)
-        and has_first_outfit_core(item.role for item in outfit.items)
-    ]
+    return complete_stored_outfits(daily.outfits, items_with_images, require_shoes=True)
 
 
 def _no_outfit(

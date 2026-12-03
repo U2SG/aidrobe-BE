@@ -394,24 +394,24 @@ async def test_state_derivation_n1_and_n2(count: int, db_session: AsyncSession) 
     assert not result.generated
 
 
-@pytest.mark.parametrize("stale_status", ["insufficient_items", "ready"])
+@pytest.mark.parametrize("stale_wardrobe", ["top_only", "without_shoes", "unavailable_shoes"])
 async def test_first_outfit_replaces_stale_daily_without_losing_history(
-    stale_status: str, db_session: AsyncSession
+    stale_wardrobe: str, db_session: AsyncSession
 ) -> None:
     user_id = uuid.uuid4()
     today = _local_today()
     await _add_user(db_session, user_id)
     top = await _add_item(db_session, user_id, category="top", color="white")
-    bottom = await _add_item(db_session, user_id, category="bottom")
+    bottom = await _add_item(db_session, user_id, category="bottom") if stale_wardrobe != "top_only" else None
     shoes = (
         await _add_item(db_session, user_id, category="shoes")
-        if stale_status == "ready"
+        if stale_wardrobe == "unavailable_shoes"
         else None
     )
     repository = SqlAlchemyRecommendationRepository(db_session)
     await _generate(db_session, user_id)
     previous = await repository.get_daily(user_id, today)
-    assert previous is not None and previous.status == stale_status
+    assert previous is not None and previous.status == ("insufficient_items" if bottom is None else "ready")
     previous_id = previous.id
     old_outfit_id = None
     if shoes is not None:
@@ -433,6 +433,8 @@ async def test_first_outfit_replaces_stale_daily_without_losing_history(
         )
         shoes.status = ItemStatus.UNAVAILABLE.value
         await db_session.flush()
+    if bottom is None:
+        bottom = await _add_item(db_session, user_id, category="bottom")
     current_shoes = await _add_item(db_session, user_id, category="shoes", color="white")
     app = build_recommendations_app(db_session)
 

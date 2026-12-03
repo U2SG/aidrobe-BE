@@ -38,8 +38,8 @@ from app.infrastructure.persistence.models.base import JsonDict
 from app.infrastructure.persistence.models.preference_memory import UserPreferenceMemory
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
-TRACE_SCHEMA_VERSION = 1
-ENGINE_VERSION = "recommendation-engine-v2"
+TRACE_SCHEMA_VERSION = 2
+ENGINE_VERSION = "recommendation-engine-v3"
 RANKER_SCHEMA_VERSION = "recommendation-ranker-v1"
 PROMPT_SCHEMA_VERSION = "recommendation-reason-prompt-v1"
 REASON_OUTPUT_SCHEMA_VERSION = "recommendation-reason-output-v1"
@@ -87,8 +87,10 @@ def build_decision_trace_payload(
     llm_provider: str | None,
     llm_model: str | None,
     deterministic_seed: int | None,
+    thermal_offset_c: float = 0.0,
+    formality_bias: int = 0,
 ) -> JsonDict:
-    """Return schema-v1 trace data containing only replay-safe normalized facts."""
+    """Record resolved ranking inputs without retaining private garment descriptions."""
     constraints = sorted(set(normalized_constraints) & CONSTRAINT_TAXONOMY)
     wardrobe = _wardrobe_snapshot(
         wardrobe_items,
@@ -98,7 +100,7 @@ def build_decision_trace_payload(
         suppressed_outfit_item_ids,
     )
     wardrobe_colors = {
-        color
+        color.lower()
         for item in wardrobe["items"]
         if isinstance(item, dict)
         for color in (item.get("color"), item.get("secondary_color"))
@@ -145,12 +147,14 @@ def build_decision_trace_payload(
             "ranker_schema_version": RANKER_SCHEMA_VERSION,
             "prompt_schema_version": PROMPT_SCHEMA_VERSION,
             "replay_parameters": {
+                "thermal_offset_c": thermal_offset_c,
+                "formality_bias": formality_bias,
                 "style_profile": _safe_style_profile(style_profile),
                 "fit_profile": _safe_fit_profile(fit_profile),
                 "disliked_color_ids": sorted(
                     color
-                    for color in (_normalized_identifier(value) for value in disliked_colors)
-                    if color is not None and color in wardrobe_colors
+                    for color in disliked_colors
+                    if color in wardrobe_colors and _normalized_identifier(color) is not None
                 ),
             },
             "llm": (
@@ -208,12 +212,13 @@ def _wardrobe_snapshot(
         "items": [
             {
                 "id": str(item.id),
-                "category": _normalized_identifier(item.category),
-                "subcategory": _normalized_identifier(item.sub_category),
-                "color": _normalized_identifier(item.color_main),
+                "category": _ranking_identifier(item.category),
+                "subcategory": _ranking_identifier(item.sub_category),
+                "color": _ranking_identifier(item.color_main),
                 "secondary_color": _normalized_identifier(item.color_secondary),
                 "style_features": _taxonomy_tokens(item.style_tags),
-                "season_features": _taxonomy_tokens(item.season_tags),
+                "season_features": _ranking_seasons(item.season_tags),
+                "formality_score": item.formality_score,
                 # Derived vocabulary only (no title text): what the warmth rules saw.
                 "warmth_traits": sorted(
                     garment_warmth_traits(
@@ -224,8 +229,8 @@ def _wardrobe_snapshot(
                         season_tags=season_tags_of(item.season_tags),
                     )
                 ),
-                "fit_status": _normalized_identifier(item.fit_status),
-                "fit_intent": _normalized_identifier(item.fit_intent),
+                "fit_status": _ranking_identifier(item.fit_status),
+                "fit_intent": _ranking_identifier(item.fit_intent),
                 "status": _normalized_identifier(item.status),
                 "availability": (
                     "available"
@@ -248,7 +253,7 @@ def _wardrobe_snapshot(
             {
                 "source_item_id": edge.source_item_id,
                 "target_item_id": edge.target_item_id,
-                "type": _normalized_identifier(edge.relationship_type),
+                "type": _ranking_identifier(edge.relationship_type),
                 "score": edge.score,
                 "confidence": edge.confidence,
             }
@@ -350,16 +355,12 @@ def _safe_fit_profile(profile: Mapping[str, Any]) -> JsonDict:
     raw_preferences = profile.get("category_preferences")
     if isinstance(raw_preferences, dict):
         for key, value in raw_preferences.items():
-            normalized_key = _taxonomy_identifier(key)
-            normalized_value = _normalized_identifier(value)
-            if normalized_key is not None and normalized_value is not None:
-                category_preferences[normalized_key] = normalized_value
+            if _taxonomy_identifier(key) is not None and _ranking_identifier(value) is not None:
+                category_preferences[key] = value
     else:
         for key, value in profile.items():
-            normalized_key = _normalized_identifier(key)
-            normalized_value = _normalized_identifier(value)
-            if normalized_key is not None and normalized_value is not None:
-                category_preferences[normalized_key] = normalized_value
+            if _ranking_identifier(key) is not None and _ranking_identifier(value) is not None:
+                category_preferences[key] = value
     body_shape_tag_weights = _weight_map(profile.get("body_shape_tag_weights"))
     safe_profile: JsonDict = {}
     if category_preferences:
@@ -378,7 +379,7 @@ def _weight_map(value: Any) -> dict[str, float]:
         return {}
     weights: dict[str, float] = {}
     for key, weight in value.items():
-        normalized_key = _normalized_identifier(key)
+        normalized_key = _ranking_identifier(key)
         if (
             normalized_key is not None
             and isinstance(weight, int | float | Decimal)
@@ -386,6 +387,14 @@ def _weight_map(value: Any) -> dict[str, float]:
         ):
             weights[normalized_key] = float(weight)
     return weights
+
+
+def _ranking_seasons(value: Any) -> list[str]:
+    # The ranker treats absent tags as neutral, but a nonempty unrecognised
+    # list as out-of-season all year. Preserve that distinction without raw text.
+    tags = season_tags_of(value)
+    recognised = set(tags) & {"spring", "summer", "autumn", "winter", "all_season"}
+    return sorted(recognised) if recognised else (["unrecognised"] if tags else [])
 
 
 def _taxonomy_tokens(value: Any) -> list[str]:
@@ -415,6 +424,14 @@ def _normalized_identifier(value: Any) -> str | None:
     if "://" in normalized or normalized.startswith("data:"):
         return None
     return normalized
+
+
+def _ranking_identifier(value: Any) -> str | None:
+    # Scoring and preferred-colour membership use case-sensitive keys. Keep
+    # their original spelling only when they pass the existing privacy filter.
+    if not isinstance(value, str) or len(value) > 80 or not value.isprintable():
+        return None
+    return value if _normalized_identifier(value) is not None else None
 
 
 def _taxonomy_identifier(value: Any) -> str | None:

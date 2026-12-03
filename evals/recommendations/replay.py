@@ -56,19 +56,20 @@ class ReplayComparison:
 def load_replay_input(
     trace: RecommendationTrace | dict[str, Any],
 ) -> RecommendationRunnerInput:
-    """Reconstruct the exact privacy-safe ranking inputs stored in a trace."""
+    """Reconstruct recorded inputs. V1 estimates expose their missing fields."""
     payload = trace.payload if isinstance(trace, RecommendationTrace) else trace
-    if payload.get("schema_version") != TRACE_SCHEMA_VERSION:
-        raise ReplayError(f"unsupported trace schema version: {payload.get('schema_version')!r}")
-    if isinstance(trace, RecommendationTrace) and trace.schema_version != TRACE_SCHEMA_VERSION:
-        raise ReplayError(f"unsupported trace row schema version: {trace.schema_version!r}")
+    version = payload.get("schema_version")
+    if type(version) is not int or version not in (1, TRACE_SCHEMA_VERSION):
+        raise ReplayError(f"unsupported trace schema version: {version!r}")
+    if isinstance(trace, RecommendationTrace) and trace.schema_version != version:
+        raise ReplayError("trace row and payload schema versions disagree")
     context = _mapping(payload.get("context"), "context")
     wardrobe = _mapping(payload.get("wardrobe"), "wardrobe")
     _mapping(payload.get("memory"), "memory")
     provenance = _mapping(payload.get("provenance"), "provenance")
 
     raw_items = _list(wardrobe.get("items"), "wardrobe.items")
-    items = tuple(_engine_item(_mapping(item, "wardrobe.items[]")) for item in raw_items)
+    items = tuple(_engine_item(_mapping(item, "wardrobe.items[]"), version) for item in raw_items)
     ranking_signals = _mapping(
         provenance.get("replay_parameters"),
         "provenance.replay_parameters",
@@ -83,6 +84,19 @@ def load_replay_input(
     )
     indoor = context.get("indoor_climate")
     seed = provenance.get("deterministic_seed")
+    missing: tuple[str, ...]
+    if version == 1:
+        # V1 season_features flattened arbitrary nested metadata and older
+        # v1 writers even predate warmth_traits. Never claim an exact replay.
+        missing = ("formality_score", "exact season_features", "thermal_offset_c", "formality_bias")
+        if any(item.recorded_warmth_traits is None for item in items):
+            missing += ("warmth_traits",)
+        thermal_offset = 0.0
+        formality_bias = 0
+    else:
+        missing = ()
+        thermal_offset = _number(ranking_signals.get("thermal_offset_c"), "thermal_offset_c")
+        formality_bias = _integer(ranking_signals.get("formality_bias"), "formality_bias")
     return RecommendationRunnerInput(
         target_date=date.fromisoformat(_string(context.get("target_date"), "target_date")),
         items=items,
@@ -123,8 +137,11 @@ def load_replay_input(
                     "context.normalized_constraints",
                 )
             ),
+            thermal_offset_c=thermal_offset,
+            formality_bias=formality_bias,
         ),
-        deterministic_seed=seed if isinstance(seed, int) else 0,
+        deterministic_seed=seed if isinstance(seed, int) else None,
+        missing_trace_inputs=missing,
     )
 
 
@@ -133,8 +150,11 @@ async def run_replay_input(
     *,
     engine: RecommendationEngine | None = None,
     parameters: RecommendationEngineParameters | None = None,
+    allow_partial: bool = False,
 ) -> EngineResult:
     """Run one deterministic, LLM-free engine replay."""
+    if replay_input.missing_trace_inputs and not allow_partial:
+        raise ReplayError("partial trace; missing ranking inputs: " + ", ".join(replay_input.missing_trace_inputs))
     try:
         return await run_recommendation_input(
             replay_input,
@@ -150,8 +170,26 @@ async def replay_exact(
     *,
     engine: RecommendationEngine | None = None,
 ) -> EngineResult:
-    """Load and run one trace through the current deterministic engine."""
-    return await run_replay_input(load_replay_input(trace), engine=engine)
+    """Reproduce recorded selection and scores, or report the first divergence."""
+    result = await run_replay_input(load_replay_input(trace), engine=engine)
+    payload = trace.payload if isinstance(trace, RecommendationTrace) else trace
+    recorded = _mapping(payload.get("candidate_trace"), "candidate_trace")
+    rows = _list(recorded.get("candidates"), "candidate_trace.candidates")
+    if recorded.get("status") != result.status or len(rows) != len(result.candidates):
+        raise ReplayError("replayed status or candidate count differs from the recorded ranking")
+    ranks = {(outfit.outfit_type, tuple(outfit.item_ids)): rank for rank, outfit in enumerate(result.outfits, start=1)}
+    for row, candidate in zip(rows, result.candidates, strict=True):
+        expected = _mapping(row, "candidate_trace.candidates[]")
+        rank = ranks.get((candidate.outfit_type, tuple(candidate.item_ids)))
+        if (
+            expected.get("outfit_type") != candidate.outfit_type
+            or expected.get("item_ids") != candidate.item_ids
+            or expected.get("score_total") != candidate.score_total
+            or expected.get("score_breakdown") != candidate.score_breakdown
+            or expected.get("selected_rank") != rank
+        ):
+            raise ReplayError("replayed candidate, score or selection differs from the recorded ranking")
+    return result
 
 
 async def compare_versions(
@@ -164,15 +202,19 @@ async def compare_versions(
 ) -> ReplayComparison:
     """Run the same stored input under two parameter/engine variants and diff it."""
     replay_input = load_replay_input(trace)
+    payload = trace.payload if isinstance(trace, RecommendationTrace) else trace
+    allow_partial = payload["schema_version"] == 1
     baseline_result = await run_replay_input(
         replay_input,
         engine=baseline_engine,
         parameters=baseline_parameters,
+        allow_partial=allow_partial,
     )
     candidate_result = await run_replay_input(
         replay_input,
         engine=candidate_engine,
         parameters=candidate_parameters,
+        allow_partial=allow_partial,
     )
     baseline = _version_result(baseline_result)
     candidate = _version_result(candidate_result)
@@ -205,8 +247,19 @@ async def compare_versions(
     )
 
 
-def _engine_item(item: dict[str, Any]) -> EngineItem:
+def _engine_item(item: dict[str, Any], version: int = 1) -> EngineItem:
     item_id = _string(item.get("id"), "wardrobe.items[].id")
+    if version == 1:
+        formality = None
+        seasons = _string_list(item.get("season_features", []), "season_features")
+        warmth = item.get("warmth_traits")
+    else:
+        if "formality_score" not in item:
+            raise ReplayError("wardrobe.items[].formality_score must be recorded, even when unknown")
+        raw_formality = item["formality_score"]
+        formality = None if raw_formality is None else _integer(raw_formality, "formality_score")
+        seasons = _string_list(item.get("season_features"), "season_features")
+        warmth = _string_list(item.get("warmth_traits"), "warmth_traits")
     return EngineItem(
         item_id=item_id,
         title=f"item-{item_id}",
@@ -224,11 +277,9 @@ def _engine_item(item: dict[str, Any]) -> EngineItem:
         sub_category=item.get("subcategory")
         if isinstance(item.get("subcategory"), str)
         else None,
-        recorded_warmth_traits=frozenset(
-            trait for trait in item.get("warmth_traits") or () if isinstance(trait, str)
-        )
-        if isinstance(item.get("warmth_traits"), list)
-        else None,
+        formality_score=formality,
+        season_tags=tuple(seasons),
+        recorded_warmth_traits=frozenset(warmth) if isinstance(warmth, list) else None,
     )
 
 
@@ -310,6 +361,12 @@ def _item_sets(value: Any, field: str) -> tuple[frozenset[str], ...]:
         frozenset(_string_list(item_ids, f"{field}[]"))
         for item_ids in _list(value, field)
     )
+
+
+def _integer(value: Any, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ReplayError(f"{field} must be an integer")
+    return value
 
 
 def _number(value: Any, field: str) -> float:

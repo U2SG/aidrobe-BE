@@ -13,10 +13,12 @@ missing-item — are unit-testable without a database. The use case
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import date, timedelta
 from typing import Any
 
-from app.application.packing.generate import _categories_for_scene
+from app.application.packing.generate import _categories_for_scene, canonical_packing_scene
 from app.application.ports.weather import WeatherInfo
+from app.application.recommendations.context_override import PACKING_SCENE_PREFIX
 from app.application.recommendations.engine import (
     LIGHT_SHOE_COLORS,
     EngineItem,
@@ -25,9 +27,15 @@ from app.application.recommendations.engine import (
 )
 from app.common.enums import Category
 from app.common.season import season_tags_of
+from app.common.style_tags import normalize_style_tags
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
 _RAIN_THRESHOLD = 0.5
+_TAGGED_SCENES = frozenset({"dinner", "sport", "beach"})
+_OCCASION_CONSTRAINTS = {
+    "business": PACKING_SCENE_PREFIX + "formal",
+    **{scene: PACKING_SCENE_PREFIX + scene for scene in _TAGGED_SCENES | {"formal", "casual"}},
+}
 
 # Plan copy is rendered in the user's locale at generation time and frozen into
 # `plan_json` (same approach as purchase_decision_rules).
@@ -39,7 +47,9 @@ _TEXTS: dict[str, dict[str, str]] = {
         "list_sep": ", ",
         "trip": "trip",
         "summary": "{days}-day {destination} packing plan ({scenes})",
-        "suited": "suited to {occasion}",
+        "planned_for": "planned for {occasion}",
+        "occasion_bonus": "ranked higher for {occasion}",
+        "tagged_for": "includes an item tagged for {occasion}",
         "saved_design": "uses the saved outfit from your design",
         "layered_cold": "layered for the cold",
         "light_heat": "light enough for the heat",
@@ -58,7 +68,9 @@ _TEXTS: dict[str, dict[str, str]] = {
         "list_sep": "，",
         "trip": "出行",
         "summary": "{days}天{destination}行李清单（{scenes}）",
-        "suited": "适合{occasion}",
+        "planned_for": "当天安排：{occasion}",
+        "occasion_bonus": "按{occasion}场合优先选择了这套搭配",
+        "tagged_for": "有单品明确标记适用场合为{occasion}",
         "saved_design": "沿用设计对话里保存的搭配",
         "layered_cold": "叠穿保暖",
         "light_heat": "轻薄透气，适合炎热天气",
@@ -173,6 +185,7 @@ def _weather_summary(weather: WeatherInfo | None, locale: str) -> str | None:
 
 
 def _to_engine_item(item: WardrobeItem) -> EngineItem:
+    tagged = (canonical_packing_scene(tag) for tag in normalize_style_tags(item.style_tags))
     return EngineItem(
         item_id=str(item.id),
         title=item.title,
@@ -186,14 +199,18 @@ def _to_engine_item(item: WardrobeItem) -> EngineItem:
         season_tags=season_tags_of(item.season_tags),
         canonical_name=item.canonical_name,
         material=item.material,
+        packing_occasions=_TAGGED_SCENES.intersection(tagged),
     )
 
 
 def _daily_reasoning(
-    occasion: str, weather: WeatherInfo | None, *, reuses: bool, locale: str
+    occasion: str, weather: WeatherInfo | None, *, occasion_bonus: bool, reuses: bool, locale: str
 ) -> list[str]:
     t = _TEXTS[locale]
-    reasoning = [t["suited"].format(occasion=_scene_label(occasion, locale))]
+    reason_key = "planned_for"
+    if occasion_bonus:
+        reason_key = "tagged_for" if canonical_packing_scene(occasion) in _TAGGED_SCENES else "occasion_bonus"
+    reasoning = [t[reason_key].format(occasion=_scene_label(occasion, locale))]
     if weather is not None:
         if weather.temperature_c <= 10:
             reasoning.append(t["layered_cold"])
@@ -256,6 +273,7 @@ async def build_trip_plan(
     fit_profile: dict[str, Any] | None = None,
     destination: str | None = None,
     daily_weather: list[WeatherInfo | None] | None = None,
+    departure_date: date | None = None,
     locale: str = "en-US",
     saved_outfit: tuple[int, list[str]] | None = None,
 ) -> TripPlan:
@@ -304,9 +322,13 @@ async def build_trip_plan(
             selected = list(saved_outfit[1])
             reasoning = [t["saved_design"]]
         else:
+            constraint = _OCCASION_CONSTRAINTS.get(canonical_packing_scene(occasion))
+            day_weather = weather_for(day)
             result = await engine.generate(
                 engine_items,
-                weather=weather_for(day),
+                weather=day_weather,
+                target_date=departure_date + timedelta(days=day - 1) if departure_date is not None else None,
+                context_constraints=[constraint] if constraint else [],
                 disliked_colors=disliked_colors or set(),
                 relationship_edges=relationship_edges or [],
                 style_profile=style_profile or {},
@@ -320,9 +342,13 @@ async def build_trip_plan(
                 if saved_outfit is not None and day < saved_outfit[0]:
                     continue
                 break
-            selected = list(result.outfits[0].item_ids)
+            best = result.outfits[0]
+            selected = list(best.item_ids)
             reuses = any(item_id in seen_items for item_id in selected)
-            reasoning = _daily_reasoning(occasion, weather_for(day), reuses=reuses, locale=locale)
+            reasoning = _daily_reasoning(
+                occasion, day_weather, occasion_bonus=best.score_breakdown.get("context_bonus", 0) > 0,
+                reuses=reuses, locale=locale,
+            )
         daily_outfits.append(
             DailyOutfit(
                 day=day,
