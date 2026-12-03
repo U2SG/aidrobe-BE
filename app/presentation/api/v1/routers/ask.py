@@ -208,6 +208,9 @@ async def ask_history(
     # on them yet (undeclared query params would be silently ignored either way).
     scope: Annotated[str | None, Query(max_length=32)] = None,
     entrypoint: Annotated[str | None, Query(max_length=64)] = None,
+    q: Annotated[
+        str | None, Query(max_length=2000, description="Substring of the question or answer, case-insensitive")
+    ] = None,
 ) -> list[AskHistoryItem]:
     _gate()
     rows = await ask_uc.list_history(
@@ -216,6 +219,7 @@ async def ask_history(
         limit=limit,
         offset=offset,
         focused_item_id=focused_item_id,
+        q=q,
     )
     # Batch-fetch every referenced item across the page in one query, then map
     # signed snapshots back per row — no per-row, no per-id N+1.

@@ -1709,7 +1709,8 @@ async def list_history(
     limit: int,
     offset: int,
     focused_item_id: uuid.UUID | None = None,
+    q: str | None = None,
 ) -> list[Any]:
     return await SqlAlchemyAskRepository(session).list_for_user(
-        user_id, limit=limit, offset=offset, focused_item_id=focused_item_id
+        user_id, limit=limit, offset=offset, focused_item_id=focused_item_id, q=q
     )

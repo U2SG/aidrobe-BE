@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -17,6 +17,7 @@ from app.bootstrap.container import llm_service
 from app.common.enums import Category, ImageType, ItemStatus
 from app.config.settings import Settings, get_settings
 from app.infrastructure.persistence.models.ask_conversation import AskConversation
+from app.infrastructure.persistence.models.ask_session import AskSession
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem, WardrobeItemImage
@@ -818,6 +819,50 @@ async def test_ask_history(
     # #114 — history carries the conversation so the client can resume it.
     assert rows[0]["conversation_id"] == ask_resp.json()["conversation_id"]
     assert rows[0]["conversation_id"] is not None
+
+
+async def test_ask_history_search(
+    db_session: AsyncSession, patch_router_settings
+) -> None:
+    user_id, other_id = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all([User(id=user_id), User(id=other_id)])
+    await db_session.flush()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    db_session.add_all([
+        AskSession(user_id=user_id, question="WOOL 100%_coat?", created_at=start),
+        AskSession(
+            user_id=user_id, question="What to wear?", answer="A wool 100%_coat.",
+            created_at=start + timedelta(days=1),
+        ),
+        AskSession(
+            user_id=other_id, question="Wool 100%_coat?", created_at=start + timedelta(days=2),
+        ),
+        *[
+            AskSession(
+                user_id=user_id, question=f"Wool 100Xcoat {day}?", created_at=start + timedelta(days=day),
+            )
+            for day in range(3, 23)
+        ],
+    ])
+    await db_session.flush()
+
+    settings = patch_router_settings(ENABLE_ASK_AIDROBE=True)
+    app = _build_app(db_session, settings)
+    headers = {"X-User-Id": str(user_id)}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        recent = await client.get("/v1/ask/history", headers=headers)
+        blank = await client.get("/v1/ask/history", headers=headers, params={"q": "  "})
+        matches = await client.get("/v1/ask/history", headers=headers, params={"q": "  wool 100%_coat  "})
+        page = await client.get(
+            "/v1/ask/history", headers=headers, params={"q": "wool 100%_coat", "limit": 1, "offset": 1},
+        )
+
+    assert recent.status_code == blank.status_code == matches.status_code == page.status_code == 200
+    assert len(recent.json()) == 20
+    assert all(row["question"].startswith("Wool 100Xcoat") for row in recent.json())
+    assert blank.json() == recent.json()
+    assert [row["question"] for row in matches.json()] == ["What to wear?", "WOOL 100%_coat?"]
+    assert page.json() == matches.json()[1:]
 
 
 async def test_ask_history_carries_trip_intent(

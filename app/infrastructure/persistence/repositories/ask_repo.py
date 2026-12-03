@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.persistence.models.ask_session import AskSession
@@ -42,6 +42,7 @@ class SqlAlchemyAskRepository:
         limit: int,
         offset: int,
         focused_item_id: uuid.UUID | None = None,
+        q: str | None = None,
     ) -> list[AskSession]:
         stmt = (
             select(AskSession)
@@ -60,6 +61,11 @@ class SqlAlchemyAskRepository:
             # Sessions without a snapshot focus stay in global history only.
             target = str(focused_item_id)
             stmt = stmt.where(AskSession.context["snapshot"]["focused_item_id"].astext == target)
+        if q and (term := q.strip()):
+            stmt = stmt.where(or_(
+                AskSession.question.icontains(term, autoescape=True),
+                AskSession.answer.icontains(term, autoescape=True),
+            ))
         result = await self.session.scalars(stmt)
         return list(result)
 
