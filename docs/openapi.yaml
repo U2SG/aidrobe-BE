@@ -5090,6 +5090,17 @@ paths:
             maxLength: 64
           - type: 'null'
           title: Entrypoint
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          description: Substring of the question or answer, case-insensitive
+          title: Q
+        description: Substring of the question or answer, case-insensitive
       - name: Authorization
         in: header
         required: false
