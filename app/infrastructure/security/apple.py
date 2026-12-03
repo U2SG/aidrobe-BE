@@ -34,7 +34,7 @@ class AppleIdTokenVerifier:
         payload = jwt.decode(
             id_token,
             key=key,
-            algorithms=[headers.get("alg", "RS256")],
+            algorithms=["RS256"],
             audience=self.settings.APPLE_CLIENT_ID,
             issuer=APPLE_ISSUER,
         )

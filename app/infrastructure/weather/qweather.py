@@ -31,6 +31,8 @@ class QWeatherProvider:
     def __init__(self, settings: Settings, redis_client: Redis | None = None) -> None:
         if not settings.QWEATHER_API_KEY:
             raise ValueError("QWEATHER_API_KEY is required when WEATHER_PROVIDER=qweather")
+        if not settings.QWEATHER_BASE_URL:
+            raise ValueError("QWEATHER_BASE_URL (account API Host) is required when WEATHER_PROVIDER=qweather")
         self.settings = settings
         self.redis_client = redis_client or get_redis_client()
 
