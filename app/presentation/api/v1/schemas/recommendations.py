@@ -182,6 +182,12 @@ class WearOutfitResponse(BaseModel):
     recorded: bool | None = None
 
 
+class UndoWearOutfitResponse(BaseModel):
+    success: bool
+    worn_date: date
+    removed: bool
+
+
 class FavoriteOutfitResponse(BaseModel):
     success: bool
 

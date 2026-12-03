@@ -107,6 +107,7 @@ from app.presentation.api.v1.schemas.recommendations import (
     StyleContextResponse,
     TodayContextResponse,
     TodayRecommendationResponse,
+    UndoWearOutfitResponse,
     WearFeedbackRecord,
     WearFeedbackSnapshot,
     WearOutfitRequest,
@@ -1017,6 +1018,25 @@ async def wear_outfit(
             {"outfit_id": str(outfit_id), "worn_date": wear.worn_date.isoformat()},
         )
     return ResponseModel(data=WearOutfitResponse(success=True, worn_date=wear.worn_date, recorded=recorded))
+
+
+@router.delete("/outfits/{outfit_id}/wear", response_model=ResponseModel[UndoWearOutfitResponse])
+async def undo_wear_outfit(
+    outfit_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    worn_date: Annotated[date | None, Query(description="Expected account-local day of the wear mark")] = None,
+) -> ResponseModel[UndoWearOutfitResponse]:
+    """Undo this account's wear mark for today. Repeated requests succeed."""
+    settings = await SqlAlchemyUserRepository(session).get_or_create_settings(current_user.id)
+    today = local_datetime(utc_now(), settings.timezone, get_settings().DEFAULT_TIMEZONE).date()
+    if worn_date is not None and worn_date != today:
+        raise FriendlyException(
+            error_codes.VALIDATION_ERROR, "Only today's wear can be undone", status_code=422,
+            data={"reason": "wear_date_mismatch", "today": today.isoformat()},
+        )
+    removed = await WearOutfit(SqlAlchemyRecommendationRepository(session)).undo(outfit_id, current_user.id, today)
+    return ResponseModel(data=UndoWearOutfitResponse(success=True, worn_date=today, removed=removed))
 
 
 @router.post("/outfits/{outfit_id}/feedback/bundle", response_model=ResponseModel[FeedbackBundleResponse])

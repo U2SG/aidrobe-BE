@@ -14,18 +14,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from testcontainers.redis import RedisContainer
 
 from app.application.recommendations.generator import RecommendationGenerator
+from app.application.wardrobe.wears import record_manual_wear
 from app.config.settings import Settings
 from app.infrastructure.cache.client import get_redis_client
 from app.infrastructure.cache.keys import build_user_recommendation_cache_pattern
 from app.infrastructure.persistence.models.operation_log import OperationLog
-from app.infrastructure.persistence.models.recommendation import WearHistory
+from app.infrastructure.persistence.models.recommendation import RecommendationEvent, WearHistory
 from app.infrastructure.persistence.models.user import UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.infrastructure.persistence.session import get_db_session
 from app.presentation.api.v1.routers import ask
 from app.presentation.api.v1.routers import recommendations as router
-from tests.api.test_designer_sessions import _setup
+from tests.api.test_designer_sessions import _Redis, _setup
 from tests.api.test_today_refresh import _build_app, _seed_user_with_wardrobe
 
 NOW = datetime(2026, 6, 25, 17, tzinfo=UTC)
@@ -166,6 +167,100 @@ async def test_two_devices_observe_committed_wear_across_cache_days_and_versions
                 assert fallback["recommendation_date"] == tomorrow.isoformat()
                 assert fallback["outfits"][0]["outfit_id"] == planned["outfit_id"]
                 state(fallback["outfits"][0], DAY + timedelta(days=2), False)
+    finally:
+        await engine.dispose()
+
+
+async def test_concurrent_undo_reverses_only_the_account_local_today_mark(
+    postgres_url: str, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = create_async_engine(postgres_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    app = _build_app(db_session, Settings(APP_ENV="dev"), monkeypatch)
+    monkeypatch.setattr(router, "utc_now", lambda: NOW)
+    cache = _Redis()
+    app.dependency_overrides[get_redis_client] = lambda: cache
+
+    async def request_session() -> AsyncIterator[AsyncSession]:
+        async with sessions.begin() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = request_session
+    yesterday = DAY - timedelta(days=1)
+    try:
+        async with sessions.begin() as session:
+            owner = await _seed_user_with_wardrobe(session)
+            other = await _seed_user_with_wardrobe(session)
+            for user_id in (owner, other):
+                session.add(UserSettings(user_id=user_id, timezone="Asia/Shanghai"))
+            repo = SqlAlchemyRecommendationRepository(session)
+            # A fallback look belongs to yesterday's daily, but can be worn today.
+            await RecommendationGenerator(repo).generate_for_user(owner, yesterday, "nightly")
+            daily = await repo.get_daily(owner, yesterday)
+            assert daily is not None and daily.outfits
+            outfit = daily.outfits[0]
+            outfit_id = outfit.id
+            item_ids = [entry.item_id for entry in outfit.items]
+            manual_item = item_ids[0]
+            assert await record_manual_wear(session, owner, manual_item, DAY)
+
+        path = f"{BASE}/outfits/{outfit_id}/wear"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver",
+                               headers={"X-User-Id": str(owner)}) as client:
+            old = await client.post(path, json={"worn_date": yesterday.isoformat()})
+            assert old.status_code == 200 and old.json()["data"]["recorded"]
+            wear_events = select(RecommendationEvent.id).where(
+                RecommendationEvent.user_id == owner, RecommendationEvent.outfit_id == outfit_id,
+                RecommendationEvent.event_type == "worn", RecommendationEvent.source == "wear",
+            )
+            async with sessions() as session:
+                yesterday_event = (await session.scalars(wear_events)).one()
+
+            marked = await client.post(path, json={})
+            assert marked.status_code == 200 and marked.json()["data"]["recorded"]
+            for day in (yesterday, DAY + timedelta(days=1)):
+                assert (await client.delete(path, params={"worn_date": day.isoformat()})).status_code == 422
+            assert (await client.delete(path, headers={"X-User-Id": str(other)})).status_code == 404
+
+            undone = await asyncio.gather(
+                client.delete(path), client.delete(path, params={"worn_date": DAY.isoformat()}),
+            )
+            for result in undone:
+                assert result.status_code == 200, result.text
+                assert result.json()["data"]["success"] and result.json()["data"]["worn_date"] == DAY.isoformat()
+            assert sorted(result.json()["data"]["removed"] for result in undone) == [False, True]
+
+            async def assert_stored(worn_today: bool) -> None:
+                state(await get_data(client, f"/outfits/{outfit_id}"), DAY, worn_today)
+                expected_days = [yesterday, DAY] if worn_today else [yesterday]
+                async with sessions() as session:
+                    days = await session.scalars(select(WearHistory.worn_date).where(
+                        WearHistory.user_id == owner, WearHistory.outfit_id == outfit_id,
+                    ).order_by(WearHistory.worn_date))
+                    assert list(days) == expected_days
+                    events = (await session.scalars(wear_events)).all()
+                    assert yesterday_event in events and len(events) == len(expected_days)
+                    logs = await session.scalars(select(OperationLog.properties).where(
+                        OperationLog.user_id == owner, OperationLog.event == "outfit_worn",
+                        OperationLog.properties["outfit_id"].astext == str(outfit_id),
+                    ))
+                    assert sorted(log["worn_date"] for log in logs) == [day.isoformat() for day in expected_days]
+                    assert await session.scalar(select(RecommendationEvent.id).where(
+                        RecommendationEvent.user_id == owner, RecommendationEvent.item_id == manual_item,
+                        RecommendationEvent.source == "manual", RecommendationEvent.event_type == "worn",
+                    ))
+                    items = (await session.scalars(select(WardrobeItem).where(WardrobeItem.id.in_(item_ids)))).all()
+                    assert len(items) == len(item_ids)
+                    for item in items:
+                        assert item.wear_count == len(expected_days) + (item.id == manual_item)
+                        assert item.last_worn_at == (DAY if worn_today or item.id == manual_item else yesterday)
+
+            await assert_stored(False)
+            # Both serial orderings are valid. The receipts and every durable side effect must agree.
+            mark, undo = await asyncio.gather(client.post(path, json={}), client.delete(path))
+            assert mark.status_code == undo.status_code == 200
+            assert mark.json()["data"]["recorded"]
+            await assert_stored(not undo.json()["data"]["removed"])
     finally:
         await engine.dispose()
 
