@@ -150,7 +150,7 @@ async def test_background_snapshot_cannot_overwrite_newer_first_outfit_or_refres
                     status=ItemStatus.WEARABLE.value,
                     cover_image_url="https://example.com/item.jpg",
                 )
-                for category in ("top", "bottom")
+                for category in ("top", "shoes")
             ]
         )
         await session.flush()
@@ -165,7 +165,7 @@ async def test_background_snapshot_cannot_overwrite_newer_first_outfit_or_refres
         engine: RecommendationEngine, items: list[EngineItem], **kwargs
     ) -> EngineResult:
         result = await original_generate(engine, items, **kwargs)
-        if not any(item.category == "shoes" for item in items):
+        if not any(item.category == "bottom" for item in items):
             assert result.status == "insufficient_items"
             snapshot_read.set()
             await release_stale_worker.wait()
@@ -180,11 +180,11 @@ async def test_background_snapshot_cannot_overwrite_newer_first_outfit_or_refres
             session.add(
                 WardrobeItem(
                     user_id=user_id,
-                    title="shoes",
-                    category="shoes",
+                    title="pants",
+                    category="bottom",
                     color_main="white",
                     status=ItemStatus.WEARABLE.value,
-                    cover_image_url="https://example.com/shoes.jpg",
+                    cover_image_url="https://example.com/pants.jpg",
                 )
             )
             await session.commit()

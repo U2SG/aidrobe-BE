@@ -11,7 +11,13 @@ from app.application.recommendations.decision_trace import build_decision_trace_
 from app.application.recommendations.engine import EngineItem, EngineResult, RecommendationEngine
 from app.common.season import season_tags_of
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
-from evals.recommendations.replay import ReplayError, load_replay_input, replay_exact, run_replay_input
+from evals.recommendations.replay import (
+    ReplayError,
+    compare_versions,
+    load_replay_input,
+    replay_exact,
+    run_replay_input,
+)
 
 
 def _wardrobe() -> list[WardrobeItem]:
@@ -89,6 +95,9 @@ async def test_old_trace_remains_inspectable_but_cannot_claim_exact_replay() -> 
     old = load_replay_input(trace)
     assert {"thermal_offset_c", "formality_bias", "formality_score"} <= set(old.missing_trace_inputs)
     assert (await run_replay_input(old, allow_partial=True)).candidates
+    comparison = await compare_versions(trace, baseline_parameters=old.parameters, candidate_parameters=old.parameters)
+    assert comparison.baseline.selected_item_ids
+    assert comparison.baseline == comparison.candidate
 
 
 async def test_v2_replay_refuses_missing_input_or_changed_candidate_score() -> None:

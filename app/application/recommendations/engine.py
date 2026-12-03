@@ -17,7 +17,11 @@ from app.application.recommendations.context_override import (
     REDUCE_WEATHER,
     REMOVABLE_LAYER,
 )
-from app.application.recommendations.feasibility import missing_first_outfit_slots, missing_outfit_guidance
+from app.application.recommendations.feasibility import (
+    OPTIONAL_SHOES_GUIDANCE,
+    missing_outfit_guidance,
+    missing_outfit_slots,
+)
 from app.application.recommendations.indoor_climate import IndoorClimateSignal
 from app.application.recommendations.reasoning import build_reasoning
 from app.application.recommendations.warmth_rules import (
@@ -216,7 +220,8 @@ class RecommendationEngine:
             wearable = [
                 item for item in wearable if item.category != Category.DRESS.value and item.sub_category != "skirt"
             ]
-        missing = missing_first_outfit_slots((item.category for item in wearable), allow_dress=allow_dress)
+        categories = {item.category for item in wearable}
+        missing = missing_outfit_slots(categories, allow_dress=allow_dress)
         dress_feels_like_c = feels_like_c(weather, thermal_offset_c)
         if missing:
             return EngineResult(
@@ -360,6 +365,7 @@ class RecommendationEngine:
         return EngineResult(
             status="ready",
             outfits=selected,
+            guidance_text=OPTIONAL_SHOES_GUIDANCE if Category.SHOES.value not in categories else None,
             candidates=candidates,
             llm_boundary_used=any(outfit.llm_boundary_used for outfit in selected),
             feels_like_c=dress_feels_like_c,
@@ -429,8 +435,9 @@ class RecommendationEngine:
                 if all(item.category != Category.OUTERWEAR.value for item in combo)
             ]
 
-        shoe = _weather_ok_first(shoes)
-        combos = [combo + [shoe] for combo in combos]
+        if shoes:
+            shoe = _weather_ok_first(shoes)
+            combos = [combo + [shoe] for combo in combos]
 
         warmth_exclusions: list[WarmthExclusion] = []
         kept: list[list[EngineItem]] = []

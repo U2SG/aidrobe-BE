@@ -231,7 +231,35 @@ async def test_only_tops_reports_missing_slots_in_today(db_session: AsyncSession
     data = response.json()["data"]
     assert data["status"] == "insufficient_items"
     assert data["outfits"] == []
-    assert "下装" in data["guidance_text"] and "鞋" in data["guidance_text"]
+    assert "下装" in data["guidance_text"]
+
+
+@pytest.mark.parametrize("categories", [("top", "bottom"), ("dress",)])
+async def test_today_serves_stored_outfits_without_shoes(
+    db_session: AsyncSession, categories: tuple[str, ...],
+) -> None:
+    user_id = uuid.uuid4()
+    db_session.add(User(id=user_id))
+    await db_session.flush()
+    db_session.add_all([
+        WardrobeItem(user_id=user_id, title=category, category=category, color_main="black")
+        for category in categories
+    ])
+    await db_session.flush()
+    daily = await RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session)).generate_for_user(
+        user_id, _default_local_today(), "nightly_fallback",
+    )
+    assert daily.status == "ready"
+
+    app = build_recommendations_app(db_session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/v1/recommendations/today", headers={"X-User-Id": str(user_id)})
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["recommendation_id"] == str(daily.id)
+    assert data["status"] == "ready" and "鞋" in data["guidance_text"]
+    assert [{item["category"] for item in outfit["items"]} for outfit in data["outfits"]] == [set(categories)]
 
 
 async def test_today_hides_incomplete_outfits_persisted_by_an_older_engine(db_session: AsyncSession) -> None:
@@ -287,7 +315,7 @@ async def test_today_checks_the_current_clothes_and_keeps_the_saved_outfit(
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["status"] == "insufficient_items" and data["outfits"] == []
-    assert "鞋" in data["guidance_text"]
+    assert data["guidance_text"]
     saved = await repo.get_daily(user_id, _default_local_today())
     assert saved is not None and saved.status == "ready"
     assert {outfit.id for outfit in saved.outfits} == original_ids

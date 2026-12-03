@@ -73,7 +73,7 @@ def test_build_style_profile_rejects_unknown_feedback_type() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fewer_than_three_items_returns_insufficient_items() -> None:
+async def test_top_and_bottom_without_shoes_is_ready_with_a_shoe_hint() -> None:
     result = await RecommendationEngine().generate(
         [
             EngineItem("1", "White shirt", "top", "white"),
@@ -81,8 +81,9 @@ async def test_fewer_than_three_items_returns_insufficient_items() -> None:
         ]
     )
 
-    assert result.status == "insufficient_items"
-    assert result.guidance_text is not None
+    assert result.status == "ready"
+    assert [outfit.item_ids for outfit in result.outfits] == [["1", "2"]]
+    assert result.guidance_text and "鞋" in result.guidance_text
 
 
 @pytest.mark.asyncio

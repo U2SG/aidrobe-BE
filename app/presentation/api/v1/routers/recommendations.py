@@ -27,9 +27,10 @@ from app.application.outfits.wear_feedback import WearFeedback, WearFeedbackDeta
 from app.application.recommendations.background import schedule_today_recompute
 from app.application.recommendations.context_override import EXCLUDE_DRESS, resolve_constraints
 from app.application.recommendations.feasibility import (
+    OPTIONAL_SHOES_GUIDANCE,
     complete_stored_outfits,
-    missing_first_outfit_slots,
     missing_outfit_guidance,
+    missing_outfit_slots,
 )
 from app.application.recommendations.feedback_tags import get_tags_for_scene
 from app.application.recommendations.generator import RecommendationGenerator
@@ -356,8 +357,10 @@ async def _coverage_gap_hint(
     rows = (await session.execute(counts_query.group_by(WardrobeItem.category))).all()
     counts = {category: count for category, count in rows}
     if status == RecommendationStatus.INSUFFICIENT_ITEMS.value:
-        missing = missing_first_outfit_slots(counts, allow_dress=allow_dress)
+        missing = missing_outfit_slots(counts, allow_dress=allow_dress)
         return missing_outfit_guidance(missing) if missing else "当前推荐中还没有完整的搭配"
+    if not counts.get("shoes"):
+        return OPTIONAL_SHOES_GUIDANCE
     tops = counts.get("top", 0)
     bottoms = counts.get("bottom", 0)
     dresses = counts.get("dress", 0)

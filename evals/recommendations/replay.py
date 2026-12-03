@@ -202,15 +202,19 @@ async def compare_versions(
 ) -> ReplayComparison:
     """Run the same stored input under two parameter/engine variants and diff it."""
     replay_input = load_replay_input(trace)
+    payload = trace.payload if isinstance(trace, RecommendationTrace) else trace
+    allow_partial = payload["schema_version"] == 1
     baseline_result = await run_replay_input(
         replay_input,
         engine=baseline_engine,
         parameters=baseline_parameters,
+        allow_partial=allow_partial,
     )
     candidate_result = await run_replay_input(
         replay_input,
         engine=candidate_engine,
         parameters=candidate_parameters,
+        allow_partial=allow_partial,
     )
     baseline = _version_result(baseline_result)
     candidate = _version_result(candidate_result)

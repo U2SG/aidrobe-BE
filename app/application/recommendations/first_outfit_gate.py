@@ -158,7 +158,7 @@ class FirstOutfitGate:
 def _valid_outfits(daily: DailyRecommendation | None, items_with_images: dict[uuid.UUID, str]) -> list[Outfit]:
     if daily is None or daily.status != RecommendationStatus.READY.value:
         return []
-    return complete_stored_outfits(daily.outfits, items_with_images)
+    return complete_stored_outfits(daily.outfits, items_with_images, require_shoes=True)
 
 
 def _no_outfit(
