@@ -362,15 +362,16 @@ class SqlAlchemyRecommendationRepository:
         await self.session.flush()
         return trace
 
-    async def get_outfit_for_user(self, outfit_id: uuid.UUID, user_id: uuid.UUID) -> Outfit | None:
-        return cast(
-            Outfit | None,
-            await self.session.scalar(
-                select(Outfit)
-                .options(selectinload(Outfit.items))
-                .where(Outfit.id == outfit_id, Outfit.user_id == user_id)
-            ),
+    async def get_outfit_for_user(
+        self, outfit_id: uuid.UUID, user_id: uuid.UUID, *, for_update: bool = False,
+    ) -> Outfit | None:
+        query = (
+            select(Outfit).options(selectinload(Outfit.items))
+            .where(Outfit.id == outfit_id, Outfit.user_id == user_id)
         )
+        if for_update:
+            query = query.with_for_update(key_share=True)  # FOR NO KEY UPDATE
+        return cast(Outfit | None, await self.session.scalar(query))
 
     async def list_favorited_outfits(
         self, user_id: uuid.UUID, *, limit: int, offset: int
@@ -418,6 +419,23 @@ class SqlAlchemyRecommendationRepository:
             )
         )
         return set(result.all())
+
+    async def get_outfit_action_states(
+        self, user_id: uuid.UUID, outfit_ids: list[uuid.UUID], worn_date: date,
+    ) -> dict[uuid.UUID, tuple[bool, bool]]:
+        """Read favorites and this day's wears for the visible owned outfits in one snapshot."""
+        if not outfit_ids:
+            return {}
+        favorited = select(OutfitFavorite.outfit_id).where(
+            OutfitFavorite.user_id == user_id, OutfitFavorite.outfit_id == Outfit.id,
+        ).exists()
+        worn = select(WearHistory.id).where(
+            WearHistory.user_id == user_id, WearHistory.outfit_id == Outfit.id, WearHistory.worn_date == worn_date,
+        ).exists()
+        rows = await self.session.execute(
+            select(Outfit.id, favorited, worn).where(Outfit.user_id == user_id, Outfit.id.in_(outfit_ids))
+        )
+        return {outfit_id: (is_favorited, is_worn) for outfit_id, is_favorited, is_worn in rows}
 
     async def get_wear_history(self, outfit_id: uuid.UUID, user_id: uuid.UUID, worn_date: date) -> WearHistory | None:
         return cast(

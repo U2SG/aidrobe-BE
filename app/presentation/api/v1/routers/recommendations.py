@@ -62,7 +62,7 @@ from app.infrastructure.cache.client import (
 from app.infrastructure.cache.keys import build_daily_recommendation_cache_key
 from app.infrastructure.persistence.models.ask_conversation import AskStylingRevision
 from app.infrastructure.persistence.models.recommendation import DailyRecommendation, Outfit
-from app.infrastructure.persistence.models.user import User
+from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.operation_log_repo import (
     SqlAlchemyOperationLogRepository,
@@ -94,6 +94,7 @@ from app.presentation.api.v1.schemas.recommendations import (
     OutfitHistoryResponse,
     OutfitResponse,
     OutfitScoresResponse,
+    OutfitWearStateResponse,
     ReasoningItem,
     RecommendationEventRequest,
     RecommendationEventResponse,
@@ -106,6 +107,7 @@ from app.presentation.api.v1.schemas.recommendations import (
     StyleContextResponse,
     TodayContextResponse,
     TodayRecommendationResponse,
+    UndoWearOutfitResponse,
     WearFeedbackRecord,
     WearFeedbackSnapshot,
     WearOutfitRequest,
@@ -148,7 +150,7 @@ def _recommendation_identity(
     )
 
 
-def _build_base_outfit_response(outfit: Outfit, *, is_favorited: bool = False) -> OutfitResponse:
+def _build_base_outfit_response(outfit: Outfit) -> OutfitResponse:
     # BE#37/#38 — reasoning is persisted on the row; surface it only when the
     # flag is on (no extra query — it's a column).
     reasoning: list[ReasoningItem] | None = None
@@ -161,7 +163,6 @@ def _build_base_outfit_response(outfit: Outfit, *, is_favorited: bool = False) -
         title=outfit.title,
         reason=outfit.reason_text,
         time_sensitivity=outfit.time_sensitivity,
-        is_favorited=is_favorited,
         items=[
             RecommendationItemResponse(
                 item_id=item.item_id,
@@ -195,16 +196,16 @@ async def _enrich_outfits(
     session: AsyncSession,
     outfits: list[Outfit],
     today: date,
+    *,
+    user_id: uuid.UUID,
+    action_date: date | None = None,
     context_json: dict[str, Any] | None = None,
-    favorited_outfit_ids: set[uuid.UUID] | None = None,
     items_by_id: dict[uuid.UUID, WardrobeItem] | None = None,
 ) -> list[OutfitResponse]:
-    """Batch-fetch WardrobeItem rows for all outfits, compute dynamic scores /
-    obstacles / prep per outfit. Each pipeline gated by its own feature flag —
-    when all three flags are off, we don't even hit the DB."""
+    """Attach current user actions, then enrich garments when their feature is enabled."""
     settings = get_settings()
-    favorited = favorited_outfit_ids or set()
-    base = [_build_base_outfit_response(o, is_favorited=o.id in favorited) for o in outfits]
+    base = [_build_base_outfit_response(outfit) for outfit in outfits]
+    await _refresh_outfit_actions(session, user_id, base, action_date or today)
     if not (settings.ENABLE_OUTFIT_SCORES or settings.ENABLE_OBSTACLES or settings.ENABLE_PREP_STEPS):
         return base
 
@@ -283,18 +284,8 @@ async def _enrich_outfits(
     return enriched
 
 
-async def _get_favorited_outfit_ids(
-    session: AsyncSession,
-    user_id: uuid.UUID,
-    outfit_ids: list[uuid.UUID],
-) -> set[uuid.UUID]:
-    return await SqlAlchemyRecommendationRepository(session).list_favorited_outfit_ids(
-        user_id, outfit_ids
-    )
-
-
 async def render_styling(
-    session: AsyncSession, user_id: uuid.UUID, revision: AskStylingRevision | None,
+    session: AsyncSession, user_id: uuid.UUID, revision: AskStylingRevision | None, *, action_date: date | None = None,
 ) -> StylingResponse | None:
     if revision is None:
         return None
@@ -302,9 +293,11 @@ async def render_styling(
     outfit = await repository.get_outfit_for_user(revision.outfit_id, user_id)
     if outfit is None or revision.user_id != user_id:
         raise FriendlyException(error_codes.NOT_FOUND, "Outfit not found", 404)
-    favorited = await repository.list_favorited_outfit_ids(user_id, [outfit.id])
+    if action_date is None:
+        timezone = await session.scalar(select(UserSettings.timezone).where(UserSettings.user_id == user_id))
+        action_date = local_datetime(utc_now(), timezone, get_settings().DEFAULT_TIMEZONE).date()
     outfits = await _enrich_outfits(
-        session, [outfit], revision.recommendation_date or utc_now().date(), favorited_outfit_ids=favorited
+        session, [outfit], revision.recommendation_date or action_date, user_id=user_id, action_date=action_date,
     )
     return StylingResponse(
         conversation_id=revision.conversation_id, revision=revision.revision,
@@ -315,16 +308,16 @@ async def render_styling(
     )
 
 
-async def _refresh_favorite_flags(
-    session: AsyncSession,
-    user_id: uuid.UUID,
-    outfits: list[OutfitResponse],
+async def _refresh_outfit_actions(
+    session: AsyncSession, user_id: uuid.UUID, outfits: list[OutfitResponse], action_date: date,
 ) -> None:
-    favorited = await _get_favorited_outfit_ids(
-        session, user_id, [outfit.outfit_id for outfit in outfits]
+    states = await SqlAlchemyRecommendationRepository(session).get_outfit_action_states(
+        user_id, [outfit.outfit_id for outfit in outfits], action_date,
     )
     for outfit in outfits:
-        outfit.is_favorited = outfit.outfit_id in favorited
+        state = states.get(outfit.outfit_id)
+        outfit.is_favorited = state[0] if state else False
+        outfit.wear_state = OutfitWearStateResponse(worn_date=action_date, is_worn=state[1]) if state else None
 
 
 def _today_item_filter(
@@ -410,16 +403,13 @@ async def today_response(
         outfits, departure_time, current_time=current_time
     )
     selected_outfits = _select_outfits_for_scene(selected_outfits, scene)
-    favorited = await _get_favorited_outfit_ids(
-        session, daily.user_id, [outfit.id for outfit in selected_outfits]
-    )
     enriched = (
         await _enrich_outfits(
             session,
             selected_outfits,
             today,
+            user_id=daily.user_id,
             context_json=context,
-            favorited_outfit_ids=favorited,
             items_by_id=items_by_id,
         )
         if daily.id is not None
@@ -588,6 +578,7 @@ async def get_first_outfit_gate(
     first_outfit_response: OutfitResponse | None = None
     if result.first_outfit is not None:
         first_outfit_response = outfit_response(result.first_outfit)
+        await _refresh_outfit_actions(session, current_user.id, [first_outfit_response], today)
     identity = _recommendation_identity(result.daily)
 
     return ResponseModel(
@@ -663,7 +654,7 @@ async def get_today_recommendation(
         payload = cached.decode() if isinstance(cached, bytes) else cached
         response = ResponseModel[TodayRecommendationResponse].model_validate_json(payload)
         if response.data is not None:
-            await _refresh_favorite_flags(session, current_user.id, response.data.outfits)
+            await _refresh_outfit_actions(session, current_user.id, response.data.outfits, target)
             await _backfill_weather_if_missing(response.data, settings.location)
         return response
 
@@ -871,7 +862,7 @@ async def list_favorite_outfits(
     ).date()
     page = outfits[:limit]
     enriched = await _enrich_outfits(
-        session, page, local_today, favorited_outfit_ids={outfit.id for outfit in page}
+        session, page, local_today, user_id=current_user.id
     )
     return ResponseModel(data=FavoriteOutfitsResponse(
         items=enriched, limit=limit, offset=offset, has_more=len(outfits) > limit
@@ -893,7 +884,6 @@ async def get_outfit_detail(
         "recommendation_viewed",
         {"outfit_type": outfit.outfit_type},
     )
-    favorited = await repository.list_favorited_outfit_ids(current_user.id, [outfit.id])
     user_settings = await SqlAlchemyUserRepository(session).get_or_create_settings(
         current_user.id
     )
@@ -904,7 +894,7 @@ async def get_outfit_detail(
         session,
         [outfit],
         local_today,
-        favorited_outfit_ids=favorited,
+        user_id=current_user.id,
     )
     return ResponseModel(data=enriched[0])
 
@@ -1020,13 +1010,33 @@ async def wear_outfit(
         utc_now(), user_settings.timezone, get_settings().DEFAULT_TIMEZONE
     ).date()
     use_case = WearOutfit(SqlAlchemyRecommendationRepository(session))
-    await use_case.execute(outfit_id, current_user.id, worn_date)
-    await SqlAlchemyOperationLogRepository(session).add(
-        current_user.id,
-        "outfit_worn",
-        {"outfit_id": str(outfit_id), "worn_date": worn_date.isoformat()},
-    )
-    return ResponseModel(data=WearOutfitResponse(success=True))
+    wear, recorded = await use_case.execute(outfit_id, current_user.id, worn_date)
+    if recorded:
+        await SqlAlchemyOperationLogRepository(session).add(
+            current_user.id,
+            "outfit_worn",
+            {"outfit_id": str(outfit_id), "worn_date": wear.worn_date.isoformat()},
+        )
+    return ResponseModel(data=WearOutfitResponse(success=True, worn_date=wear.worn_date, recorded=recorded))
+
+
+@router.delete("/outfits/{outfit_id}/wear", response_model=ResponseModel[UndoWearOutfitResponse])
+async def undo_wear_outfit(
+    outfit_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    worn_date: Annotated[date | None, Query(description="Expected account-local day of the wear mark")] = None,
+) -> ResponseModel[UndoWearOutfitResponse]:
+    """Undo this account's wear mark for today. Repeated requests succeed."""
+    settings = await SqlAlchemyUserRepository(session).get_or_create_settings(current_user.id)
+    today = local_datetime(utc_now(), settings.timezone, get_settings().DEFAULT_TIMEZONE).date()
+    if worn_date is not None and worn_date != today:
+        raise FriendlyException(
+            error_codes.VALIDATION_ERROR, "Only today's wear can be undone", status_code=422,
+            data={"reason": "wear_date_mismatch", "today": today.isoformat()},
+        )
+    removed = await WearOutfit(SqlAlchemyRecommendationRepository(session)).undo(outfit_id, current_user.id, today)
+    return ResponseModel(data=UndoWearOutfitResponse(success=True, worn_date=today, removed=removed))
 
 
 @router.post("/outfits/{outfit_id}/feedback/bundle", response_model=ResponseModel[FeedbackBundleResponse])

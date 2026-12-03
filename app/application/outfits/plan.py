@@ -132,7 +132,7 @@ class MarkPlanWorn:
             raise FriendlyException(error_codes.NOT_FOUND, "Plan not found", status_code=404)
         # Delegate to the existing wear path: lands WearHistory + bumps
         # wear_count. Idempotent (returns existing row if already worn).
-        wear_history = await WearOutfit(self.repository).execute(
+        wear_history, _ = await WearOutfit(self.repository).execute(
             plan.outfit_id, user_id, plan.planned_date
         )
         plan.status = "cancelled"
