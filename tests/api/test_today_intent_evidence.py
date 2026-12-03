@@ -1,6 +1,7 @@
 """Equal ranking constraints do not imply equal user intentions."""
 
 import json
+import uuid
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -14,6 +15,7 @@ from app.config.settings import Settings
 from app.infrastructure.cache.client import get_redis_client
 from app.infrastructure.persistence.models.preference_memory import UserPreferenceMemory
 from app.infrastructure.persistence.models.recommendation import RecommendationEvent
+from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.presentation.api.v1.routers import recommendations as router
 from evals.recommendations.replay import replay_exact
@@ -79,6 +81,53 @@ async def test_equal_constraints_retain_distinct_provenance(
         fresh = await repo.get_daily(user_id, _local_today())
         assert fresh is not None and fresh.trace is not None and fresh.id != daily.id
         assert "override" not in (fresh.context_json or {}) and "override" not in fresh.trace.payload["context"]
+
+
+async def test_swapping_today_shoes_keeps_the_chip_for_reads_and_regeneration(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = await _seed_user_with_wardrobe(db_session)
+    settings = Settings(
+        APP_ENV="dev", ENABLE_TODAY_REFRESH=True, ENABLE_CONTEXT_OVERRIDES=True,
+        ENABLE_TODAY_CONTEXT=True, ENABLE_DESIGNER_SESSIONS=True, TODAY_REFRESH_DAILY_LIMIT=0,
+    )
+    app = _build_app(db_session, settings, monkeypatch)
+    cache = _Redis()
+    app.dependency_overrides[get_redis_client] = lambda: cache
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers={"X-User-Id": str(user_id)},
+    ) as client:
+        source = await client.post("/v1/recommendations/today/refresh", json={
+            "context_override": {"source": "chip", "chip_id": "walk"},
+        })
+        assert source.status_code == 200, source.text
+        data = source.json()["data"]
+        applied = data["applied_context"]
+        assert (applied["source"], applied["chip_id"], applied["constraints"]) == ("chip", "walk", ["comfort"])
+        outfit = data["outfits"][0]
+        old_shoes = next(item["item_id"] for item in outfit["items"] if item["category"] == "shoes")
+        spare = WardrobeItem(user_id=user_id, title="White sneakers", category="shoes", color_main="white")
+        db_session.add(spare)
+        await db_session.flush()
+        swapped = await client.post(f"/v1/recommendations/outfits/{outfit['outfit_id']}/revisions", json={
+            "request_id": str(uuid.uuid4()), "item_id": old_shoes, "replacement_item_id": str(spare.id),
+        })
+        assert swapped.status_code == 200, swapped.text
+        today = await client.get("/v1/recommendations/today")
+        assert today.status_code == 200, today.text
+        adopted = today.json()["data"]
+        assert adopted["recommendation_id"] != data["recommendation_id"]
+        assert adopted["outfits"][0]["outfit_id"] == swapped.json()["outfit"]["outfit_id"]
+        assert str(spare.id) in {item["item_id"] for item in adopted["outfits"][0]["items"]}
+        assert adopted["applied_context"] == applied
+
+        regenerated = await client.post("/v1/recommendations/today/refresh")
+        assert regenerated.status_code == 200, regenerated.text
+        assert regenerated.json()["data"]["recommendation_id"] != adopted["recommendation_id"]
+        assert regenerated.json()["data"]["applied_context"] == applied
+        daily = await SqlAlchemyRecommendationRepository(db_session).get_daily(user_id, _local_today())
+        assert daily is not None and daily.trace is not None
+        assert daily.trace.payload["context"]["normalized_constraints"] == ["comfort"]
 
 
 async def test_old_anonymous_constraints_are_not_backfilled_as_intent(

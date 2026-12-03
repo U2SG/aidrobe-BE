@@ -799,6 +799,14 @@ async def refresh_today(
                 "context override could not be applied",
                 status_code=422,
             )
+    elif override is None and get_settings().ENABLE_CONTEXT_OVERRIDES:
+        # A plain refresh after a designer swap repeats its applied brief.
+        snapshot = await session.scalar(select(DailyRecommendation.context_json).where(
+            DailyRecommendation.user_id == current_user.id, DailyRecommendation.recommendation_date == target_date,
+            DailyRecommendation.is_current.is_(True),
+            DailyRecommendation.generation_source == RecommendationGenerationSource.DESIGNER.value,
+        ))
+        applied = AppliedOverride.from_snapshot(snapshot or {})
 
     daily = await refresh_today_recommendation(
         current_user.id,
@@ -820,7 +828,7 @@ async def refresh_today(
             status_code=500,
         )
     daily = refreshed
-    if applied is not None:
+    if applied is not None and override is not None:
         await IngestRecommendationEvent(repository).execute(
             current_user.id,
             event_type=RecommendationEventType.CONTEXT_OVERRIDE_SUBMITTED.value,
