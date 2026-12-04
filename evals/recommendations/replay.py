@@ -16,6 +16,7 @@ from app.application.recommendations.decision_trace import TRACE_SCHEMA_VERSION
 from app.application.recommendations.engine import (
     EngineItem,
     EngineResult,
+    FormalSwapPenalty,
     RecommendationEngine,
     RelationshipEdge,
 )
@@ -139,6 +140,10 @@ def load_replay_input(
             ),
             thermal_offset_c=thermal_offset,
             formality_bias=formality_bias,
+            formal_swap_penalties=tuple(
+                _formal_swap_penalty(_mapping(entry, "formal_swap_penalties[]"))
+                for entry in _list(ranking_signals.get("formal_swap_penalties", []), "formal_swap_penalties")
+            ),
         ),
         deterministic_seed=seed if isinstance(seed, int) else None,
         missing_trace_inputs=missing,
@@ -290,6 +295,14 @@ def _relationship(edge: dict[str, Any]) -> RelationshipEdge:
         relationship_type=_string(edge.get("type"), "relationship.type"),
         score=_number(edge.get("score"), "relationship.score"),
         confidence=_number(edge.get("confidence"), "relationship.confidence"),
+    )
+
+
+def _formal_swap_penalty(entry: dict[str, Any]) -> FormalSwapPenalty:
+    return FormalSwapPenalty(
+        item_id=_string(entry.get("item_id"), "formal_swap_penalties[].item_id"),
+        event_ids=tuple(_string_list(entry.get("event_ids"), "formal_swap_penalties[].event_ids")),
+        penalty=_number(entry.get("penalty"), "formal_swap_penalties[].penalty"),
     )
 
 

@@ -573,6 +573,7 @@ class SqlAlchemyRecommendationRepository:
         since: datetime | None = None,
         until: datetime | None = None,
         event_type: str | None = None,
+        exclude_event_type: str | None = None,
         limit: int = 200,
     ) -> list[RecommendationEvent]:
         """Query a user's events by time window (+ optional type), newest first —
@@ -584,8 +585,41 @@ class SqlAlchemyRecommendationRepository:
             stmt = stmt.where(RecommendationEvent.created_at <= until)
         if event_type is not None:
             stmt = stmt.where(RecommendationEvent.event_type == event_type)
+        if exclude_event_type is not None:
+            stmt = stmt.where(RecommendationEvent.event_type != exclude_event_type)
         stmt = stmt.order_by(RecommendationEvent.created_at.desc()).limit(limit)
         return list(await self.session.scalars(stmt))
+
+    async def list_outfit_swaps(
+        self, user_id: uuid.UUID, start: date, end: date,
+    ) -> list[tuple[date, RecommendationEvent]]:
+        rows = await self.session.execute(
+            select(DailyRecommendation.recommendation_date, RecommendationEvent)
+            .join(DailyRecommendation, DailyRecommendation.id == RecommendationEvent.recommendation_id)
+            .where(
+                RecommendationEvent.user_id == user_id,
+                RecommendationEvent.event_type == RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
+                RecommendationEvent.source == "revision",
+                DailyRecommendation.user_id == user_id,
+                DailyRecommendation.recommendation_date.between(start, end),
+            )
+        )
+        return [(day, event) for day, event in rows]
+
+    async def list_worn_tops(
+        self, user_id: uuid.UUID, start: date, end: date, outfit_ids: set[uuid.UUID],
+    ) -> list[tuple[date, uuid.UUID, uuid.UUID]]:
+        rows = await self.session.execute(
+            select(WearHistory.worn_date, WearHistory.outfit_id, OutfitItem.item_id)
+            .join(OutfitItem, OutfitItem.outfit_id == WearHistory.outfit_id)
+            .where(
+                WearHistory.user_id == user_id,
+                WearHistory.worn_date.between(start, end),
+                WearHistory.outfit_id.in_(outfit_ids),
+                OutfitItem.role == "top",
+            )
+        )
+        return [(day, outfit_id, item_id) for day, outfit_id, item_id in rows]
 
     async def get_feedback_for_user(self, outfit_id: uuid.UUID, user_id: uuid.UUID) -> OutfitFeedback | None:
         return cast(

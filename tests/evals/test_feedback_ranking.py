@@ -8,7 +8,8 @@ changes ranking". No DB.
 
 from __future__ import annotations
 
-from app.application.recommendations.engine import EngineItem, RecommendationEngine
+from app.application.recommendations.context_override import COMFORT, FORMAL
+from app.application.recommendations.engine import EngineItem, FormalSwapPenalty, RecommendationEngine
 
 
 def _items() -> list[EngineItem]:
@@ -54,3 +55,48 @@ async def test_no_suppression_signal_leaves_ranking_unchanged() -> None:
     a = await engine.generate(items)
     b = await engine.generate(items, suppressed_outfit_item_ids=[])
     assert [o.item_ids for o in a.outfits] == [o.item_ids for o in b.outfits]
+
+
+async def test_worn_swap_changes_only_the_formal_pick() -> None:
+    engine = RecommendationEngine()
+    items = [
+        EngineItem("a", "Top A", "top", "white", formality_score=70),
+        EngineItem("b", "Top B", "top", "white", formality_score=70),
+        EngineItem("pants", "Pants", "bottom", "black", formality_score=70),
+        EngineItem("shoes", "Shoes", "shoes", "black", formality_score=70),
+    ]
+    evidence = [FormalSwapPenalty("a", ("event-1", "event-2"))]
+    baseline = await engine.generate(
+        items, context_constraints=[FORMAL], recent_worn_main_item_ids={"b"},
+        recent_worn_outfit_item_ids=[{"b", "pants", "shoes"}],
+    )
+    learned = await engine.generate(
+        items, context_constraints=[FORMAL], recent_worn_main_item_ids={"b"},
+        recent_worn_outfit_item_ids=[{"b", "pants", "shoes"}], formal_swap_penalties=evidence,
+    )
+    assert baseline.outfits[0].item_ids[0] == "a"
+    assert learned.outfits[0].item_ids[0] == "b"
+    assert learned.outfits[0].reasoning[0]["type"] == "feedback"
+    assert not any(reason["type"] == "feedback" for outfit in learned.outfits[1:] for reason in outfit.reasoning)
+    assert {
+        candidate.score_breakdown["formal_swap_penalty"]
+        for candidate in learned.candidates if "a" in candidate.item_ids
+    } == {0.5}
+
+    for constraints in ([], [COMFORT]):
+        control = await engine.generate(items, context_constraints=constraints)
+        assert await engine.generate(
+            items, context_constraints=constraints, formal_swap_penalties=evidence,
+        ) == control
+
+    already_preferred = await engine.generate(
+        items, context_constraints=[FORMAL], recent_worn_main_item_ids={"a"}, formal_swap_penalties=evidence,
+    )
+    assert already_preferred.outfits[0].item_ids[0] == "b"
+    only_top = await engine.generate(
+        [item for item in items if item.item_id != "b"],
+        context_constraints=[FORMAL], formal_swap_penalties=evidence,
+    )
+    assert only_top.outfits[0].item_ids[0] == "a"
+    for result in (already_preferred, only_top):
+        assert not any(reason["type"] == "feedback" for outfit in result.outfits for reason in outfit.reasoning)

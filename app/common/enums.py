@@ -83,6 +83,7 @@ class RecommendationEventType(StrEnum):
     SHARED = "shared"
     DELETED = "deleted"
     IMPRESSION = "impression"
+    OUTFIT_SWAP_COMMITTED = "outfit_swap_committed"  # Server-side revision only.
     # BE#81 — passive-learning signals emitted by V2 (no daily "穿了" button).
     OUTFIT_IMPRESSION = "outfit_impression"
     OUTFIT_SWAPPED = "outfit_swapped"

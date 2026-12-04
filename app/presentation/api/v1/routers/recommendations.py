@@ -921,7 +921,7 @@ async def revise_outfit(
         raise FriendlyException(error_codes.FORBIDDEN, "Designer sessions are not enabled", 503)
     revision = await StylingService(session, current_user.id).revise_outfit(
         outfit_id=outfit_id, request_id=payload.request_id, item_id=payload.item_id,
-        replacement_item_id=payload.replacement_item_id,
+        replacement_item_id=payload.replacement_item_id, swap_reason=payload.swap_reason,
     )
     await invalidate_daily_recommendation_cache(redis_client, current_user.id)
     result = await render_styling(session, current_user.id, revision)
