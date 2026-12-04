@@ -29,6 +29,7 @@ class CapsuleGap:
     category: str
     required: int | None = None
     weather_related: bool = False
+    saved_design: bool = False
 
 
 type Pick = tuple[list[str], bool]  # ordered garment IDs and evidence for the requested occasion
@@ -63,12 +64,15 @@ async def _ranked_pick(
     best_key: tuple[int, float, int] | None = None
     best: EngineOutfit | None = None
     for outfit in result.candidates or result.outfits:
-        if outfit.outfit_type != "safe" or len(packed.union(outfit.item_ids)) > limit:
+        if outfit.outfit_type != "safe":
+            continue
+        bag_size = len(packed.union(outfit.item_ids))
+        if bag_size > limit:
             continue
         look = [by_id[i] for i in outfit.item_ids]
         if _roles(look) or not _suits(look, day):
             continue
-        key = (_formality(look) if day.formal else 0, outfit.score_total, -len(packed.union(outfit.item_ids)))
+        key = (_formality(look) if day.formal else 0, outfit.score_total, -bag_size)
         if best_key is None or key > best_key:
             best, best_key = outfit, key
     if best is None:
@@ -148,10 +152,13 @@ def _recover_coverage(
             best, best_mask = bag, mask
         if mask == target:
             return
-        additions = sorted(
-            (o for o in affordable if o.coverage & ~mask and len(bag | o.ids) <= limit),
-            key=lambda o: (-(o.coverage & ~mask).bit_count(), len(o.ids - bag)),
-        )
+        additions = [o for o in affordable if o.coverage & ~mask and len(bag | o.ids) <= limit]
+        reachable = mask
+        for option in additions:
+            reachable |= option.coverage
+        if priority(reachable) <= priority(best_mask):
+            return
+        additions.sort(key=lambda o: (-(o.coverage & ~mask).bit_count(), len(o.ids - bag)))
         for option in additions:
             visit(bag | option.ids)
             if best_mask == target:
@@ -170,7 +177,7 @@ async def plan_capsule(
     fixed: set[str] = set()
     picks: dict[int, Pick] = {}
     gaps: list[CapsuleGap] = []
-    if saved is not None:
+    if saved is not None and 1 <= saved[0] <= len(days):
         number, ids = saved
         saved_day = days[number - 1]
         look = [by_id[i] for i in ids if i in by_id]
@@ -180,7 +187,7 @@ async def plan_capsule(
         elif missing:
             gaps.extend(CapsuleGap(number, role) for role in missing)
         elif len(set(ids)) > limit:
-            gaps.append(CapsuleGap(number, "capacity", len(set(ids))))
+            gaps.append(CapsuleGap(number, "capacity", len(set(ids)), saved_design=True))
         elif not _suits(look, saved_day):
             gaps.append(CapsuleGap(number, "formal" if saved_day.formal and _formality(look) < 0 else "weather"))
         else:
@@ -193,7 +200,9 @@ async def plan_capsule(
         gaps.extend(CapsuleGap(day.number, role) for day in open_days for role in missing_roles)
         return picks, gaps
     packed = fixed.copy()
-    for day in sorted(open_days, key=lambda d: not d.formal):
+    minimum_size = 2 if any(i.category == "dress" for i in items) else 3
+    ranked_days = sorted(open_days, key=lambda d: not d.formal) if limit >= minimum_size else []
+    for day in ranked_days:
         scope = items if len(packed) < limit else [i for i in items if i.item_id in packed]
         pick = await _ranked_pick(day, scope, by_id, packed, limit, picks, rank_day)
         if pick is None and packed and len(packed) < limit:
@@ -243,24 +252,27 @@ async def plan_capsule(
     bag = _recover_coverage(options, fixed, limit, packed, formal_mask, day_bits)
     capsule = [i for i in items if i.item_id in bag]
     result = {n: pick for n, pick in picks.items() if saved is not None and n == saved[0]}
+    capacity_gaps: list[tuple[int, list[_Option]]] = []
     for day in open_days:
         for_day = [o for o in options if o.coverage & (1 << day.number)]
         formal_bit = 1 << (day_bits + day.number)
-        witness = max(
-            (o for o in for_day if o.ids <= bag),
-            key=lambda o: bool(o.coverage & formal_bit), default=None,
-        )
+        available = [o for o in for_day if o.ids <= bag]
+        witness = next((o for o in available if o.coverage & formal_bit), available[0] if available else None)
         if witness is not None:
             pick = await _ranked_pick(day, capsule, by_id, bag, limit, result, rank_day)
             if pick is None or (witness.coverage & formal_bit and not pick[1]):
                 pick = (list(witness.order), bool(witness.coverage & formal_bit))
             result[day.number] = pick
         elif for_day:
-            # The bound is relative to keeping the rest of this chosen capsule.
-            gaps.append(CapsuleGap(day.number, "capacity", min(len(bag | o.ids) for o in for_day)))
+            capacity_gaps.append((day.number, for_day))
         elif day.number in weather_safe:
             gaps.append(CapsuleGap(day.number, "formal"))
         else:
             roles = _roles([i for i in items if item_warmth_violation(i.warmth_traits, day.feels_like) is None])
             gaps.extend(CapsuleGap(day.number, role, weather_related=True) for role in roles or ["weather"])
+    # Quote the cost of a concrete additional look with the pieces actually
+    # shown on other days, after those dates have been ranked inside the bag.
+    used = {item_id for ids, _ in result.values() for item_id in ids}
+    for number, choices in capacity_gaps:
+        gaps.append(CapsuleGap(number, "capacity", min(len(used | option.ids) for option in choices)))
     return result, gaps

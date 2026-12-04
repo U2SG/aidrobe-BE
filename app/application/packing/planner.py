@@ -60,7 +60,8 @@ _TEXTS: dict[str, dict[str, str]] = {
         "holds_rain": "holds up in rain",
         "reuses": "reuses pieces already packed",
         "no_wearable": "No wearable {category} for {scene}",
-        "capacity": "This outfit with the other planned days needs {required} distinct pieces. Your limit is {limit}.",
+        "capacity": "One option with your other planned days uses {required} distinct pieces. Your limit is {limit}.",
+        "saved_capacity": "Your saved outfit uses {required} distinct pieces. Your limit is {limit}.",
         "formal": "Add a piece suitable for a client meeting. The available outfits are explicitly casual.",
         "weather": "Add weather-appropriate pieces to complete an outfit for this day's forecast.",
         "weather_role": "Add weather-appropriate {category} for this day's forecast.",
@@ -87,7 +88,8 @@ _TEXTS: dict[str, dict[str, str]] = {
         "holds_rain": "雨天也能应对",
         "reuses": "复用已打包的单品",
         "no_wearable": "{scene}缺少可穿的{category}",
-        "capacity": "这套搭配连同其余已安排日期共需带 {required} 件不同单品，本次上限为 {limit} 件。",
+        "capacity": "保留其他已安排日期，有一套方案共需带 {required} 件不同单品，本次上限为 {limit} 件。",
+        "saved_capacity": "已保存的搭配有 {required} 件不同单品，本次上限为 {limit} 件。",
         "formal": "可选搭配都偏休闲，见客户还缺一件适合正式场合的单品。",
         "weather": "缺少能在当天体感温度下组成完整搭配的衣物。",
         "weather_role": "当天缺少适合预报体感温度的{category}。",
@@ -284,7 +286,8 @@ def _missing_items(
 def _day_gap(gap: CapsuleGap, scene: str, limit: int, locale: str) -> MissingItem:
     texts = _TEXTS[locale]
     if gap.category in {"capacity", "formal", "weather", "unavailable"}:
-        reason = texts[gap.category].format(required=gap.required, limit=limit)
+        key = "saved_capacity" if gap.saved_design else gap.category
+        reason = texts[key].format(required=gap.required, limit=limit)
     elif gap.weather_related:
         reason = texts["weather_role"].format(category=_category_label(gap.category, locale))
     else:

@@ -141,6 +141,11 @@ async def test_warm_meeting_and_cold_casual_days_cover_every_date_one_bag_can_se
             scheduled = {outfit.day for outfit in plan.daily_outfits if outfit.item_ids}
             assert len(scheduled) == max_days, (meeting_day, limit, ids)
             assert {gap.day for gap in plan.missing_items if gap.day is not None} == set(dates) - scheduled
+            if subset == (sandals,):
+                assert {
+                    gap.day for gap in plan.missing_items
+                    if gap.category == "shoes" and "weather" in gap.reason.lower()
+                } == set(dates) - {meeting_day}
             used = set()
             for outfit in plan.daily_outfits:
                 if outfit.item_ids:
