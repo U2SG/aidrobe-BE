@@ -3,9 +3,9 @@ import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from typing import cast
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.common.enums import ItemStatus, RecommendationEventType, RecommendationGenerationSource
 from app.common.local_time import local_datetime, utc_now
@@ -114,19 +114,29 @@ class SqlAlchemyRecommendationRepository:
         )
         return {str(item_id) for item_id in result}
 
-    async def get_daily(self, user_id: uuid.UUID, recommendation_date: date) -> DailyRecommendation | None:
+    @staticmethod
+    def _daily_query(*, for_display: bool) -> Select[tuple[DailyRecommendation]]:
+        # Today exposes the trace ID. Generation and replay also need its JSONB payload.
+        trace = (
+            joinedload(DailyRecommendation.trace).load_only(RecommendationTrace.id)
+            if for_display else selectinload(DailyRecommendation.trace)
+        )
+        return (
+            select(DailyRecommendation)
+            .options(selectinload(DailyRecommendation.outfits).selectinload(Outfit.items), trace)
+            .execution_options(populate_existing=True)
+        )
+
+    async def get_daily(
+        self, user_id: uuid.UUID, recommendation_date: date, *, for_display: bool = False,
+    ) -> DailyRecommendation | None:
         # Filter to is_current=True so reads always see the latest revision.
         # Legacy single-row data already has is_current default=True so this
         # doesn't change behavior for pre-revision rows.
         return cast(
             DailyRecommendation | None,
             await self.session.scalar(
-                select(DailyRecommendation)
-                .options(
-                    selectinload(DailyRecommendation.outfits).selectinload(Outfit.items),
-                    selectinload(DailyRecommendation.trace),
-                )
-                .execution_options(populate_existing=True)
+                self._daily_query(for_display=for_display)
                 .where(
                     DailyRecommendation.user_id == user_id,
                     DailyRecommendation.recommendation_date == recommendation_date,
@@ -256,15 +266,13 @@ class SqlAlchemyRecommendationRepository:
         await self.session.flush()
         return daily
 
-    async def get_latest_before(self, user_id: uuid.UUID, target_date: date) -> DailyRecommendation | None:
+    async def get_latest_before(
+        self, user_id: uuid.UUID, target_date: date, *, for_display: bool = False,
+    ) -> DailyRecommendation | None:
         return cast(
             DailyRecommendation | None,
             await self.session.scalar(
-                select(DailyRecommendation)
-                .options(
-                    selectinload(DailyRecommendation.outfits).selectinload(Outfit.items),
-                    selectinload(DailyRecommendation.trace),
-                )
+                self._daily_query(for_display=for_display)
                 .where(
                     DailyRecommendation.user_id == user_id,
                     DailyRecommendation.recommendation_date < target_date,
