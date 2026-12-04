@@ -100,6 +100,12 @@ DISLIKED_COLOR_PENALTY = 0.3
 WARDROBE_GRAPH_PAIR_BOOST = 0.18
 WARDROBE_GRAPH_REJECTION_PENALTY = 0.8
 
+_TYPE_BOOSTS = {
+    OutfitType.SAFE.value: 0.05,
+    OutfitType.FAST.value: 0.03,
+    OutfitType.STYLISH.value: 0.01,
+}
+
 _REASON_TEMPLATES: dict[str, str] = {
     OutfitType.SAFE.value: "经典颜色搭配，适合日常通勤",
     OutfitType.FAST.value: "你最近常穿的单品，省时间",
@@ -452,34 +458,16 @@ class RecommendationEngine:
             combos = kept
 
         for combo in combos:
-            for outfit_type in [
-                OutfitType.SAFE.value,
-                OutfitType.FAST.value,
-                OutfitType.STYLISH.value,
-            ]:
-                candidates.append(
-                    await self._score_combo(
-                        combo,
-                        outfit_type,
-                        recent_worn_main_item_ids,
-                        style_profile,
-                        weather,
-                        recent_worn_outfit_item_ids,
-                        fit_profile,
-                        disliked_colors,
-                        indoor_climate,
-                        context_constraints,
-                        thermal_offset_c,
-                        season,
-                        formality_bias,
-                    )
-                )
+            candidates.extend(self._score_variants(
+                combo, recent_worn_main_item_ids, style_profile, weather, recent_worn_outfit_item_ids,
+                fit_profile, disliked_colors, indoor_climate, context_constraints,
+                thermal_offset_c, season, formality_bias,
+            ))
         return candidates, warmth_exclusions, warmth_relaxed
 
-    async def _score_combo(
+    def _score_variants(
         self,
         combo: list[EngineItem],
-        outfit_type: str,
         recent_worn_main_item_ids: set[str],
         style_profile: dict[str, Any],
         weather: WeatherInfo | None,
@@ -491,7 +479,7 @@ class RecommendationEngine:
         thermal_offset_c: float = 0.0,
         season: str | None = None,
         formality_bias: int = 0,
-    ) -> EngineOutfit:
+    ) -> list[EngineOutfit]:
         context_constraints = context_constraints or []
         colors = [item.color_main for item in combo]
         categories = [item.category for item in combo]
@@ -523,65 +511,20 @@ class RecommendationEngine:
         context_bonus = self._context_constraint_score(
             combo, context_constraints, weather_score, time_cost_score
         )
-        type_boost = {
-            OutfitType.SAFE.value: 0.05,
-            OutfitType.FAST.value: 0.03,
-            OutfitType.STYLISH.value: 0.01,
-        }[outfit_type]
-
         has_profile = bool(style_profile.get("color_weights") or style_profile.get("category_weights"))
-        has_fit_signal = bool(fit_profile) or any(item.fit_status != "unknown" for item in combo)
         if has_profile:
-            total = (
+            base_score = (
                 utility_score * 0.25
                 + time_cost_score * 0.20
                 + aesthetic_score * 0.20
                 + weather_score * WEATHER_WEIGHT
                 + freshness_score * 0.10
                 + fit_score * 0.10
-                - repetition_penalty
-                - disliked_penalty
-                - thermal_penalty
-                - season_penalty
-                - formality_penalty
-                + indoor_climate_bonus
-                + context_bonus
             )
-        elif has_fit_signal:
-            total = (
-                utility_score * 0.50
-                + freshness_score * 0.30
-                + fit_score * 0.20
-                + type_boost
-                - weather_deficit
-                - repetition_penalty
-                - disliked_penalty
-                - thermal_penalty
-                - season_penalty
-                - formality_penalty
-                + indoor_climate_bonus
-                + context_bonus
-            )
+        elif fit_profile or any(item.fit_status != "unknown" for item in combo):
+            base_score = utility_score * 0.50 + freshness_score * 0.30 + fit_score * 0.20
         else:
-            total = (
-                utility_score * 0.6
-                + freshness_score * 0.4
-                + type_boost
-                - weather_deficit
-                - repetition_penalty
-                - disliked_penalty
-                - thermal_penalty
-                - season_penalty
-                - formality_penalty
-                + indoor_climate_bonus
-                + context_bonus
-            )
-
-        title = _TITLE_TEMPLATES[outfit_type]
-        template = _REASON_TEMPLATES[outfit_type]
-        # Template reason only; the LLM polishes the selected outfits in
-        # `generate` (one call per shown outfit, not per scored candidate).
-        reason = template.format(title=combo[0].title)
+            base_score = utility_score * 0.6 + freshness_score * 0.4
 
         score_breakdown = {
             "utility_score": utility_score,
@@ -607,14 +550,23 @@ class RecommendationEngine:
             score_breakdown["out_of_season_penalty"] = season_penalty
         if formality_penalty:
             score_breakdown["formality_feedback_penalty"] = formality_penalty
-        return EngineOutfit(
-            outfit_type=outfit_type,
-            title=title,
-            reason_text=reason,
-            item_ids=item_ids,
-            score_total=round(max(0.0, total), 4),
-            score_breakdown=score_breakdown,
-        )
+        variants = []
+        for outfit_type, type_boost in _TYPE_BOOSTS.items():
+            # The cold-start branches apply the boost before penalties. Keep this order through rounding.
+            total = base_score if has_profile else base_score + type_boost - weather_deficit
+            total = (
+                total - repetition_penalty - disliked_penalty - thermal_penalty - season_penalty - formality_penalty
+                + indoor_climate_bonus + context_bonus
+            )
+            variants.append(EngineOutfit(
+                outfit_type=outfit_type,
+                title=_TITLE_TEMPLATES[outfit_type],
+                reason_text=_REASON_TEMPLATES[outfit_type].format(title=combo[0].title),
+                item_ids=item_ids.copy(),
+                score_total=round(max(0.0, total), 4),
+                score_breakdown=score_breakdown.copy(),
+            ))
+        return variants
 
     async def _polish_reason(
         self,
