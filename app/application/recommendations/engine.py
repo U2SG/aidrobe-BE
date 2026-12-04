@@ -85,6 +85,7 @@ OUT_OF_SEASON_PENALTY_CAP = 0.3
 # Formality on the 0..100 item scale (recognition stores 10/30/50/70/90).
 BUSINESS_FORMALITY = 60.0
 CASUAL_FORMALITY = 40.0
+FORMAL_CONTEXT_BONUS = 0.10
 FORMALITY_FEEDBACK_PENALTY = 0.3
 # Weather term: neutral baseline score and its weight in every scoring branch.
 WEATHER_BASE_SCORE = 0.8
@@ -455,13 +456,21 @@ class RecommendationEngine:
 
         packing_scene = _packing_scene(context_constraints)
 
-        # Attach one layer and one pair of shoes. For trips, prefer a scene
-        # match among weather-safe items. Keep the original order on ties.
+        # Attach one layer and one pair of shoes. For trips, prefer the first
+        # weather-safe scene match. For Today meetings, prefer higher formality.
         def _weather_ok_first(pool: list[EngineItem]) -> EngineItem:
+            weather_safe = (
+                item for item in pool
+                if item_warmth_violation(traits[item.item_id], dress_feels_like_c) is None
+            )
+            if packing_scene is None and FORMAL in context_constraints:
+                return max(
+                    weather_safe,
+                    key=lambda item: (item.formality_score is not None, item.formality_score or 0),
+                    default=pool[0],
+                )
             first_safe = None
-            for item in pool:
-                if item_warmth_violation(traits[item.item_id], dress_feels_like_c) is not None:
-                    continue
+            for item in weather_safe:
                 if first_safe is None:
                     first_safe = item
                 if (
@@ -785,7 +794,11 @@ class RecommendationEngine:
         scene = FORMAL if FORMAL in constraints else _packing_scene(constraints)
         if scene in (FORMAL, "casual"):
             mean = _mean_formality(combo)
-            if _matches_dress_code(scene, mean):
+            if FORMAL in constraints and mean is not None:
+                bonus += FORMAL_CONTEXT_BONUS * _clamp_score(
+                    (mean - CASUAL_FORMALITY) / (BUSINESS_FORMALITY - CASUAL_FORMALITY)
+                )
+            elif _matches_dress_code(scene, mean):
                 bonus += 0.10
             elif scene == FORMAL and mean is None and has_outer:
                 # No formality metadata; a layer reads more polished — a mild,

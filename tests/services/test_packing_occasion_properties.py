@@ -105,13 +105,16 @@ async def test_weather_beats_a_matching_shoe_tag_and_unmatched_safe_shoes_keep_t
     assert outfit.reasoning[0] == "planned for beach"
 
 
-async def test_packing_shoe_dress_code_does_not_change_the_today_meeting_chip() -> None:
-    casual, formal = _garment(3, "shoes", formality=10), _garment(4, "shoes", formality=90)
-    wardrobe = [_garment(1, "top"), _garment(2, "bottom"), casual, formal]
+async def test_today_meeting_prefers_the_most_formal_shoe_and_packing_keeps_first_match() -> None:
+    unknown = _garment(3, "shoes")
+    business = _garment(4, "shoes", formality=70)
+    formal = _garment(5, "shoes", formality=90)
+    tied = _garment(6, "shoes", formality=90)
+    wardrobe = [_garment(1, "top"), _garment(2, "bottom"), unknown, business, formal, tied]
     plan = await build_trip_plan(
         candidate_items=wardrobe, scenes=["business"], days=1, weather=None, engine=RecommendationEngine(),
     )
-    assert str(formal.id) in plan.daily_outfits[0].item_ids
+    assert str(business.id) in plan.daily_outfits[0].item_ids
     today = await RecommendationEngine().generate(
         [
             EngineItem(str(item.id), item.title, item.category, item.color_main, formality_score=item.formality_score)
@@ -119,7 +122,7 @@ async def test_packing_shoe_dress_code_does_not_change_the_today_meeting_chip() 
         ],
         context_constraints=[FORMAL],
     )
-    assert str(casual.id) in today.outfits[0].item_ids
+    assert str(formal.id) in today.outfits[0].item_ids
 
 
 async def test_day_after_season_boundary_uses_its_own_date_and_preserves_saved_outfit() -> None:
