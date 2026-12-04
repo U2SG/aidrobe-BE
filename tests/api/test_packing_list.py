@@ -432,8 +432,9 @@ async def test_planner_returns_persisted_plan_with_daily_outfits_and_missing_ite
     assert fetched.json()["plan"]["summary"] == plan["summary"]
 
 
+@pytest.mark.parametrize("max_items", [None, 3])
 async def test_linked_trip_restores_the_actual_saved_selection(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, max_items: int | None,
 ) -> None:
     _enable_planner(monkeypatch, designer_sessions=True)
     user_id = uuid.uuid4()
@@ -460,12 +461,15 @@ async def test_linked_trip_restores_the_actual_saved_selection(
         "conversation_id": str(conversation.id), "expected_revision": revision.revision,
         "request_id": str(uuid.uuid4()),
     }
+    if max_items is not None:
+        request["max_items"] = max_items
     app = _build_app(db_session)
     async with _client(app) as client:
         created = await client.post("/v1/packing-lists", headers=headers, json=request)
         assert created.status_code == 200, created.text
         trip = created.json()
         trip_id = trip["packing_list_id"]
+        assert trip.get("max_items") == max_items
         assert trip["conversation_id"] == str(conversation.id)
         assert trip["styling_revision_id"] == str(revision.id)
         assert trip["plan"]["daily_outfits"][0]["item_ids"] == [str(item_id) for item_id in outfit_item_ids]
@@ -491,6 +495,7 @@ async def test_linked_trip_restores_the_actual_saved_selection(
         )
         assert patched.status_code == 200, patched.text
         assert patched.json()["plan"] is None
+        assert patched.json().get("max_items") == max_items
 
         retried = await client.post("/v1/packing-lists", headers=headers, json=request)
         assert retried.status_code == 200, retried.text
@@ -500,6 +505,12 @@ async def test_linked_trip_restores_the_actual_saved_selection(
         )
         assert different_trip.status_code == 409
         assert different_trip.json()["data"]["reason"] == "packing_request_conflict"
+
+        changed_limit = await client.post(
+            "/v1/packing-lists", headers=headers, json={**request, "max_items": 4},
+        )
+        assert changed_limit.status_code == 409
+        assert changed_limit.json()["data"]["reason"] == "packing_request_conflict"
 
         standalone = await client.post(
             "/v1/packing-lists", headers=headers, json={"days": 1, "scenes": ["casual"]},
@@ -839,3 +850,119 @@ async def test_planner_plan_gated_by_flag_on_read(
         )
     assert fetched.status_code == 200
     assert fetched.json()["plan"] is None  # gated off on read
+
+
+async def test_six_piece_trip_round_trips_and_rejects_a_seventh_distinct_item_on_edit(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_planner(monkeypatch)
+    user_id = uuid.uuid4()
+    await _ensure_user(db_session, user_id)
+    formal = await _seed_item(db_session, user_id, "top")
+    formal.formality_score = 90
+    other_tops = [await _seed_item(db_session, user_id, "top") for _ in range(3)]
+    for item in other_tops:
+        item.formality_score = 15
+    bottoms = [await _seed_item(db_session, user_id, "bottom") for _ in range(2)]
+    shoes = await _seed_item(db_session, user_id, "shoes")
+    wardrobe = [formal, *other_tops, *bottoms, shoes]
+    owned = {str(item.id): item.category for item in wardrobe}
+    await db_session.flush()
+    headers = {"X-User-Id": str(user_id)}
+    scenes = ["casual", "business", "casual"]
+    async with _client(_build_app(db_session)) as client:
+        created = await client.post(
+            "/v1/packing-lists", headers=headers,
+            json={"destination": "Shanghai", "days": 3, "scenes": scenes, "max_items": 6},
+        )
+        assert created.status_code == 200, created.text
+        trip = created.json()
+        url = f"/v1/packing-lists/{trip['packing_list_id']}"
+        assert (await client.get(url, headers=headers)).json() == trip
+        assert trip["max_items"] == 6
+        daily = trip["plan"]["daily_outfits"]
+        assert [(d["day"], d["occasion"]) for d in daily] == list(enumerate(scenes, start=1))
+        assert str(formal.id) in daily[1]["item_ids"]
+        for day in daily:
+            assert {owned[item_id] for item_id in day["item_ids"]} >= {"top", "bottom", "shoes"}
+        usage = {iid for day in daily for iid in day["item_ids"]}
+        assert len(usage) <= 6
+        assert sorted(row["item_id"] for row in trip["plan"]["packing_items"]) == sorted(usage)
+        assert [(row["day"], row["scene"], row["item_id"]) for row in trip["items"]] == [
+            (d["day"], d["occasion"], iid) for d in daily for iid in d["item_ids"]
+        ]
+
+        # Every worn copy of the same shoe is one physical item. Marking it packed preserves the plan.
+        checked = [{**row, "packed": row["item_id"] == str(shoes.id)} for row in trip["items"]]
+        assert sum(row["packed"] for row in checked) == 3
+        toggled = await client.patch(url, headers=headers, json={"items": checked})
+        assert toggled.status_code == 200, toggled.text
+        assert toggled.json()["items"] == checked
+        assert toggled.json()["plan"] == trip["plan"]
+
+        # A manual selection invalidates the generated snapshot. Its cap still applies to future edits.
+        trimmed = checked[:1]
+        edited = await client.patch(url, headers=headers, json={"items": trimmed})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["plan"] is None and edited.json()["max_items"] == 6
+        too_many = [{"item_id": iid, "day": 1, "scene": "casual"} for iid in owned]
+        assert len(too_many) == 7
+        rejected = await client.patch(url, headers=headers, json={"items": too_many, "status": "confirmed"})
+        assert rejected.status_code == 422
+        assert rejected.json()["data"]["reason"] == "packing_item_limit_exceeded"
+        assert (await client.get(url, headers=headers)).json() == edited.json()
+
+
+async def test_unavailable_or_invalid_caps_do_not_create_an_uncapped_list(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_flag(monkeypatch)
+    settings = Settings(APP_ENV="dev", ENABLE_PACKING_LIST=True, ENABLE_PACKING_PLANNER=False)
+    monkeypatch.setattr(packing_generate, "get_settings", lambda: settings)
+    user_id = uuid.uuid4()
+    await _ensure_user(db_session, user_id)
+    headers = {"X-User-Id": str(user_id)}
+    request = {"days": 3, "scenes": ["casual", "business", "casual"]}
+    async with _client(_build_app(db_session)) as client:
+        unavailable = await client.post("/v1/packing-lists", headers=headers, json={**request, "max_items": 6})
+        assert unavailable.status_code == 503
+        assert unavailable.json()["data"]["reason"] == "packing_planner_unavailable"
+        _enable_planner(monkeypatch)
+        for limit in (-1, 0):
+            invalid = await client.post("/v1/packing-lists", headers=headers, json={**request, "max_items": limit})
+            assert invalid.status_code == 422, invalid.text
+        assert (await client.get("/v1/packing-lists", headers=headers)).json() == []
+
+
+@pytest.mark.parametrize("has_shoes", [False, True])
+async def test_incomplete_trips_explain_each_unwearable_day_after_reopening(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, has_shoes: bool,
+) -> None:
+    _enable_planner(monkeypatch)
+    user_id = uuid.uuid4()
+    await _ensure_user(db_session, user_id)
+    categories = ["top", "bottom"] + (["shoes"] if has_shoes else [])
+    for category in categories:
+        garment = await _seed_item(db_session, user_id, category)
+        garment.formality_score = 10
+    await db_session.flush()
+    headers = {"X-User-Id": str(user_id)}
+    async with _client(_build_app(db_session)) as client:
+        created = await client.post(
+            "/v1/packing-lists", headers=headers,
+            json={"days": 3, "scenes": ["casual", "business", "casual"], "max_items": 6},
+        )
+        assert created.status_code == 200, created.text
+        trip = created.json()
+        fetched = await client.get(f"/v1/packing-lists/{trip['packing_list_id']}", headers=headers)
+        assert fetched.status_code == 200
+        assert fetched.json()["plan"] == trip["plan"]
+    plan = trip["plan"]
+    scheduled = {d["day"] for d in plan["daily_outfits"] if d["item_ids"]}
+    expected_days = {1, 3} if has_shoes else set()
+    assert scheduled == expected_days
+    assert {row["day"] for row in trip["items"]} == expected_days
+    category = "formal" if has_shoes else "shoes"
+    assert {
+        gap["day"] for gap in plan["missing_items"] if gap["category"] == category and gap["reason"].strip()
+    } == {1, 2, 3} - expected_days

@@ -11492,6 +11492,18 @@
               }
             ],
             "title": "Request Id"
+          },
+          "max_items": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Items"
           }
         },
         "type": "object",
@@ -13981,6 +13993,17 @@
                 "type": "null"
               }
             ]
+          },
+          "max_items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Items"
           }
         },
         "type": "object",
@@ -14001,6 +14024,18 @@
           "reason": {
             "type": "string",
             "title": "Reason"
+          },
+          "day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
           }
         },
         "type": "object",
