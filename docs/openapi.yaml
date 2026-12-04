@@ -7003,6 +7003,12 @@ components:
             format: uuid
           - type: 'null'
           title: Request Id
+        max_items:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Max Items
       type: object
       required:
       - days
@@ -8678,6 +8684,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/PackingPlan'
           - type: 'null'
+        max_items:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Items
       type: object
       required:
       - packing_list_id
@@ -8693,6 +8704,12 @@ components:
         reason:
           type: string
           title: Reason
+        day:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Day
       type: object
       required:
       - category

@@ -24,6 +24,7 @@ class CreatePackingListRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     expected_revision: Annotated[int, Field(ge=1)] | None = None
     request_id: uuid.UUID | None = None
+    max_items: Annotated[int, Field(ge=1, strict=True)] | None = None
 
 
 class UpdatePackingListRequest(BaseModel):
@@ -47,6 +48,7 @@ class PackingDailyOutfit(BaseModel):
 class PackingMissingItem(BaseModel):
     category: str
     reason: str
+    day: Annotated[int, Field(ge=1)] | None = None
 
 
 class PackingPlan(BaseModel):
@@ -72,3 +74,4 @@ class PackingListResponse(BaseModel):
     created_at: datetime | None = None
     # BE#68 — additive; None for legacy / planner-off lists (FE ignores it).
     plan: PackingPlan | None = None
+    max_items: int | None = None
