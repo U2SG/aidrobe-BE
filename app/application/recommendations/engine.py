@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from itertools import combinations
@@ -166,6 +166,15 @@ class RelationshipEdge:
 
 
 @dataclass(frozen=True)
+class FormalSwapPenalty:
+    item_id: str
+    event_ids: tuple[str, ...]
+    # Matches the existing suppression term and can offset the freshness and
+    # repetition advantage of an otherwise comparable, recently unworn top.
+    penalty: float = 0.5
+
+
+@dataclass(frozen=True)
 class EngineOutfit:
     outfit_type: str
     title: str
@@ -215,6 +224,7 @@ class RecommendationEngine:
         context_constraints: list[str] | None = None,
         thermal_offset_c: float = 0.0,
         formality_bias: int = 0,
+        formal_swap_penalties: Sequence[FormalSwapPenalty] = (),
     ) -> EngineResult:
         recent_worn_main_item_ids = recent_worn_main_item_ids or set()
         context_constraints = context_constraints or []
@@ -260,6 +270,86 @@ class RecommendationEngine:
             suppressed_outfit_item_ids or [],
         )
 
+        item_by_id = {item.item_id: item for item in wearable}
+        unadjusted = candidates
+        penalties = {
+            entry.item_id: entry.penalty
+            for entry in formal_swap_penalties
+            if FORMAL in context_constraints
+            and entry.item_id in item_by_id and item_by_id[entry.item_id].category == Category.TOP.value
+        }
+        if penalties:
+            candidates = self._apply_formal_swap_penalties(candidates, penalties)
+
+        selected = self._select_candidates(candidates, item_by_id, recent_worn_outfit_item_ids, avoid_exact_repeats)
+        formal_swap_changed_pick = False
+        if selected and candidates is not unadjusted:
+            baseline = self._select_candidates(
+                unadjusted, item_by_id, recent_worn_outfit_item_ids, avoid_exact_repeats,
+            )
+            formal_swap_changed_pick = any(
+                item_id in penalties and item_id not in selected[0].item_ids
+                for item_id in baseline[0].item_ids
+            )
+
+        # BE#38 — attach grounded reasoning to the chosen outfits only (cheap:
+        # ≤3, not per-candidate). Grounded in the same signals scoring used.
+        preferred_colors = set((style_profile or {}).get("color_weights", {}))
+        selected = [
+            replace(
+                outfit,
+                reasoning=build_reasoning(
+                    categories=[item_by_id[i].category for i in outfit.item_ids if i in item_by_id],
+                    colors=[item_by_id[i].color_main for i in outfit.item_ids if i in item_by_id],
+                    fit_statuses=[
+                        item_by_id[i].fit_status for i in outfit.item_ids if i in item_by_id
+                    ],
+                    is_fresh=self._main_item(outfit.item_ids, item_by_id)
+                    not in recent_worn_main_item_ids,
+                    weather=weather,
+                    preferred_colors=preferred_colors,
+                    # BE#85 — pass item ids (parallel to categories/colors/fit_statuses)
+                    # and the freshness-relevant main item so provenance can attach
+                    # specific UUIDs to each reason entry.
+                    item_ids=[i for i in outfit.item_ids if i in item_by_id],
+                    main_item_id=self._main_item(outfit.item_ids, item_by_id),
+                    indoor_climate=indoor_climate.tendency if indoor_climate else None,
+                    thermal_offset_c=thermal_offset_c,
+                    formality_bias=formality_bias,
+                    formal_swap_changed_pick=rank == 0 and formal_swap_changed_pick,
+                    formality_mean=_mean_formality(
+                        [item_by_id[i] for i in outfit.item_ids if i in item_by_id]
+                    ),
+                ),
+            )
+            for rank, outfit in enumerate(selected)
+        ]
+        # The LLM only rewrites the reason of outfits the user will actually see
+        # (≤3). Polishing every scored candidate made one generation cost
+        # hundreds of serial calls on a mid-sized wardrobe.
+        selected = [
+            await self._polish_reason(outfit, item_by_id, weather, recent_worn_main_item_ids)
+            for outfit in selected
+        ]
+
+        return EngineResult(
+            status="ready",
+            outfits=selected,
+            guidance_text=OPTIONAL_SHOES_GUIDANCE if Category.SHOES.value not in categories else None,
+            candidates=candidates,
+            llm_boundary_used=any(outfit.llm_boundary_used for outfit in selected),
+            feels_like_c=dress_feels_like_c,
+            warmth_exclusions=warmth_exclusions,
+            warmth_rules_relaxed=warmth_relaxed,
+        )
+
+    def _select_candidates(
+        self,
+        candidates: list[EngineOutfit],
+        item_by_id: dict[str, EngineItem],
+        recent_worn_outfit_item_ids: list[set[str]],
+        avoid_exact_repeats: bool,
+    ) -> list[EngineOutfit]:
         # Fill one outfit per type (safe / fast / stylish) via a de-dup *ladder*,
         # not a hard distinct-main-item rule. The old rule reserved each top for a
         # single variant, so a small wardrobe (or one dominant top) silently
@@ -267,7 +357,6 @@ class RecommendationEngine:
         # (most varied); level 2 fills the leftover slots allowing the same top in
         # a *different core pairing* (same shirt, different trousers). We stop at
         # the core combo — two variants never differ by shoes/accessory alone.
-        item_by_id = {item.item_id: item for item in wearable}
         ordered_types = [OutfitType.SAFE.value, OutfitType.FAST.value, OutfitType.STYLISH.value]
         chosen: dict[str, EngineOutfit] = {}
         used_main: set[str] = set()
@@ -327,57 +416,7 @@ class RecommendationEngine:
         selected = [chosen[outfit_type] for outfit_type in ordered_types if outfit_type in chosen]
         if not selected and candidates:
             selected.append(max(candidates, key=lambda candidate: candidate.score_total))
-        selected = selected[:3]
-
-        # BE#38 — attach grounded reasoning to the chosen outfits only (cheap:
-        # ≤3, not per-candidate). Grounded in the same signals scoring used.
-        preferred_colors = set((style_profile or {}).get("color_weights", {}))
-        selected = [
-            replace(
-                outfit,
-                reasoning=build_reasoning(
-                    categories=[item_by_id[i].category for i in outfit.item_ids if i in item_by_id],
-                    colors=[item_by_id[i].color_main for i in outfit.item_ids if i in item_by_id],
-                    fit_statuses=[
-                        item_by_id[i].fit_status for i in outfit.item_ids if i in item_by_id
-                    ],
-                    is_fresh=self._main_item(outfit.item_ids, item_by_id)
-                    not in recent_worn_main_item_ids,
-                    weather=weather,
-                    preferred_colors=preferred_colors,
-                    # BE#85 — pass item ids (parallel to categories/colors/fit_statuses)
-                    # and the freshness-relevant main item so provenance can attach
-                    # specific UUIDs to each reason entry.
-                    item_ids=[i for i in outfit.item_ids if i in item_by_id],
-                    main_item_id=self._main_item(outfit.item_ids, item_by_id),
-                    indoor_climate=indoor_climate.tendency if indoor_climate else None,
-                    thermal_offset_c=thermal_offset_c,
-                    formality_bias=formality_bias,
-                    formality_mean=_mean_formality(
-                        [item_by_id[i] for i in outfit.item_ids if i in item_by_id]
-                    ),
-                ),
-            )
-            for outfit in selected
-        ]
-        # The LLM only rewrites the reason of outfits the user will actually see
-        # (≤3). Polishing every scored candidate made one generation cost
-        # hundreds of serial calls on a mid-sized wardrobe.
-        selected = [
-            await self._polish_reason(outfit, item_by_id, weather, recent_worn_main_item_ids)
-            for outfit in selected
-        ]
-
-        return EngineResult(
-            status="ready",
-            outfits=selected,
-            guidance_text=OPTIONAL_SHOES_GUIDANCE if Category.SHOES.value not in categories else None,
-            candidates=candidates,
-            llm_boundary_used=any(outfit.llm_boundary_used for outfit in selected),
-            feels_like_c=dress_feels_like_c,
-            warmth_exclusions=warmth_exclusions,
-            warmth_rules_relaxed=warmth_relaxed,
-        )
+        return selected[:3]
 
     async def _build_candidates(
         self,
@@ -890,6 +929,21 @@ class RecommendationEngine:
                     score_breakdown=score_breakdown,
                 )
             )
+        return adjusted
+
+    def _apply_formal_swap_penalties(
+        self, candidates: list[EngineOutfit], penalties: dict[str, float],
+    ) -> list[EngineOutfit]:
+        adjusted: list[EngineOutfit] = []
+        for candidate in candidates:
+            penalty = max((penalties.get(item_id, 0.0) for item_id in candidate.item_ids), default=0.0)
+            if penalty:
+                candidate = replace(
+                    candidate,
+                    score_total=round(max(0.0, candidate.score_total - penalty), 4),
+                    score_breakdown={**candidate.score_breakdown, "formal_swap_penalty": penalty},
+                )
+            adjusted.append(candidate)
         return adjusted
 
     def _main_item(self, item_ids: list[str], item_by_id: dict[str, EngineItem]) -> str | None:

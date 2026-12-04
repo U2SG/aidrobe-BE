@@ -115,7 +115,8 @@ class FeedbackOutfit:
             await self.repository.session.flush()
             now = datetime.now(UTC)
             events = await self.repository.list_recommendation_events(
-                user_id, since=now - timedelta(days=DEFAULT_SUPPRESSION_DAYS)
+                user_id, since=now - timedelta(days=DEFAULT_SUPPRESSION_DAYS),
+                exclude_event_type=RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
             )
             reset_at, forgotten_before = await pref_repo.learning_cutoffs(user_id)
             signals = derive_learning_signals(

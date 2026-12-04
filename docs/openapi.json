@@ -16356,6 +16356,19 @@
             "type": "string",
             "format": "uuid",
             "title": "Request Id"
+          },
+          "swap_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "too_casual"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Reason",
+            "description": "The item being replaced was too casual for this occasion."
           }
         },
         "type": "object",

@@ -15,16 +15,21 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.design_types import DesignBrief, StylingConstraints
-from app.application.recommendations.context_override import AppliedOverride
+from app.application.recommendations.context_override import FORMAL, AppliedOverride
 from app.application.recommendations.feasibility import missing_first_outfit_slots
 from app.common import error_codes
-from app.common.enums import Category, RecommendationGenerationSource
+from app.common.enums import Category, RecommendationEventType, RecommendationGenerationSource
 from app.common.exceptions import FriendlyException
 from app.common.local_time import utc_now
 from app.infrastructure.persistence.models.ask_conversation import AskConversation, AskStylingRevision
 from app.infrastructure.persistence.models.ask_session import AskSession
 from app.infrastructure.persistence.models.purchase_decision import WardrobeDecision
-from app.infrastructure.persistence.models.recommendation import DailyRecommendation, Outfit, OutfitItem
+from app.infrastructure.persistence.models.recommendation import (
+    DailyRecommendation,
+    Outfit,
+    OutfitItem,
+    RecommendationEvent,
+)
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.ask_conversation_repo import SqlAlchemyAskConversationRepository
 from app.infrastructure.persistence.repositories.preference_memory_repo import SqlAlchemyPreferenceMemoryRepository
@@ -355,10 +360,12 @@ class StylingService:
 
     async def revise_outfit(
         self, *, outfit_id: uuid.UUID, request_id: uuid.UUID,
-        item_id: uuid.UUID, replacement_item_id: uuid.UUID,
+        item_id: uuid.UUID, replacement_item_id: uuid.UUID, swap_reason: str | None = None,
     ) -> AskStylingRevision:
+        # Keep the pre-swap_reason hash for retries from older clients.
         request_hash = fingerprint("revise_outfit", outfit_id=outfit_id, item_id=item_id,
-                                   replacement_item_id=replacement_item_id)
+                                   replacement_item_id=replacement_item_id,
+                                   **({"swap_reason": swap_reason} if swap_reason is not None else {}))
         if replay := await self.replay(request_id, request_hash):
             return replay
         await SqlAlchemyPreferenceMemoryRepository(self.session).lock_user(self.user_id)
@@ -400,4 +407,25 @@ class StylingService:
             await self._adopt_outfit(outfit, constraints, source_daily.recommendation_date, base.id)
             if source_daily else None
         )
-        return await self._save(conversation, outfit, constraints, request_id, request_hash, adopted)
+        revision = await self._save(conversation, outfit, constraints, request_id, request_hash, adopted)
+        target_date = source_daily.recommendation_date if source_daily else constraints.target_date
+        applied = AppliedOverride.from_snapshot(source_daily.context_json or {}) if source_daily else None
+        await self.recommendations.add_recommendation_event(RecommendationEvent(
+            user_id=self.user_id,
+            recommendation_id=source_daily.id if source_daily else None,
+            outfit_id=outfit.id,
+            item_id=item_id,
+            event_type=RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
+            source="revision",
+            event_metadata={
+                "revision_id": str(revision.id),
+                "before_outfit_id": str(base.id),
+                "replacement_item_id": str(replacement_item_id),
+                "role": next(item.role for item in base.items if item.item_id == item_id),
+                "target_date": target_date.isoformat() if target_date else None,
+                "formal_constraint": FORMAL if applied and FORMAL in applied.constraints else None,
+                "swap_reason": swap_reason,
+            },
+            created_at=utc_now(),
+        ))
+        return revision

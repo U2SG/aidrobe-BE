@@ -12,12 +12,12 @@ from app.application.outfits.scoring.static import compute_static_breakdown, get
 from app.application.ports.llm import LlmPort
 from app.application.ports.weather import WeatherInfo, WeatherPort
 from app.application.preferences.memory import live_negative_values_by_type, resolve_effective_preferences
-from app.application.recommendations.context_override import AppliedOverride
+from app.application.recommendations.context_override import FORMAL, AppliedOverride
 from app.application.recommendations.decision_trace import (
     TRACE_SCHEMA_VERSION,
     build_decision_trace_payload,
 )
-from app.application.recommendations.engine import EngineItem, RecommendationEngine, RelationshipEdge
+from app.application.recommendations.engine import EngineItem, FormalSwapPenalty, RecommendationEngine, RelationshipEdge
 from app.application.recommendations.feedback_learning import (
     DEFAULT_SUPPRESSION_DAYS,
     LearningSignals,
@@ -44,9 +44,10 @@ from app.infrastructure.persistence.models.recommendation import (
     DailyRecommendation,
     Outfit,
     OutfitItem,
+    RecommendationEvent,
     RecommendationTrace,
 )
-from app.infrastructure.persistence.models.user import UserSettings
+from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.recommendation_repo import (
     SqlAlchemyRecommendationRepository,
@@ -171,6 +172,11 @@ class RecommendationGenerator:
         # flag-off generation is byte-identical to the legacy one.
         learning = await self._load_learning_signals(user_id, settings)
         suppressed_outfit_item_ids = [set(sig) for sig in learning.suppressed_signatures]
+        formal_swap_penalties = (
+            await self._load_formal_swap_penalties(user_id, target_date, {item.id for item in items})
+            if settings.ENABLE_FEEDBACK_LEARNING and FORMAL in context_constraints
+            else []
+        )
 
         result = await self.engine.generate(
             [
@@ -204,6 +210,7 @@ class RecommendationGenerator:
             context_constraints=context_constraints,
             thermal_offset_c=learning.thermal_offset_c,
             formality_bias=learning.formality_bias,
+            formal_swap_penalties=formal_swap_penalties,
         )
         if suppressed_outfit_item_ids or learning.thermal_offset_c or learning.formality_bias:
             # "Feedback → next change" trail: what the user's feedback did to
@@ -381,6 +388,7 @@ class RecommendationGenerator:
             deterministic_seed=None,
             thermal_offset_c=learning.thermal_offset_c,
             formality_bias=learning.formality_bias,
+            formal_swap_penalties=formal_swap_penalties,
         )
         trace_payload["context"]["wardrobe_read_at"] = wardrobe_read_at.isoformat()
         if applied_override is not None:
@@ -519,7 +527,8 @@ class RecommendationGenerator:
         try:
             now = datetime.now(UTC)
             events = await self.repository.list_recommendation_events(
-                user_id, since=now - timedelta(days=DEFAULT_SUPPRESSION_DAYS)
+                user_id, since=now - timedelta(days=DEFAULT_SUPPRESSION_DAYS),
+                exclude_event_type=RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
             )
             from app.infrastructure.persistence.repositories.preference_memory_repo import (
                 SqlAlchemyPreferenceMemoryRepository,
@@ -534,6 +543,62 @@ class RecommendationGenerator:
         except Exception as exc:
             logger.warning("feedback_learning_load_failed", user_id=str(user_id), error=str(exc))
             return LearningSignals()
+
+    async def _load_formal_swap_penalties(
+        self, user_id: uuid.UUID, target_date: date, wearable_ids: set[uuid.UUID],
+    ) -> list[FormalSwapPenalty]:
+        window = timedelta(days=DEFAULT_SUPPRESSION_DAYS)
+        swaps = await self.repository.list_outfit_swaps(user_id, target_date - window, target_date)
+        after_ids = {event.outfit_id for _, event in swaps if event.outfit_id is not None}
+        if not after_ids:
+            return []
+        worn = await self.repository.list_worn_tops(user_id, target_date - window, target_date, after_ids)
+        if not worn:
+            return []
+        now = datetime.now(UTC)
+        reset_at = await self.repository.session.scalar(select(User.memory_cleared_at).where(User.id == user_id))
+        by_after = {
+            (day, str(event.outfit_id)): event for day, event in swaps
+            if event.outfit_id is not None and (event.event_metadata or {}).get("target_date") == day.isoformat()
+        }
+        superseded_wears: set[tuple[date, str]] = set()
+        worn_chains: list[tuple[tuple[date, str], uuid.UUID, list[RecommendationEvent]]] = []
+        for day, outfit_id, final_top_id in worn:
+            worn_key = (day, str(outfit_id))
+            key = worn_key
+            top_swaps: list[RecommendationEvent] = []
+            while (event := by_after.get(key)) is not None:
+                metadata = event.event_metadata or {}
+                if metadata.get("role") == "top":
+                    top_swaps.append(event)
+                before_id = metadata.get("before_outfit_id")
+                if not isinstance(before_id, str):
+                    break
+                key = (day, before_id)
+                superseded_wears.add(key)
+            worn_chains.append((worn_key, final_top_id, top_swaps))
+
+        evidence_by_item: dict[str, set[str]] = {}
+        for worn_key, final_top_id, top_swaps in worn_chains:
+            # An edit is evidence only if its change survives into the last
+            # version actually worn on this chain. Returning to the root top
+            # cancels the slot even when some other piece changed.
+            if worn_key in superseded_wears or not top_swaps or top_swaps[-1].item_id == final_top_id:
+                continue
+            for event in top_swaps:
+                metadata = event.event_metadata or {}
+                if (
+                    event.item_id in wearable_ids and event.item_id != final_top_id
+                    and now - window <= event.created_at <= now
+                    and (reset_at is None or event.created_at > reset_at)
+                    and metadata.get("formal_constraint") == FORMAL
+                    and metadata.get("swap_reason") == "too_casual"
+                ):
+                    evidence_by_item.setdefault(str(event.item_id), set()).add(str(event.id))
+        return [
+            FormalSwapPenalty(item_id, tuple(sorted(event_ids)))
+            for item_id, event_ids in sorted(evidence_by_item.items())
+        ]
 
     async def _load_style_profile(
         self,

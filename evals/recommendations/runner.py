@@ -18,6 +18,7 @@ from app.application.recommendations.engine import (
     EngineItem,
     EngineOutfit,
     EngineResult,
+    FormalSwapPenalty,
     RecommendationEngine,
     RelationshipEdge,
 )
@@ -89,6 +90,7 @@ class RecommendationEngineParameters:
     context_constraints: tuple[str, ...]
     thermal_offset_c: float = 0.0
     formality_bias: int = 0
+    formal_swap_penalties: tuple[FormalSwapPenalty, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,7 @@ async def run_recommendation_input(
         context_constraints=list(active_parameters.context_constraints),
         thermal_offset_c=active_parameters.thermal_offset_c,
         formality_bias=active_parameters.formality_bias,
+        formal_swap_penalties=active_parameters.formal_swap_penalties,
     )
 
 

@@ -69,6 +69,9 @@ class CreateOutfitRevisionRequest(BaseModel):
 
 class ReviseOutfitRequest(OutfitItemReplacementRequest):
     request_id: uuid.UUID
+    swap_reason: Literal["too_casual"] | None = Field(
+        default=None, description="The item being replaced was too casual for this occasion.",
+    )
 
 
 class AdoptStylingRequest(BaseModel):

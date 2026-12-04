@@ -29,6 +29,7 @@ from app.application.recommendations.context_override import (
 from app.application.recommendations.engine import (
     EngineOutfit,
     EngineResult,
+    FormalSwapPenalty,
     RelationshipEdge,
 )
 from app.application.recommendations.indoor_climate import IndoorClimateSignal
@@ -89,6 +90,7 @@ def build_decision_trace_payload(
     deterministic_seed: int | None,
     thermal_offset_c: float = 0.0,
     formality_bias: int = 0,
+    formal_swap_penalties: Sequence[FormalSwapPenalty] = (),
 ) -> JsonDict:
     """Record resolved ranking inputs without retaining private garment descriptions."""
     constraints = sorted(set(normalized_constraints) & CONSTRAINT_TAXONOMY)
@@ -106,6 +108,16 @@ def build_decision_trace_payload(
         for color in (item.get("color"), item.get("secondary_color"))
         if isinstance(color, str) and color
     }
+    penalized_item_ids = {
+        item_id
+        for candidate in engine_result.candidates
+        if "formal_swap_penalty" in candidate.score_breakdown
+        for item_id in candidate.item_ids
+    } if formal_swap_penalties else set()
+    applied_swaps = [
+        {"item_id": entry.item_id, "event_ids": list(entry.event_ids), "penalty": entry.penalty}
+        for entry in formal_swap_penalties if entry.item_id in penalized_item_ids
+    ]
     return {
         "schema_version": TRACE_SCHEMA_VERSION,
         "context": {
@@ -149,6 +161,7 @@ def build_decision_trace_payload(
             "replay_parameters": {
                 "thermal_offset_c": thermal_offset_c,
                 "formality_bias": formality_bias,
+                **({"formal_swap_penalties": applied_swaps} if applied_swaps else {}),
                 "style_profile": _safe_style_profile(style_profile),
                 "fit_profile": _safe_fit_profile(fit_profile),
                 "disliked_color_ids": sorted(

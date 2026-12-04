@@ -100,6 +100,7 @@ def build_reasoning(
     thermal_offset_c: float = 0.0,
     formality_bias: int = 0,
     formality_mean: float | None = None,
+    formal_swap_changed_pick: bool = False,
     max_items: int = 4,
 ) -> list[dict[str, Any]]:
     """Return 2–4 grounded reasons (Chinese) with source provenance (BE#85).
@@ -132,6 +133,15 @@ def build_reasoning(
         for i, status in enumerate(fit_statuses)
         if status == "fits_well" and i < len(ids)
     ]
+
+    if formal_swap_changed_pick:
+        reasons.append(_entry(
+            FEEDBACK,
+            "上次正式场合你换掉了偏随意的上装并穿了换后的搭配，这次避开了那件",
+            source="feedback_learning",
+            confidence="high",
+            referenced_item_ids=[main_item_id] if main_item_id else [],
+        ))
 
     # 0. The user's own comfort feedback, when it shaped this look's layering.
     #    First, so "you told us X, so we did Y" is the reason people see.
