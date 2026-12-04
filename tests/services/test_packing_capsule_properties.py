@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from app.application.packing.planner import build_trip_plan
+from app.application.packing.planner import build_trip_plan, parse_weather_hint
 from app.application.recommendations.engine import RecommendationEngine
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
@@ -107,3 +107,66 @@ async def test_extending_the_trip_never_multiplies_the_same_two_packed_pieces(da
     assert [outfit.day for outfit in plan.daily_outfits] == list(range(1, days + 1))
     assert all(set(outfit.item_ids) == ids for outfit in plan.daily_outfits)
     assert sorted(piece.item_id for piece in plan.packing_items) == sorted(ids)
+
+
+@pytest.mark.parametrize("meeting_day", [1, 2, 3])
+@pytest.mark.parametrize("limit", [2, 3])
+async def test_warm_meeting_and_cold_casual_days_cover_every_date_one_bag_can_serve(
+    meeting_day: int, limit: int,
+) -> None:
+    dress = _item(1, "dress")
+    sandals, trainers, loafers = (_item(number, "shoes", score) for number, score in ((2, 95), (3, 10), (4, 85)))
+    sandals.title = "Dress sandals"
+    trainers.title = "Trainers"
+    loafers.title = "Leather loafers"
+    shoes = (sandals, trainers, loafers)
+    dates = range(1, 4)
+    allowed = {
+        day: ({str(sandals.id), str(loafers.id)} if day == meeting_day else {str(trainers.id), str(loafers.id)})
+        for day in dates
+    }
+    scenes = ["business" if day == meeting_day else "casual" for day in dates]
+    weather = [parse_weather_hint("warm" if day == meeting_day else "cold") for day in dates]
+
+    for count in range(1, len(shoes) + 1):
+        for subset in combinations(shoes, count):
+            # A dress takes one slot. Try every physical bag of remaining shoes independently of the planner.
+            ids = [str(shoe.id) for shoe in subset]
+            bags = combinations(ids, min(len(ids), limit - 1))
+            max_days = max(sum(bool(set(bag) & allowed[day]) for day in dates) for bag in bags)
+            plan = await build_trip_plan(
+                candidate_items=[dress, *subset], scenes=scenes, days=3, weather=None, daily_weather=weather,
+                engine=RecommendationEngine(), max_items=limit,
+            )
+            scheduled = {outfit.day for outfit in plan.daily_outfits if outfit.item_ids}
+            assert len(scheduled) == max_days, (meeting_day, limit, ids)
+            assert {gap.day for gap in plan.missing_items if gap.day is not None} == set(dates) - scheduled
+            used = set()
+            for outfit in plan.daily_outfits:
+                if outfit.item_ids:
+                    worn = set(outfit.item_ids)
+                    assert str(dress.id) in worn and len(worn) == 2
+                    assert worn - {str(dress.id)} <= set(ids) & allowed[outfit.day]
+                    used.update(worn)
+            assert sorted(piece.item_id for piece in plan.packing_items) == sorted(used)
+            assert len(used) <= limit
+
+
+@pytest.mark.parametrize("meeting_day", [1, 3])
+async def test_cold_meeting_prefers_a_formal_outfit_even_if_the_first_safe_shoe_falls_short(meeting_day: int) -> None:
+    dress, sandals, plain_shoes, loafers = (
+        _item(1, "dress", 45), _item(2, "shoes", 95), _item(3, "shoes", 60), _item(4, "shoes", 85),
+    )
+    sandals.title = "Sandals"
+    dates = range(1, 4)
+    scenes = ["business" if day == meeting_day else "casual" for day in dates]
+    weather = [parse_weather_hint("cold" if day == meeting_day else "warm") for day in dates]
+    for candidates in ([sandals, plain_shoes, loafers], [loafers, plain_shoes, sandals]):
+        plan = await build_trip_plan(
+            candidate_items=[dress, *candidates], scenes=scenes, days=3, weather=None, daily_weather=weather,
+            engine=RecommendationEngine(), max_items=2,
+        )
+        # Sandals are unsafe in the cold. With the dress, the plain pair averages 52.5, the loafers 65.
+        expected = {str(dress.id), str(loafers.id)}
+        assert [outfit.day for outfit in plan.daily_outfits] == list(dates)
+        assert all(set(outfit.item_ids) == expected for outfit in plan.daily_outfits)

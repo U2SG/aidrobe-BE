@@ -928,7 +928,7 @@ async def test_unavailable_or_invalid_caps_do_not_create_an_uncapped_list(
         assert unavailable.status_code == 503
         assert unavailable.json()["data"]["reason"] == "packing_planner_unavailable"
         _enable_planner(monkeypatch)
-        for limit in (-1, 0):
+        for limit in (-1, 0, True, 1.5):
             invalid = await client.post("/v1/packing-lists", headers=headers, json={**request, "max_items": limit})
             assert invalid.status_code == 422, invalid.text
         assert (await client.get("/v1/packing-lists", headers=headers)).json() == []

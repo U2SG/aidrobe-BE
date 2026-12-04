@@ -121,6 +121,7 @@ class GeneratePackingList:
         conversation_id: uuid.UUID | None = None,
         expected_revision: int | None = None,
         request_id: uuid.UUID | None = None,
+        max_items: int | None = None,
     ) -> PackingList:
         if days < 1:
             raise FriendlyException(
@@ -136,6 +137,9 @@ class GeneratePackingList:
         if conversation_id is None and (expected_revision is not None or request_id is not None):
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Provide a design conversation", 422)
 
+        if max_items is not None and max_items < 1:
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "max_items must be positive", 422)
+
         request = None
         if request_id is not None:
             request = _PackingRequest(
@@ -144,6 +148,8 @@ class GeneratePackingList:
                     "design-packing", conversation_id=conversation_id, expected_revision=expected_revision,
                     destination=destination, days=days, scenes=scenes, weather_hint=weather_hint,
                     departure_date=departure_date,
+                    # Preserve fingerprints recorded before capped trips existed.
+                    **({"max_items": max_items} if max_items is not None else {}),
                 ),
             )
             await lock_request(self.repository.session, user_id, request.packing_list_id)
@@ -156,6 +162,12 @@ class GeneratePackingList:
                     )
                 return existing
 
+        planner_enabled = get_settings().ENABLE_PACKING_PLANNER
+        if max_items is not None and not planner_enabled:
+            raise FriendlyException(
+                error_codes.FORBIDDEN, "Item limits require trip planning.", 503,
+                data={"reason": "packing_planner_unavailable"},
+            )
         source = await self._resolve_design_source(user_id, conversation_id, expected_revision)
         candidates = await self.repository.list_candidate_items(user_id)
 
@@ -171,9 +183,10 @@ class GeneratePackingList:
         # BE#68 — when the planner is on, build the rich per-day plan (engine +
         # preferences + graph), persist it, and derive the flat checklist from it
         # so both views stay consistent. Flag off → the legacy round-robin below.
-        if get_settings().ENABLE_PACKING_PLANNER:
+        if planner_enabled:
             return await self._generate_with_planner(
                 user_id, destination, days, scenes, weather_hint, departure_date, candidates, locale, source, request,
+                max_items=max_items,
             )
 
         by_category: dict[str, list[WardrobeItem]] = {}
@@ -274,6 +287,8 @@ class GeneratePackingList:
         locale: str,
         source: _DesignSource | None,
         request: _PackingRequest | None,
+        *,
+        max_items: int | None,
     ) -> PackingList:
         # Lazy import breaks the planner<->generate import cycle (planner imports
         # SCENE_CATEGORIES from this module at load time).
@@ -348,6 +363,7 @@ class GeneratePackingList:
             destination=destination,
             locale=locale,
             saved_outfit=saved_outfit,
+            max_items=max_items,
         )
         # Flatten the per-day plan into the legacy checklist so `items` and the
         # rich `plan_json` describe the same selection.
@@ -363,6 +379,8 @@ class GeneratePackingList:
             for item_id in daily.item_ids
         ]
         plan_json = plan.to_dict()
+        if max_items is not None:
+            plan_json["max_items"] = max_items
         if request is not None:
             plan_json[_REQUEST_FINGERPRINT] = request.fingerprint
         packing_list = PackingList(
@@ -503,15 +521,21 @@ class UpdatePackingList:
                 error_codes.NOT_FOUND, "Packing list not found", status_code=404
             )
         if items is not None:
+            metadata = packing_list.plan_json or {}
+            max_items = metadata.get("max_items")
+            if max_items is not None and len({str(row["item_id"]) for row in items}) > max_items:
+                raise FriendlyException(
+                    error_codes.VALIDATION_ERROR, "The selection exceeds the trip item limit.", 422,
+                    data={"reason": "packing_item_limit_exceeded", "max_items": max_items},
+                )
             # BE#68 review: a user-edited checklist no longer matches the planner
             # snapshot, so drop the now-stale rich plan rather than serve an
             # inconsistent items-vs-plan response. Only the planned selection
             # counts: toggling `packed` / editing `notes` keeps the plan.
             if _selection(items) != _selection(cast(list[dict[str, object]], packing_list.items or [])):
-                request_fingerprint = (packing_list.plan_json or {}).get(_REQUEST_FINGERPRINT)
-                packing_list.plan_json = (
-                    {_REQUEST_FINGERPRINT: request_fingerprint} if request_fingerprint is not None else None
-                )
+                packing_list.plan_json = {
+                    key: metadata[key] for key in (_REQUEST_FINGERPRINT, "max_items") if key in metadata
+                } or None
             packing_list.items = items
         if status is not None:
             packing_list.status = status

@@ -16,15 +16,18 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from app.application.packing.capsule import CapsuleGap, Pick, TripDay, plan_capsule
 from app.application.packing.generate import _categories_for_scene, canonical_packing_scene
 from app.application.ports.weather import WeatherInfo
 from app.application.recommendations.context_override import PACKING_SCENE_PREFIX
 from app.application.recommendations.engine import (
     LIGHT_SHOE_COLORS,
     EngineItem,
+    EngineResult,
     RecommendationEngine,
     RelationshipEdge,
 )
+from app.application.recommendations.warmth_rules import feels_like_c
 from app.common.enums import Category
 from app.common.season import season_tags_of
 from app.common.style_tags import normalize_style_tags
@@ -51,11 +54,17 @@ _TEXTS: dict[str, dict[str, str]] = {
         "occasion_bonus": "ranked higher for {occasion}",
         "tagged_for": "includes an item tagged for {occasion}",
         "saved_design": "uses the saved outfit from your design",
+        "confirm_formal": "check that these pieces are formal enough for your meeting",
         "layered_cold": "layered for the cold",
         "light_heat": "light enough for the heat",
         "holds_rain": "holds up in rain",
         "reuses": "reuses pieces already packed",
         "no_wearable": "No wearable {category} for {scene}",
+        "capacity": "This outfit with the other planned days needs {required} distinct pieces. Your limit is {limit}.",
+        "formal": "Add a piece suitable for a client meeting. The available outfits are explicitly casual.",
+        "weather": "Add weather-appropriate pieces to complete an outfit for this day's forecast.",
+        "weather_role": "Add weather-appropriate {category} for this day's forecast.",
+        "unavailable": "A piece from the saved outfit is unavailable. Update that design to use wearable pieces.",
         "rain_shoes": "Rain is likely and current shoes are light-colored",
         "worn_day": "worn across {count} day",
         "worn_days": "worn across {count} days",
@@ -72,11 +81,17 @@ _TEXTS: dict[str, dict[str, str]] = {
         "occasion_bonus": "按{occasion}场合优先选择了这套搭配",
         "tagged_for": "有单品明确标记适用场合为{occasion}",
         "saved_design": "沿用设计对话里保存的搭配",
+        "confirm_formal": "这套搭配的正式程度仍需确认",
         "layered_cold": "叠穿保暖",
         "light_heat": "轻薄透气，适合炎热天气",
         "holds_rain": "雨天也能应对",
         "reuses": "复用已打包的单品",
         "no_wearable": "{scene}缺少可穿的{category}",
+        "capacity": "这套搭配连同其余已安排日期共需带 {required} 件不同单品，本次上限为 {limit} 件。",
+        "formal": "可选搭配都偏休闲，见客户还缺一件适合正式场合的单品。",
+        "weather": "缺少能在当天体感温度下组成完整搭配的衣物。",
+        "weather_role": "当天缺少适合预报体感温度的{category}。",
+        "unavailable": "保存的搭配中有单品已不可用，请更新这套搭配。",
         "rain_shoes": "可能有雨，现有鞋子颜色偏浅",
         "worn_day": "{count}天都会穿到",
         "worn_days": "{count}天都会穿到",
@@ -131,6 +146,7 @@ class DailyOutfit:
 class MissingItem:
     category: str
     reason: str
+    day: int | None = None
 
 
 @dataclass(frozen=True)
@@ -142,7 +158,11 @@ class TripPlan:
     missing_items: list[MissingItem] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        for missing in data["missing_items"]:
+            if missing["day"] is None:
+                del missing["day"]
+        return data
 
 
 def parse_weather_hint(hint: str | None) -> WeatherInfo | None:
@@ -204,7 +224,8 @@ def _to_engine_item(item: WardrobeItem) -> EngineItem:
 
 
 def _daily_reasoning(
-    occasion: str, weather: WeatherInfo | None, *, occasion_bonus: bool, reuses: bool, locale: str
+    occasion: str, weather: WeatherInfo | None, *, occasion_bonus: bool, reuses: bool, locale: str,
+    forecast_only: bool = False,
 ) -> list[str]:
     t = _TEXTS[locale]
     reason_key = "planned_for"
@@ -213,11 +234,11 @@ def _daily_reasoning(
     reasoning = [t[reason_key].format(occasion=_scene_label(occasion, locale))]
     if weather is not None:
         if weather.temperature_c <= 10:
-            reasoning.append(t["layered_cold"])
+            reasoning.append(t["cold" if forecast_only else "layered_cold"])
         elif weather.temperature_c >= 27:
-            reasoning.append(t["light_heat"])
+            reasoning.append(t["warm" if forecast_only else "light_heat"])
         if weather.rain_probability > _RAIN_THRESHOLD:
-            reasoning.append(t["holds_rain"])
+            reasoning.append(t["rain_likely" if forecast_only else "holds_rain"])
     if reuses:
         reasoning.append(t["reuses"])
     return reasoning
@@ -260,6 +281,19 @@ def _missing_items(
     return missing
 
 
+def _day_gap(gap: CapsuleGap, scene: str, limit: int, locale: str) -> MissingItem:
+    texts = _TEXTS[locale]
+    if gap.category in {"capacity", "formal", "weather", "unavailable"}:
+        reason = texts[gap.category].format(required=gap.required, limit=limit)
+    elif gap.weather_related:
+        reason = texts["weather_role"].format(category=_category_label(gap.category, locale))
+    else:
+        reason = texts["no_wearable"].format(
+            category=_category_label(gap.category, locale), scene=_scene_label(scene, locale),
+        )
+    return MissingItem(category=gap.category, reason=reason, day=gap.day)
+
+
 async def build_trip_plan(
     *,
     candidate_items: list[WardrobeItem],
@@ -276,6 +310,7 @@ async def build_trip_plan(
     departure_date: date | None = None,
     locale: str = "en-US",
     saved_outfit: tuple[int, list[str]] | None = None,
+    max_items: int | None = None,
 ) -> TripPlan:
     """Build a per-day outfit plan + packing list + missing-item warnings.
 
@@ -309,7 +344,37 @@ async def build_trip_plan(
         destination=destination or t["trip"],
         scenes=t["list_sep"].join(_scene_label(o, locale) for o in occasions),
     )
-    missing = _missing_items(candidate_items, occasions, trip_weather, locale)
+
+    def occasion_for(day: int) -> str:
+        return occasions[(day - 1) % len(occasions)]
+
+    async def rank_day(day: int, items: list[EngineItem], prior: list[set[str]]) -> EngineResult:
+        constraint = _OCCASION_CONSTRAINTS.get(canonical_packing_scene(occasion_for(day)))
+        return await engine.generate(
+            items,
+            weather=weather_for(day),
+            target_date=departure_date + timedelta(days=day - 1) if departure_date is not None else None,
+            context_constraints=[constraint] if constraint else [],
+            disliked_colors=disliked_colors or set(),
+            relationship_edges=relationship_edges or [],
+            style_profile=style_profile or {},
+            fit_profile=fit_profile or {},
+            recent_worn_outfit_item_ids=[set(sig) for sig in prior],
+            avoid_exact_repeats=True,
+        )
+
+    missing = _missing_items(candidate_items, occasions if max_items is None else [], trip_weather, locale)
+    capped: dict[int, Pick] | None = None
+    if max_items is not None:
+        itinerary = [
+            TripDay(
+                day, canonical_packing_scene(occasion_for(day)) in {"formal", "business"},
+                feels_like_c(weather_for(day)),
+            )
+            for day in range(1, days + 1)
+        ]
+        capped, gaps = await plan_capsule(itinerary, engine_items, max_items, saved_outfit, rank_day)
+        missing.extend(_day_gap(gap, occasion_for(gap.day), max_items, locale) for gap in gaps)
 
     daily_outfits: list[DailyOutfit] = []
     prior_signatures: list[set[str]] = []
@@ -317,38 +382,31 @@ async def build_trip_plan(
     seen_items: set[str] = set()
 
     for day in range(1, days + 1):
-        occasion = occasions[(day - 1) % len(occasions)]
+        occasion = occasion_for(day)
+        if capped is not None and day not in capped:
+            continue
         if saved_outfit is not None and day == saved_outfit[0]:
             selected = list(saved_outfit[1])
             reasoning = [t["saved_design"]]
         else:
-            constraint = _OCCASION_CONSTRAINTS.get(canonical_packing_scene(occasion))
-            day_weather = weather_for(day)
-            result = await engine.generate(
-                engine_items,
-                weather=day_weather,
-                target_date=departure_date + timedelta(days=day - 1) if departure_date is not None else None,
-                context_constraints=[constraint] if constraint else [],
-                disliked_colors=disliked_colors or set(),
-                relationship_edges=relationship_edges or [],
-                style_profile=style_profile or {},
-                fit_profile=fit_profile or {},
-                recent_worn_outfit_item_ids=[set(sig) for sig in prior_signatures],
-                avoid_exact_repeats=True,
-            )
-            if result.status != "ready" or not result.outfits:
-                # Keep the saved design in the plan even if the wardrobe cannot
-                # dress an earlier day.
-                if saved_outfit is not None and day < saved_outfit[0]:
-                    continue
-                break
-            best = result.outfits[0]
-            selected = list(best.item_ids)
+            if capped is None:
+                result = await rank_day(day, engine_items, prior_signatures)
+                if result.status != "ready" or not result.outfits:
+                    if saved_outfit is not None and day < saved_outfit[0]:
+                        continue
+                    break
+                best = result.outfits[0]
+                selected = list(best.item_ids)
+                bonus = best.score_breakdown.get("context_bonus", 0) > 0
+            else:
+                selected, bonus = capped[day]
             reuses = any(item_id in seen_items for item_id in selected)
             reasoning = _daily_reasoning(
-                occasion, day_weather, occasion_bonus=best.score_breakdown.get("context_bonus", 0) > 0,
-                reuses=reuses, locale=locale,
+                occasion, weather_for(day), occasion_bonus=bonus,
+                reuses=reuses, locale=locale, forecast_only=capped is not None,
             )
+        if capped is not None and canonical_packing_scene(occasion) in {"business", "formal"} and not capped[day][1]:
+            reasoning.append(t["confirm_formal"])
         daily_outfits.append(
             DailyOutfit(
                 day=day,
@@ -362,7 +420,7 @@ async def build_trip_plan(
             item_use_count[item_id] = item_use_count.get(item_id, 0) + 1
             seen_items.add(item_id)
 
-    packing_items = _packing_items(item_use_count, candidate_items, trip_weather, locale)
+    packing_items = _packing_items(item_use_count, candidate_items, trip_weather if capped is None else None, locale)
     return TripPlan(
         summary=summary,
         weather_summary=weather_summary,

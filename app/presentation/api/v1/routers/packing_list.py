@@ -70,6 +70,7 @@ def render_packing_list(packing_list: PackingList) -> PackingListResponse:
         styling_revision_id=packing_list.styling_revision_id,
         created_at=packing_list.created_at,
         plan=plan,
+        max_items=(packing_list.plan_json or {}).get("max_items"),
     )
 
 
@@ -92,6 +93,7 @@ async def create_packing_list(
         conversation_id=payload.conversation_id,
         expected_revision=payload.expected_revision,
         request_id=payload.request_id,
+        max_items=payload.max_items,
     )
     return render_packing_list(packing_list)
 
