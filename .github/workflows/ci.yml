@@ -22,8 +22,6 @@ jobs:
           enable-cache: true
       - name: Install deps
         run: uv sync --group dev --frozen
-      - name: Preview canonical answer import sorting (temporary diagnostic)
-        run: uv run ruff check --select I001 --fix --diff tests/durable/test_canonical_answer_delivery.py || true
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy
