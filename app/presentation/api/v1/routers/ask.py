@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import UTC, date, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Query
 from redis.asyncio import Redis
@@ -109,24 +109,27 @@ def _weather_contexts_from_trace(tool_trace: object, used: object) -> list[AskWe
             continue
         if type(temperature) not in (int, float) or type(rain_probability) not in (int, float):
             continue
-        if not math.isfinite(float(temperature)) or not math.isfinite(float(rain_probability)):
+        temperature_value = float(cast(int | float, temperature))
+        rain_probability_value = float(cast(int | float, rain_probability))
+        if not math.isfinite(temperature_value) or not math.isfinite(rain_probability_value):
             continue
-        if not isinstance(condition, str) or not 0 <= float(rain_probability) <= 1:
+        if not isinstance(condition, str) or not 0 <= rain_probability_value <= 1:
             continue
-        if feels_like is not None and (
-            type(feels_like) not in (int, float) or not math.isfinite(float(feels_like))
-        ):
-            feels_like = None
+        feels_like_value: float | None = None
+        if feels_like is not None and type(feels_like) in (int, float):
+            candidate = float(cast(int | float, feels_like))
+            if math.isfinite(candidate):
+                feels_like_value = candidate
         try:
             day = date.fromisoformat(raw_date)
             context = AskWeatherContext(
                 date=day,
                 location_name=location_name.strip()[:120],
                 kind=kind,
-                temperature_c=float(temperature),
+                temperature_c=temperature_value,
                 condition=condition[:40],
-                rain_probability=float(rain_probability),
-                feels_like_c=float(feels_like) if feels_like is not None else None,
+                rain_probability=rain_probability_value,
+                feels_like_c=feels_like_value,
                 summary=summary[:240] if summary else None,
             )
         except (TypeError, ValueError):

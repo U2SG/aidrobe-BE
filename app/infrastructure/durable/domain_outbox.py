@@ -60,7 +60,7 @@ async def _claim(
 ) -> Mapping[str, Any] | None:
     async with source.begin() as db:
         await set_tenant(db, tenant)
-        return (await db.execute(text("""
+        row = (await db.execute(text("""
             WITH head AS (
                 SELECT q.source_seq FROM durable_domain_outbox q
                 WHERE q.tenant_id=:tenant AND q.product_code='aidrobe'
@@ -77,6 +77,7 @@ async def _claim(
                 lease_until=clock_timestamp()+interval '30 seconds',attempts=q.attempts+1
             FROM head WHERE q.source_seq=head.source_seq RETURNING q.*
         """), {"tenant": tenant, "token": token})).mappings().one_or_none()
+        return dict(row) if row is not None else None
 
 
 async def _finish(

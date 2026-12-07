@@ -19,12 +19,13 @@ from app.infrastructure.persistence.session import AsyncSessionLocal
 
 
 async def _claimed_job(session: AsyncSession, ref: TryOnClaimRef) -> AsyncJob | None:
-    return await session.scalar(select(AsyncJob).where(
+    result = await session.scalars(select(AsyncJob).where(
         AsyncJob.id == UUID(ref.job_id), AsyncJob.job_type == "tryon", AsyncJob.user_id == UUID(ref.owner_id),
         AsyncJob.target_id == UUID(ref.asset_id), AsyncJob.status == "running", AsyncJob.attempts == ref.attempt,
         AsyncJob.lease_expires_at == datetime.fromisoformat(ref.lease_until),
         AsyncJob.lease_expires_at > datetime.now(UTC),
     ).with_for_update())
+    return result.one_or_none()
 
 
 @activity.defn(name="durable.tryon.cancel.v1")

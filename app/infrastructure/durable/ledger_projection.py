@@ -166,10 +166,16 @@ def _snapshot_wire_size(snapshot: dict[str, Any], encoded_size: int) -> int:
     # References are small on disk, but their owner-visible prefixes must
     # still fit the same bounded snapshot. Six bytes per code point safely
     # covers UTF-8 and JSON escapes, including controls.
-    return encoded_size + sum(
-        6 * message[SNAPSHOT_REF]["through"] for message in snapshot["messages_projection"]
-        if SNAPSHOT_REF in message
-    )
+    reference_size = 0
+    for message in snapshot["messages_projection"]:
+        if SNAPSHOT_REF not in message:
+            continue
+        reference = message[SNAPSHOT_REF]
+        through = reference.get("through") if isinstance(reference, dict) else None
+        if type(through) is not int or through < 0:
+            raise SnapshotUnavailable("invalid snapshot reference")
+        reference_size += 6 * through
+    return encoded_size + reference_size
 
 
 async def verify_archive_replay(

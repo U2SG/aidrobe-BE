@@ -207,12 +207,12 @@ async def archive_prefix(
                 VALUES (:tenant,:key,:version) ON CONFLICT DO NOTHING
             """), upload)
             return None
-        row = (await session.execute(text("""
+        inserted_manifest = (await session.execute(text("""
             INSERT INTO agent_archive_manifests (tenant_id,thread_id,first_seq,last_seq,object_key,
                                                  object_version,archive_sha256)
             VALUES (:tenant,:thread,:first,:last,:key,:version,:digest) ON CONFLICT DO NOTHING RETURNING first_seq
         """), upload)).first()
-        if not row:
+        if inserted_manifest is None:
             # Concurrent writer won. Its independently verified version is the only one eligible for pruning.
             await session.execute(text("""
                 INSERT INTO agent_archive_erasures (tenant_id,object_key,object_version)

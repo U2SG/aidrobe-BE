@@ -382,10 +382,17 @@ class RuntimeActivities:
         if decision.domain_commit_status != DomainCommitStatus.CONFIRMED:
             raise DomainRejected("decision_invalid")
         commit_id = decision.domain_commit_id
-        state = {"aidrobe": {"answer_id": decision.answer_id, "item_ids": decision.item_ids},
-                 "com.example.durable": {"projection_version": 1, "domain_commit": {
-                     "id": str(commit_id), "status": "confirmed", "domain_revisions": decision.revisions,
-                 }}}
+        projection_state = {
+            "aidrobe": {"answer_id": decision.answer_id, "item_ids": decision.item_ids},
+            "com.example.durable": {
+                "projection_version": 1,
+                "domain_commit": {
+                    "id": str(commit_id),
+                    "status": "confirmed",
+                    "domain_revisions": decision.revisions,
+                },
+            },
+        }
         params = {**_params(ref), "commit": commit_id, "revision_list": encoded(decision.revisions)}
         await session.execute(text("""
             INSERT INTO agent_domain_commits(tenant_id,domain_commit_id,thread_id,run_id,
@@ -394,7 +401,7 @@ class RuntimeActivities:
         """), params)
         node = (await transition_ask_node(session, ref, claim, "completed", output_ref=decision.answer_id)).id
         seq = await _emit(session, ref, [
-            {"type": "STATE_SNAPSHOT", "snapshot": state, "subagentRunId": str(node)},
+            {"type": "STATE_SNAPSHOT", "snapshot": projection_state, "subagentRunId": str(node)},
         ], commit_id=commit_id)
         await session.execute(text("""
             INSERT INTO agent_event_domain_refs(tenant_id,thread_id,seq_id,domain_commit_id,product_code,
@@ -405,7 +412,12 @@ class RuntimeActivities:
             UPDATE agent_tool_executions SET status='completed',completed_at=now(),result_ref=:answer,
                 result_sha256=:checksum,reconciliation_status='confirmed'
             WHERE tenant_id=:tenant AND tool_execution_id=:exec
-        """), {**params, "exec": execution, "answer": decision.answer_id, "checksum": digest(state["aidrobe"])})
+        """), {
+            **params,
+            "exec": execution,
+            "answer": decision.answer_id,
+            "checksum": digest(projection_state["aidrobe"]),
+        })
         state: dict[str, Any] = {
             "next": "narrate", "answer_id": decision.answer_id, "item_ids": decision.item_ids,
             "domain_commit_id": str(commit_id), "locale": decision.locale, "total_tokens": decision.tokens_used,
