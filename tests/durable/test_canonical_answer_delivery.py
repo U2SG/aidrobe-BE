@@ -13,23 +13,33 @@ from starlette.requests import Request
 from temporalio.testing import ActivityEnvironment
 
 from app.application.durable.answer_delivery import (
+    AnswerSource,
+    AnswerSpan,
     CAPABILITY,
+    is_answer_span,
     READER_CAPABILITY,
     SNAPSHOT_REF,
     SPAN_BATCH_COUNT,
     SPAN_CHARS,
-    AnswerSource,
-    AnswerSpan,
-    is_answer_span,
 )
 from app.application.durable.plugin import DomainCommitStatus, VerifiedDecision
-from app.application.durable.protocol import DURABLE_PROTO, SSE, STANDARD_PROTO, encode_durable, encode_standard
+from app.application.durable.protocol import DURABLE_PROTO, encode_durable, encode_standard, SSE, STANDARD_PROTO
 from app.application.durable.publication import authorize_public_event
 from app.application.users.durable_data import erase_durable_data
 from app.config.settings import get_settings
-from app.infrastructure.durable.answer_delivery import render_answer_event, render_answer_events, render_snapshot_messages
+from app.infrastructure.durable.answer_delivery import (
+    render_answer_event,
+    render_answer_events,
+    render_snapshot_messages,
+)
 from app.infrastructure.durable.control import cancel
-from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent, append, materialize_snapshot, read_page
+from app.infrastructure.durable.ledger import (
+    append,
+    LedgerIntegrityError,
+    materialize_snapshot,
+    PendingEvent,
+    read_page,
+)
 from app.infrastructure.durable.ledger_projection import verify_archive_replay
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.persistence.models.ask_conversation import AskConversation, AskMessage
@@ -271,9 +281,14 @@ async def test_canonical_answer_stops_on_cancel_source_change_or_erasure(postgre
             if mode == "cancel":
                 await cancel(db, owner, ref.run_id)
             elif mode == "changed_answer":
-                await db.execute(text("UPDATE ask_sessions SET answer='changed' WHERE id=:id"), {"id": plugin.answer_id})
-                await db.execute(text("UPDATE ask_messages SET content='changed' WHERE ask_session_id=:id"),
-                                 {"id": plugin.answer_id})
+                await db.execute(
+                    text("UPDATE ask_sessions SET answer='changed' WHERE id=:id"),
+                    {"id": plugin.answer_id},
+                )
+                await db.execute(
+                    text("UPDATE ask_messages SET content='changed' WHERE ask_session_id=:id"),
+                    {"id": plugin.answer_id},
+                )
             else:
                 await erase_durable_data(db, owner)
         if mode == "cancel":

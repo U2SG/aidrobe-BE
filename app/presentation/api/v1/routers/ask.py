@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask import answer_question as ask_uc
-from app.application.ask.answer_question import ItemRefSnapshot, build_item_ref_snapshots
+from app.application.ask.answer_question import build_item_ref_snapshots, ItemRefSnapshot
 from app.application.ask.design_types import DesignBrief
 from app.application.ask.styling import StylingService
 from app.application.packing.generate import load_conversation_packing_list
@@ -60,9 +60,9 @@ from app.presentation.api.v1.schemas.ask import (
     AskRequest,
     AskResponse,
     AskToolTrace,
-    AskWeatherContext,
     AskToolUse,
     AskTripIntent,
+    AskWeatherContext,
     CreateOutfitRevisionRequest,
     StylingResponse,
 )

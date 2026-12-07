@@ -1,12 +1,11 @@
 """Apply the durable Alembic revisions to the shared testcontainer's metadata-created product schema."""
 
 import pytest
-from sqlalchemy import create_engine, text
-
 from alembic.config import Config
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from sqlalchemy import create_engine, text
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -14,30 +14,35 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 
 from app.application.cost_guard import assert_within_quota
-from app.application.durable.answer_delivery import AnswerSource, AnswerSpan, SPAN_BATCH_COUNT
+from app.application.durable.answer_delivery import AnswerSource, AnswerSpan, SPAN_BATCH_COUNT, SPAN_CHARS
 from app.application.durable.control import new_id
-from app.application.durable.narrative_stream import NarrativeUsage, estimated_tokens, narrative_events, until_stopped
+from app.application.durable.narrative_stream import (
+    estimated_tokens,
+    narrative_events,
+    NarrativeUsage,
+    until_stopped,
+)
 from app.application.durable.plugin import (
     AgentDomainPlugin,
     AidrobePlugin,
-    DomainCommitStatus,
-    DomainRejected,
-    RevisionConflict,
-    VerifiedDecision,
     decision_narrative,
     digest,
+    DomainCommitStatus,
+    DomainRejected,
     encoded,
     grounded_text,
     question_from_input,
+    RevisionConflict,
+    VerifiedDecision,
 )
-from app.application.durable.runtime import TERMINAL, RunRef
+from app.application.durable.runtime import RunRef, TERMINAL
 from app.application.durable.runtime_stream import coalesced
 from app.application.ports.llm import ProviderStreamError, StreamingLlm
 from app.bootstrap.container import llm_service, weather_service
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable.answer_delivery import load_committed_answer
-from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent, append_batch, set_tenant
+from app.infrastructure.durable.ledger import append_batch, LedgerIntegrityError, PendingEvent, set_tenant
 from app.infrastructure.durable.region import require_home
 from app.infrastructure.durable.runtime_effects import reserve_ask_execution
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
@@ -449,11 +454,22 @@ class RuntimeActivities:
             _stage(ref.run_id, "awaiting_revision"),
             {"type": "SUBAGENT_FINISHED", "subagentRunId": str(node),
              "outcome": {"type": "suspended", "interruptIds": [interrupt]}},
-            {"type": "RUN_FINISHED", "threadId": ref.thread_id, "runId": ref.run_id,
-             "outcome": {"type": "interrupt", "interrupts": [{
-                 "id": interrupt, "reason": "revision_conflict", "message": "搭配版本已更新。保留当前版本，或基于当前版本重试？",
-                 "responseSchema": RESPONSE_SCHEMA, "expiresAt": expiry.isoformat(), "subagentRunId": str(node),
-             }]}},
+            {
+                "type": "RUN_FINISHED",
+                "threadId": ref.thread_id,
+                "runId": ref.run_id,
+                "outcome": {
+                    "type": "interrupt",
+                    "interrupts": [{
+                        "id": interrupt,
+                        "reason": "revision_conflict",
+                        "message": "搭配版本已更新。保留当前版本，或基于当前版本重试？",
+                        "responseSchema": RESPONSE_SCHEMA,
+                        "expiresAt": expiry.isoformat(),
+                        "subagentRunId": str(node),
+                    }],
+                },
+            },
         ]
         seq = await _emit(session, ref, events)
         await session.execute(text("""
@@ -667,8 +683,10 @@ class RuntimeActivities:
                     raise DomainRejected("checkpoint_corrupt")
                 if answer_ref is None:
                     await session.execute(text("""
-                        UPDATE async_jobs SET status=:state,cost_tokens=coalesce(CAST(:tokens AS integer),cost_tokens),
-                            result=jsonb_build_object('metering',CAST(:meter AS text)),last_error=:error,updated_at=now()
+                        UPDATE async_jobs
+                        SET status=:state,cost_tokens=coalesce(CAST(:tokens AS integer),cost_tokens),
+                            result=jsonb_build_object('metering',CAST(:meter AS text)),
+                            last_error=:error,updated_at=now()
                         WHERE user_id=:owner AND job_type='llm_ask' AND idempotency_key=:key AND status='running'
                     """), {"owner": run["principal_id"], "key": f"durable.narrate:{event['messageId']}",
                            "tokens": usage.total_tokens, "meter": "provider" if usage.total_tokens else "estimate",

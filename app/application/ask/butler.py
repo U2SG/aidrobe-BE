@@ -361,7 +361,10 @@ class AskButler:
                            stage="setup"),
                 handler=self.update_design_brief,
             ))
-        self.registry = ToolRegistry(tools, timeout_ms=max(1, int(get_settings().ASK_TOOL_TOTAL_TIMEOUT_SECONDS * 1000)))
+        self.registry = ToolRegistry(
+            tools,
+            timeout_ms=max(1, int(get_settings().ASK_TOOL_TOTAL_TIMEOUT_SECONDS * 1000)),
+        )
 
     @property
     def prompt_context(self) -> str:

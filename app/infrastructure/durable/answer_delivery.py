@@ -106,7 +106,7 @@ async def render_answer_events(
 
     for (run_id, commit_id, answer_id, source, message_id), group in groups.items():
         group.sort(key=lambda item: item[1].seq_id)
-        for previous, current in zip(group, group[1:]):
+        for previous, current in zip(group, group[1:], strict=False):
             if current[2].start != previous[2].end:
                 raise LedgerIntegrityError("canonical answer batch offsets are not contiguous")
         approved = await load_committed_answer(
