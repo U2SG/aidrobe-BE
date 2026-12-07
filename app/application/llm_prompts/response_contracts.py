@@ -151,7 +151,8 @@ _ASK_SINGLE_PIECE = {
         "if no piece can be verified, use general and an empty array. Do not propose or validate a complete outfit. "
         "Call get_weather first when weather or a date affects the advice, using a city only if named by the user. "
         "The server displays weather separately; explain why this piece fits and say if weather is unavailable. "
-        "Use existing positions first; search only for missing or ambiguous evidence, never repeat a known lookup. "
+        "Use existing positions first; call search_wardrobe only for missing or ambiguous evidence, "
+        "never repeat a known lookup. "
         "Use natural item names and do not invent attributes."
     ),
 }

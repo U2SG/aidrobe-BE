@@ -15,6 +15,7 @@ services:
       QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
       ENABLE_COST_GUARD: "true"
       LLM_DAILY_TOKEN_LIMIT: "50000"
+      LLM_ASK_UNLIMITED_DEV: "true" # Isolated loopback provider acceptance only.
       LLM_ASK_TIMEOUT_SECONDS: "30"
   durable-worker:
     env_file:
@@ -31,4 +32,5 @@ services:
       QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
       ENABLE_COST_GUARD: "true"
       LLM_DAILY_TOKEN_LIMIT: "50000"
+      LLM_ASK_UNLIMITED_DEV: "true" # Isolated loopback provider acceptance only.
       LLM_ASK_TIMEOUT_SECONDS: "30"

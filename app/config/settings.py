@@ -244,6 +244,8 @@ class Settings(BaseSettings):
     ENABLE_COST_GUARD: bool = False
     # Per-user-per-day caps. Enforced only when ENABLE_COST_GUARD=True.
     LLM_DAILY_TOKEN_LIMIT: int = 50_000
+    # Explicit local-development override for paid Ask acceptance. Never effective in prod/test.
+    LLM_ASK_UNLIMITED_DEV: bool = False
     OCR_DAILY_CALL_LIMIT: int = 100
     TRYON_DAILY_CALL_LIMIT: int = 5
     OOTD_POSTER_DAILY_CALL_LIMIT: int = 5
