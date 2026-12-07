@@ -43,6 +43,39 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+_FINAL_JSON_REPAIR = (
+    "\nYour final response did not match the required JSON envelope. "
+    "Return exactly one valid JSON object, no Markdown, comments or tool calls. "
+    "Include answer (a non-empty string), reply_kind and referenced_items (an integer array). "
+    "Follow the original request and full response contract; use only the already supplied "
+    "wardrobe positions and tool evidence. Do not invent references or change verified outfits. "
+    "Use general with an empty array if you cannot verify a recommendation."
+)
+
+
+def _valid_ask_envelope(raw: str) -> str | None:
+    """Accept a complete JSON envelope, optionally wrapped in one exact code fence.
+
+    Shape checking only: the domain still validates ownership, wearability,
+    exact reference positions and any complete outfit approval.
+    """
+    candidate = raw.strip()
+    lines = candidate.splitlines()
+    fence = "```"
+    if len(lines) >= 3 and lines[0].strip().lower() in {fence + "json", fence} and lines[-1].strip() == fence:
+        candidate = "\n".join(lines[1:-1])
+    try:
+        data = json.loads(candidate, parse_constant=_reject_json_constant)
+    except (TypeError, ValueError):
+        return None
+    if (not isinstance(data, dict) or not isinstance(data.get("answer"), str)
+            or not data["answer"].strip() or not isinstance(data.get("referenced_items"), list)
+            or any(type(position) is not int for position in data["referenced_items"])
+            or data.get("reply_kind") not in ("general", "item_advice", "outfit")):
+        return None
+    return candidate
+
+
 def _thinking_off(model: str) -> dict[str, Any]:
     """Qwen3-series models think by default: a 15-character reason took 3.2 s
     (150 reasoning tokens) on qwen3.8-flash against the 3 s polish timeout,
@@ -139,8 +172,9 @@ class QwenLlm:
     ) -> ToolAskAnswer:
         """OpenAI-compatible tool loop. The model may call tools for up to
         `max_rounds - 1` rounds, with one repair round for a rejected design.
-        The final round sets tool_choice=none. After design verification it
-        has its own provider deadline."""
+        The final round sets tool_choice=none. A malformed Ask JSON envelope
+        may get one tools-disabled repair only within the remaining round budget
+        and deadline. After design verification the final reply has its own deadline."""
         if not self.settings.QWEN_API_KEY:
             return ToolAskAnswer(text="", tokens_used=0)
         messages: list[dict[str, Any]] = [
@@ -178,6 +212,8 @@ class QwenLlm:
         repair_used = False
         unavailable_calls = 0
         unavailable_only_rounds = 0
+        final_repair_attempted = False
+        invalid_final_count = 0
         try:
             async with (
                 asyncio.timeout(tool_timeout) as deadline,
@@ -185,8 +221,8 @@ class QwenLlm:
             ):
                 while True:
                     rounds += 1
-                    final = rounds >= round_limit or not tool_defs or verified
-                    if verified:
+                    final = rounds >= round_limit or not tool_defs or verified or final_repair_attempted
+                    if verified and not final_repair_attempted:
                         deadline.reschedule(asyncio.get_running_loop().time() + self.settings.LLM_ASK_TIMEOUT_SECONDS)
                     required_tool = None
                     if not final:
@@ -197,7 +233,7 @@ class QwenLlm:
                     payload: dict[str, Any] = {
                         "model": self.settings.QWEN_LLM_MODEL,
                         "messages": messages,
-                        "temperature": 0.2 if verified else 0.8,
+                        "temperature": 0.0 if final_repair_attempted else (0.2 if verified else 0.8),
                         **_thinking_off(self.settings.QWEN_LLM_MODEL),
                     }
                     offered = (
@@ -222,10 +258,26 @@ class QwenLlm:
                     message = data["choices"][0]["message"]
                     calls = message.get("tool_calls") or []
                     if final or not calls:
-                        return ToolAskAnswer(
-                            text=str(message.get("content") or ""), tokens_used=tokens, used=used,
-                            rounds=rounds, tool_trace=trace,
-                        )
+                        raw = str(message.get("content") or "")
+                        if not json_mode:
+                            return ToolAskAnswer(text=raw, tokens_used=tokens, used=used,
+                                                 rounds=rounds, tool_trace=trace)
+                        envelope = _valid_ask_envelope(raw) if not calls else None
+                        if envelope is not None:
+                            return ToolAskAnswer(text=envelope, tokens_used=tokens, used=used,
+                                                 rounds=rounds, tool_trace=trace)
+                        invalid_final_count += 1
+                        if not final_repair_attempted and setup_done and rounds < round_limit:
+                            # Reuse the original question and evidence. This is a single
+                            # bounded formatting repair within the same Run/deadline,
+                            # never a tool replay or a new business admission.
+                            final_repair_attempted = True
+                            messages[0] = {"role": "system", "content": system_prompt + _FINAL_JSON_REPAIR}
+                            continue
+                        # Nonempty invalid sentinel reaches the existing domain
+                        # suppression path without triggering a second fallback ask.
+                        return ToolAskAnswer(text="{}", tokens_used=tokens, used=used,
+                                             rounds=rounds, tool_trace=trace, failure_reason="invalid_output")
                     calls = calls[:_MAX_TOOL_CALLS_PER_ROUND]
                     messages.append(
                         {"role": "assistant", "content": message.get("content") or "", "tool_calls": calls}
@@ -331,14 +383,16 @@ class QwenLlm:
             elif isinstance(exc, httpx.TimeoutException):
                 reason = "provider_timeout" if phase == "provider" else "tool_timeout"
             return ToolAskAnswer(
-                text="", tokens_used=tokens, used=used, rounds=rounds, tool_trace=trace, failure_reason=reason,
+                text="{}" if final_repair_attempted else "", tokens_used=tokens, used=used,
+                rounds=rounds, tool_trace=trace, failure_reason=reason,
             )
         finally:
             # Counters only: no user content, filter values, provider payloads or credentials.
             logger.info("ask.tool_loop.evidence", rounds=rounds, read_calls=read_calls,
                         cache_hits=cache_hits, unique_evidence=len(evidence_seen),
                         stopped_for_no_progress=no_progress_stop, unavailable_calls=unavailable_calls,
-                        provider_tokens=tokens)
+                        provider_tokens=tokens, invalid_final_count=invalid_final_count,
+                        final_repair_attempted=final_repair_attempted)
 
 
 def _extract_total_tokens(data: dict[str, Any]) -> int:

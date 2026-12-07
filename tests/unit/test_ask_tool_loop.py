@@ -426,3 +426,86 @@ async def test_read_only_lane_finishes_when_repeat_adds_no_evidence(monkeypatch)
     assert answer.rounds == 3 and answer.text == "穿白衬衫"
     assert seen[-1]["tool_choice"] == "none"
     assert len(answer.tool_trace) == 2
+
+
+async def test_malformed_final_json_repairs_once_without_reexecuting_tools(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})
+    _route(monkeypatch, [
+        _reply(calls=[_call("get_weather", {"day": "today"})], tokens=100),
+        _reply("穿白衬衫。", tokens=120),
+        _reply(final, tokens=140),
+    ], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 28}, "天气")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER, SEARCH], execute, json_mode=True)
+    assert result.text == final and result.failure_reason is None
+    assert executed == ["get_weather"]
+    assert result.rounds == 3 and result.tokens_used == 360
+    assert seen[-1]["tool_choice"] == "none"
+    assert seen[-1]["temperature"] == 0
+    assert seen[-1]["messages"][1]["content"] == "q"
+    assert seen[-1]["messages"][-1]["role"] == "tool"
+    assert seen[-1]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.parametrize("bad", [
+    "not JSON", "{}", '{"answer":"", "reply_kind":"general", "referenced_items":[]}',
+    '{"answer":"ok","reply_kind":"bad","referenced_items":[]}',
+    '{"answer":"ok","reply_kind":"item_advice","referenced_items":["1"]}',
+])
+async def test_invalid_final_repair_remains_fail_closed(monkeypatch, bad: str) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [_reply(bad), _reply(bad)], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("format repair must not execute tools")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True)
+    assert result.text == "{}" and result.failure_reason == "invalid_output"
+    assert result.rounds == 2 and result.tokens_used == 20
+    assert seen[-1]["tool_choice"] == "none"
+
+
+async def test_json_repair_respects_round_limit(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [_reply("invalid")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("must not execute")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True, max_rounds=1)
+    assert result.text == "{}" and result.failure_reason == "invalid_output"
+    assert result.rounds == 1 and len(seen) == 1
+
+
+async def test_exact_fenced_json_envelope_does_not_need_extra_model_call(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})
+    _route(monkeypatch, [_reply("\x60\x60\x60json\n" + final + "\n\x60\x60\x60")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("must not execute")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True)
+    assert result.text == final and result.rounds == 1
+
+
+async def test_json_repair_ignores_provider_tool_call_when_tools_are_disabled(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply("invalid"),
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+    ], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("disabled tools must never execute during repair")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True)
+    assert result.text == "{}" and result.failure_reason == "invalid_output"
+    assert result.rounds == 2 and result.tokens_used == 20 and result.tool_trace == []
+    assert seen[-1]["tool_choice"] == "none"
