@@ -19,6 +19,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/.venv /app/.venv
+COPY contracts contracts
 COPY app app
 COPY alembic alembic
 COPY alembic.ini .

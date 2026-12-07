@@ -109,7 +109,9 @@ _ASK_BUTLER = {
         "系统会在答复前展示查到的天气。answer 只解释怎么穿，不复述天气或确认用户的天气猜测。"
         "查不到就说明。校验搭配时用同一日期和城市，面试或正式会议用 formal。"
         "校验成功后直接用结果中的 positions 作为 referenced_items，保留全部序号，别再搜索或增减衣物。"
-        "衣橱列表不足、问到具体名字或需要查状态时用 search_wardrobe，搜索返回的序号可直接引用。"
+        "衣橱列表已提供足够信息时直接使用已有序号，不需要再搜索。"
+        "只在缺少信息、名字有歧义或需要核对状态时用 search_wardrobe；"
+        "比较多件同类衣物时优先用一次类别查询，不要逐件重复查询已经确认的单品。搜索返回的序号可直接引用。"
         "若聚焦第 1 件单品，搭配需包含它；该件不可穿时请说明，用户明确要求换掉时才推荐替换搭配。"
     ),
     "en": (
@@ -122,8 +124,10 @@ _ASK_BUTLER = {
         "The server displays retrieved conditions above the advice. Explain how to dress without repeating weather "
         "or adopting the user's weather assumptions. Say if weather is unavailable. Validate for the same date "
         "and city, using formal for interviews or formal meetings. After validation passes, copy its positions "
-        "to referenced_items and finish without changing the set. Search to find named pieces or check availability; "
-        "its positions are valid references. Include the first piece in an item-scoped outfit unless the user "
+        "to referenced_items and finish without changing the set. Use the supplied wardrobe positions directly "
+        "when they are sufficient. Search only for missing or ambiguous evidence or availability; "
+        "one category search can identify multiple pieces. Do not repeat a lookup for known positions. "
+        "Its positions are valid references. Include the first piece in an item-scoped outfit unless the user "
         "explicitly asks to replace it. Explain when that piece is unavailable."
     ),
 }

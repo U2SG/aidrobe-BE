@@ -1,0 +1,197 @@
+{
+  "thread_id": "interrupt-resume",
+  "inputs": [
+    {
+      "input": {
+        "threadId": "interrupt-resume",
+        "runId": "original",
+        "protocolVersion": "1.0",
+        "messages": [
+          {
+            "id": "question",
+            "role": "user",
+            "content": "帮我调整这套搭配"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "threadId": "interrupt-resume",
+        "runId": "resumed",
+        "protocolVersion": "1.0",
+        "messages": [
+          {
+            "id": "question",
+            "role": "user",
+            "content": "帮我调整这套搭配"
+          }
+        ],
+        "resume": [
+          {
+            "interruptId": "approval",
+            "status": "resolved",
+            "payload": {
+              "decision": "keep_current"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "frames": [
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "original",
+      "seq_id": "1",
+      "occurred_at_unix_ms": 1796385600050,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "interrupt-resume",
+        "runId": "original",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "original",
+      "seq_id": "2",
+      "occurred_at_unix_ms": 1796385600100,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_STARTED",
+        "subagentRunId": "invocation",
+        "name": "aidrobe.ask"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "original",
+      "seq_id": "3",
+      "occurred_at_unix_ms": 1796385600150,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_FINISHED",
+        "subagentRunId": "invocation",
+        "outcome": {
+          "type": "suspended",
+          "interruptIds": [
+            "approval"
+          ]
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "original",
+      "seq_id": "4",
+      "occurred_at_unix_ms": 1796385600200,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "interrupt-resume",
+        "runId": "original",
+        "outcome": {
+          "type": "interrupt",
+          "interrupts": [
+            {
+              "id": "approval",
+              "reason": "revision_conflict",
+              "message": "基于当前版本重试？",
+              "responseSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "decision"
+                ],
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "retry_current",
+                      "keep_current"
+                    ]
+                  }
+                }
+              },
+              "expiresAt": "2099-12-05T12:00:00Z",
+              "subagentRunId": "invocation"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "resumed",
+      "seq_id": "5",
+      "occurred_at_unix_ms": 1796385600250,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "interrupt-resume",
+        "runId": "resumed",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "resumed",
+      "seq_id": "6",
+      "occurred_at_unix_ms": 1796385600300,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "CUSTOM",
+        "name": "durable.interrupt.resolved",
+        "value": {
+          "previous_run_id": "original",
+          "resolutions": [
+            {
+              "interrupt_id": "approval",
+              "status": "resolved"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interrupt-resume",
+      "run_id": "resumed",
+      "seq_id": "7",
+      "occurred_at_unix_ms": 1796385600350,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "interrupt-resume",
+        "runId": "resumed",
+        "outcome": {
+          "type": "success"
+        }
+      }
+    }
+  ],
+  "expect_at_seq": [
+    {
+      "seq_id": "4",
+      "pointer": "/runtime_projection/runs/original/status",
+      "value": "interrupted"
+    },
+    {
+      "seq_id": "6",
+      "pointer": "/runtime_projection/runs/original/interrupts/approval/resume_run_id",
+      "value": "resumed"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/runtime_projection/runs/resumed/status",
+      "value": "completed"
+    }
+  ]
+}

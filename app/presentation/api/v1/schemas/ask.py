@@ -80,6 +80,21 @@ class AdoptStylingRequest(BaseModel):
     date: DateValue | None = None
 
 
+class AskWeatherContext(BaseModel):
+    """Structured weather evidence used by one Ask answer; never reconstructed from prose."""
+
+    date: DateValue
+    location_name: str = Field(min_length=1, max_length=120)
+    kind: Literal["daily_forecast", "current"]
+    temperature_c: float
+    condition: str = Field(max_length=40)
+    rain_probability: float = Field(ge=0, le=1)
+    feels_like_c: float | None = None
+    # Exact server-authored prefix already included in legacy answer text.
+    # New clients may move it into a native weather card without duplicating it.
+    summary: str | None = Field(default=None, max_length=240)
+
+
 class AskConversationMessage(BaseModel):
     id: uuid.UUID
     ask_session_id: uuid.UUID | None = None
@@ -91,6 +106,7 @@ class AskConversationMessage(BaseModel):
     item_refs: list[str] = Field(default_factory=list)
     item_ref_snapshots: list[AskItemRefSnapshot] = Field(default_factory=list)
     trip_intent: AskTripIntent | None = None
+    weather_contexts: list[AskWeatherContext] = Field(default_factory=list)
 
 
 class AskConversationResponse(BaseModel):
@@ -172,6 +188,7 @@ class AskResponse(BaseModel):
     source_surface: str = "ask"
     # BE#115 — set only when the model flagged trip intent (structured path).
     trip_intent: AskTripIntent | None = None
+    weather_contexts: list[AskWeatherContext] = Field(default_factory=list)
     # What the answer looked at (butler tools). Empty when no tool was used.
     used: list[AskToolUse] = Field(default_factory=list)
     tool_trace: list[AskToolTrace] = Field(default_factory=list)
@@ -188,6 +205,7 @@ class AskHistoryItem(BaseModel):
     # BE#120 — persisted trip signal so history can re-offer the packing
     # handoff; None for non-trip turns and rows predating persistence.
     trip_intent: AskTripIntent | None = None
+    weather_contexts: list[AskWeatherContext] = Field(default_factory=list)
     question: str
     answer: str | None = None
     item_refs: list[str] = Field(default_factory=list)

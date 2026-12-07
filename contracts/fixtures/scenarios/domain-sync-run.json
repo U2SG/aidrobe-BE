@@ -1,0 +1,275 @@
+{
+  "thread_id": "thread-sync",
+  "inputs": [],
+  "frames": [
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000001",
+      "seq_id": "1",
+      "occurred_at_unix_ms": 1796385600050,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "thread-sync",
+        "runId": "018e64d2-5760-71e8-912b-000000000001",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000001",
+      "seq_id": "2",
+      "occurred_at_unix_ms": 1796385600100,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "aidrobe": {
+            "item_ids": []
+          },
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "018e64d2-5760-71e9-912b-000000000001",
+              "status": "pending_sync",
+              "domain_revisions": []
+            }
+          }
+        }
+      },
+      "domain_commit_id": "018e64d2-5760-71e9-912b-000000000001"
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000001",
+      "seq_id": "3",
+      "occurred_at_unix_ms": 1796385600150,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "aidrobe": {
+            "item_ids": []
+          },
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "018e64d2-5760-71e9-912b-000000000001",
+              "status": "confirmed",
+              "domain_revisions": []
+            }
+          }
+        }
+      },
+      "domain_commit_id": "018e64d2-5760-71e9-912b-000000000001"
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000001",
+      "seq_id": "4",
+      "occurred_at_unix_ms": 1796385600200,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "thread-sync",
+        "runId": "018e64d2-5760-71e8-912b-000000000001",
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000002",
+      "seq_id": "5",
+      "occurred_at_unix_ms": 1796385600250,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "thread-sync",
+        "runId": "018e64d2-5760-71e8-912b-000000000002",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000002",
+      "seq_id": "6",
+      "occurred_at_unix_ms": 1796385600300,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "aidrobe": {
+            "item_ids": []
+          },
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "018e64d2-5760-71e9-912b-000000000002",
+              "status": "pending_sync",
+              "domain_revisions": []
+            }
+          }
+        }
+      },
+      "domain_commit_id": "018e64d2-5760-71e9-912b-000000000002"
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000002",
+      "seq_id": "7",
+      "occurred_at_unix_ms": 1796385600350,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "aidrobe": {
+            "item_ids": []
+          },
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "018e64d2-5760-71e9-912b-000000000002",
+              "status": "reconciling",
+              "domain_revisions": []
+            }
+          }
+        }
+      },
+      "domain_commit_id": "018e64d2-5760-71e9-912b-000000000002"
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000002",
+      "seq_id": "8",
+      "occurred_at_unix_ms": 1796385600400,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "aidrobe": {
+            "item_ids": []
+          },
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "018e64d2-5760-71e9-912b-000000000002",
+              "status": "failed",
+              "domain_revisions": []
+            }
+          }
+        }
+      },
+      "domain_commit_id": "018e64d2-5760-71e9-912b-000000000002"
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-sync",
+      "run_id": "018e64d2-5760-71e8-912b-000000000002",
+      "seq_id": "9",
+      "occurred_at_unix_ms": 1796385600450,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_ERROR",
+        "code": "domain_commit_failed",
+        "message": "The domain service confirmed that saving failed."
+      }
+    }
+  ],
+  "expect_at_seq": [
+    {
+      "seq_id": "1",
+      "pointer": "/runtime_projection/runs/018e64d2-5760-71e8-912b-000000000001/status",
+      "value": "running"
+    },
+    {
+      "seq_id": "2",
+      "pointer": "/state_projection/com.example.durable/domain_commit/id",
+      "value": "018e64d2-5760-71e9-912b-000000000001"
+    },
+    {
+      "seq_id": "2",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "pending_sync"
+    },
+    {
+      "seq_id": "3",
+      "pointer": "/state_projection/com.example.durable/domain_commit/id",
+      "value": "018e64d2-5760-71e9-912b-000000000001"
+    },
+    {
+      "seq_id": "3",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "confirmed"
+    },
+    {
+      "seq_id": "4",
+      "pointer": "/runtime_projection/runs/018e64d2-5760-71e8-912b-000000000001/status",
+      "value": "completed"
+    },
+    {
+      "seq_id": "4",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "confirmed"
+    },
+    {
+      "seq_id": "5",
+      "pointer": "/runtime_projection/runs/018e64d2-5760-71e8-912b-000000000002/status",
+      "value": "running"
+    },
+    {
+      "seq_id": "6",
+      "pointer": "/state_projection/com.example.durable/domain_commit/id",
+      "value": "018e64d2-5760-71e9-912b-000000000002"
+    },
+    {
+      "seq_id": "6",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "pending_sync"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/state_projection/com.example.durable/domain_commit/id",
+      "value": "018e64d2-5760-71e9-912b-000000000002"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "reconciling"
+    },
+    {
+      "seq_id": "8",
+      "pointer": "/state_projection/com.example.durable/domain_commit/id",
+      "value": "018e64d2-5760-71e9-912b-000000000002"
+    },
+    {
+      "seq_id": "8",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "failed"
+    },
+    {
+      "seq_id": "9",
+      "pointer": "/runtime_projection/runs/018e64d2-5760-71e8-912b-000000000002/status",
+      "value": "failed"
+    },
+    {
+      "seq_id": "9",
+      "pointer": "/runtime_projection/runs/018e64d2-5760-71e8-912b-000000000002/error/code",
+      "value": "domain_commit_failed"
+    },
+    {
+      "seq_id": "9",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "failed"
+    }
+  ]
+}

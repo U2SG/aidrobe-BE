@@ -811,7 +811,12 @@ async def test_ask_history(
             json={"question": "第一个问题？"},
         )
         resp = await client.get("/v1/ask/history", headers={"X-User-Id": str(user_id)})
-    assert resp.status_code == 200
+        conversation = await client.get(
+            f"/v1/ask/conversations/{ask_resp.json()['conversation_id']}",
+            headers={"X-User-Id": str(user_id)},
+        )
+    assert resp.status_code == conversation.status_code == 200
+    assert ask_resp.json()["weather_contexts"] == []
     rows = resp.json()
     assert len(rows) == 1
     assert rows[0]["question"] == "第一个问题？"
@@ -819,6 +824,9 @@ async def test_ask_history(
     # #114 — history carries the conversation so the client can resume it.
     assert rows[0]["conversation_id"] == ask_resp.json()["conversation_id"]
     assert rows[0]["conversation_id"] is not None
+    assert rows[0]["weather_contexts"] == []
+    assistant = next(message for message in conversation.json()["messages"] if message["role"] == "assistant")
+    assert assistant["weather_contexts"] == []
 
 
 async def test_ask_history_search(

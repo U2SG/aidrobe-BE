@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -10,6 +10,29 @@ class LlmAnswer:
 
     text: str
     tokens_used: int
+
+
+@dataclass(frozen=True)
+class TextChunk:
+    """Offset in Unicode code points within one provider response."""
+
+    offset: int
+    text: str
+    total_tokens: int | None = None
+
+
+class ProviderStreamError(Exception):
+    """Incomplete or invalid provider stream. Never expose provider payloads."""
+
+
+@runtime_checkable
+class StreamingLlm(Protocol):
+    @property
+    def stream_available(self) -> bool: ...
+
+    def stream_text(self, instructions: str, text: str) -> AsyncGenerator[TextChunk, None]:
+        """Pull one response at a time. aclose releases the upstream HTTP stream."""
+        ...
 
 
 class LlmPort(Protocol):
@@ -45,6 +68,9 @@ class ToolResult:
 
     content: Any
     summary: str
+    # Internal hint only: an authenticated turn-local read was reused.
+    # Neither provider tool messages nor public API schemas serialize this flag.
+    cache_hit: bool = False
 
 
 @dataclass(frozen=True)

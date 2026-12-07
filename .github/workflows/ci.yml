@@ -30,6 +30,7 @@ jobs:
   test:
     name: Tests (testcontainers Postgres)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -45,11 +46,12 @@ jobs:
         # flaky, so it is disabled.
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
-        run: uv run pytest -q
+        run: uv run pytest -v --maxfail=1 --tb=short -o faulthandler_timeout=120 --durations=25
 
   import-pipeline:
     name: Import pipeline regressions
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -63,7 +65,7 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: "true"
           IMPORT_PIPELINE_EVIDENCE_DIR: ci-artifacts/import-pipeline
         run: |
-          uv run pytest -q \
+          uv run pytest -v --maxfail=1 --tb=short -o faulthandler_timeout=120 --durations=25 \
             tests/api/test_import_tasks.py tests/api/test_import_confirm.py tests/api/test_receipt_import.py \
             tests/api/test_first_outfit_gate.py tests/api/test_wardrobe.py tests/api/test_link_router.py \
             tests/api/test_sense_check.py tests/api/test_v3_avatar_candidate_nonblocking.py \

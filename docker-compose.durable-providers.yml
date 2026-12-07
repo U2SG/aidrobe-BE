@@ -1,0 +1,34 @@
+# Local-only provider wiring. Secret values live outside the worktree in a mode-0600 env file.
+services:
+  api:
+    env_file:
+      - /private/tmp/aidrobe-durable-v21-provider.env
+    environment:
+      LLM_PROVIDER: qwen
+      QWEN_LLM_MODEL: qwen3.8-flash
+      ENABLE_ASK_AIDROBE: "true"
+      ENABLE_ASK_TOOLS: "true"
+      ENABLE_ASK_STRUCTURED_OUTPUT: "true"
+      ENABLE_ASK_CONVERSATIONS: "true"
+      ENABLE_DESIGNER_SESSIONS: "true"
+      WEATHER_PROVIDER: qweather
+      QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
+      ENABLE_COST_GUARD: "true"
+      LLM_DAILY_TOKEN_LIMIT: "50000"
+      LLM_ASK_TIMEOUT_SECONDS: "30"
+  durable-worker:
+    env_file:
+      - /private/tmp/aidrobe-durable-v21-provider.env
+    environment:
+      LLM_PROVIDER: qwen
+      QWEN_LLM_MODEL: qwen3.8-flash
+      ENABLE_ASK_AIDROBE: "true"
+      ENABLE_ASK_TOOLS: "true"
+      ENABLE_ASK_STRUCTURED_OUTPUT: "true"
+      ENABLE_ASK_CONVERSATIONS: "true"
+      ENABLE_DESIGNER_SESSIONS: "true"
+      WEATHER_PROVIDER: qweather
+      QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
+      ENABLE_COST_GUARD: "true"
+      LLM_DAILY_TOKEN_LIMIT: "50000"
+      LLM_ASK_TIMEOUT_SECONDS: "30"

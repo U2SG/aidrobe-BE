@@ -1,0 +1,158 @@
+name: Durable native wire contracts
+
+on:
+  pull_request:
+    paths:
+      - "contracts/**"
+      - ".github/workflows/durable-bindings.yml"
+      - "app/application/durable/protocol.py"
+  push:
+    branches: [main]
+    paths:
+      - "contracts/**"
+      - ".github/workflows/durable-bindings.yml"
+      - "app/application/durable/protocol.py"
+
+jobs:
+  bindings:
+    name: Generate and decode frozen wire corpus (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [typescript, swift, kotlin, python]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get pinned protoc
+        run: |
+          echo "BINDINGS=$RUNNER_TEMP/native-bindings" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/native-bindings/generated"
+          mkdir -p "$RUNNER_TEMP/native-bindings/roundtrip"
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 \
+            https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-linux-x86_64.zip \
+            -o "$RUNNER_TEMP/protoc.zip"
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc-28"
+          echo "$RUNNER_TEMP/protoc-28/bin" >> "$GITHUB_PATH"
+      - name: Generate Python source and type stubs
+        if: matrix.language == 'python'
+        run: |
+          protoc -I contracts/ag-ui/1.0/proto -I contracts/durable-profile \
+            --python_out="$BINDINGS/generated" --pyi_out="$BINDINGS/generated" types.proto patch.proto events.proto envelope.proto
+          protoc -I contracts/ag-ui/1.0/proto -I contracts/durable-profile --include_imports \
+            --descriptor_set_out="$BINDINGS/current.pb" types.proto patch.proto events.proto envelope.proto
+          python3 -m venv "$BINDINGS/venv"
+          "$BINDINGS/venv/bin/pip" install 'protobuf==5.28.3'
+          "$BINDINGS/venv/bin/python" - <<'PY'
+          import os
+          from pathlib import Path
+          from google.protobuf.descriptor_pb2 import FileDescriptorSet
+          def schema_bytes(path):
+              fs = FileDescriptorSet.FromString(Path(path).read_bytes())
+              return {f.name: f.SerializeToString() for f in fs.file if not f.name.startswith("google/")}
+          assert schema_bytes(Path(os.environ["BINDINGS"]) / "current.pb") == schema_bytes(
+              "contracts/durable-profile/wire-descriptors.pb"
+          )
+          PY
+      - uses: actions/setup-node@v4
+        if: matrix.language == 'typescript'
+        with:
+          node-version: "22"
+      - name: Generate TypeScript and decode the corpus
+        if: matrix.language == 'typescript'
+        run: |
+          cd "$BINDINGS"
+          npm install --no-save @bufbuild/protobuf@2.2.3 @bufbuild/protoc-gen-es@2.2.3 tsx@4.19.3
+          protoc -I "$GITHUB_WORKSPACE/contracts/ag-ui/1.0/proto" -I "$GITHUB_WORKSPACE/contracts/durable-profile" \
+            --plugin=protoc-gen-es="$BINDINGS/node_modules/.bin/protoc-gen-es" --es_out=generated --es_opt=target=ts \
+            types.proto patch.proto events.proto envelope.proto
+          cp "$GITHUB_WORKSPACE/contracts/codegen/clients/typescript.ts" check.ts
+          node_modules/.bin/tsx check.ts "$GITHUB_WORKSPACE/contracts" "$BINDINGS/roundtrip"
+      - name: Generate Swift and decode the corpus
+        if: matrix.language == 'swift'
+        run: |
+          cd "$BINDINGS"
+          git clone -q --branch 1.29.0 --depth 1 https://github.com/apple/swift-protobuf swift-protobuf
+          swift build --package-path swift-protobuf -c release --product protoc-gen-swift
+          protoc -I "$GITHUB_WORKSPACE/contracts/ag-ui/1.0/proto" -I "$GITHUB_WORKSPACE/contracts/durable-profile" \
+            --plugin=protoc-gen-swift="$BINDINGS/swift-protobuf/.build/release/protoc-gen-swift" --swift_out=generated \
+            types.proto patch.proto events.proto envelope.proto
+          mkdir -p Sources/WireFixture
+          cp generated/*.swift Sources/WireFixture/
+          cp "$GITHUB_WORKSPACE/contracts/codegen/clients/Package.swift" .
+          cp "$GITHUB_WORKSPACE/contracts/codegen/clients/swift.swift" Sources/WireFixture/main.swift
+          python3 - <<'PY'
+          import pathlib, re
+          source = pathlib.Path("Sources/WireFixture")
+          with (source / "Aliases.swift").open("w") as out:
+              for stem, suffix, name in [("events", "_Event", "StandardWire"), ("envelope", "_DurableEventFrame", "EnvelopeWire")]:
+                  text = (source / f"{stem}.pb.swift").read_text()
+                  found, = re.findall(r"^\s*(?:public |internal )?struct (\w+" + suffix + r")\b", text, re.M)
+                  out.write(f"typealias {name} = {found}\n")
+          PY
+          swift run WireFixture "$GITHUB_WORKSPACE/contracts" "$BINDINGS/roundtrip"
+      - name: Generate Kotlin and decode the corpus
+        if: matrix.language == 'kotlin'
+        run: |
+          cd "$BINDINGS"
+          protoc -I "$GITHUB_WORKSPACE/contracts/ag-ui/1.0/proto" -I "$GITHUB_WORKSPACE/contracts/durable-profile" \
+            --java_out=generated --kotlin_out=generated types.proto patch.proto events.proto envelope.proto
+          for module in protobuf-java protobuf-kotlin; do
+            case "$module" in
+              protobuf-java) expected="ba02977c0fef8b40af9f85fe69af362d8e13f2685b49a9752750b18da726157e" ;;
+              protobuf-kotlin) expected="02f650bef113fd830d26e1932aeb543dc48827c16905033d3acc0c56fe51b49b" ;;
+            esac
+            url="https://maven-central.storage-download.googleapis.com/maven2/com/google/protobuf/$module/4.28.3/$module-4.28.3.jar"
+            curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 \
+              "$url" -o "$module.jar"
+            echo "$expected  $module.jar" | sha256sum --check --status
+          done
+          mkdir classes
+          find generated -name '*.java' -print0 | xargs -0 javac -cp protobuf-java.jar -d classes
+          find generated -name '*.kt' > kotlin-sources
+          kotlinc @kotlin-sources "$GITHUB_WORKSPACE/contracts/codegen/clients/Kotlin.kt" \
+            -cp classes:protobuf-java.jar:protobuf-kotlin.jar -d fixture.jar
+          kotlin -cp fixture.jar:classes:protobuf-java.jar:protobuf-kotlin.jar KotlinKt "$GITHUB_WORKSPACE/contracts" "$BINDINGS/roundtrip"
+      - name: Verify all native-decoded fields against the official corpus
+        env:
+          BINDING_LANGUAGE: ${{ matrix.language }}
+        run: |
+          if [ ! -x "$BINDINGS/venv/bin/python" ]; then
+            python3 -m venv "$BINDINGS/venv"
+            "$BINDINGS/venv/bin/pip" install 'protobuf==5.28.3'
+          fi
+          protoc -I contracts/ag-ui/1.0/proto --python_out="$BINDINGS" types.proto patch.proto events.proto
+          PYTHONPATH="$BINDINGS" "$BINDINGS/venv/bin/python" - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from events_pb2 import Event
+          corpus = Path("contracts/ag-ui/1.0/canonical-fixtures/bytes")
+          outputs = Path(os.environ["BINDINGS"]) / "roundtrip"
+          expected = {path.name for path in corpus.glob("*.bin")}
+          assert len(expected) == 98
+          language = os.environ["BINDING_LANGUAGE"]
+          if language == "python":
+              for name in expected:
+                  event = Event.FromString((corpus / name).read_bytes())
+                  (outputs / name).write_bytes(event.SerializeToString())
+          assert expected == {path.name for path in outputs.glob("*.bin")}
+          verified = []
+          for name in sorted(expected):
+              original = (corpus / name).read_bytes()
+              restored = (outputs / name).read_bytes()
+              assert Event.FromString(restored) == Event.FromString(original), name
+              verified.append({"fixture": name, "upstream_sha256": hashlib.sha256(original).hexdigest(),
+                               "roundtrip_sha256": hashlib.sha256(restored).hexdigest()})
+          evidence = {"language": language, "commit": os.environ["GITHUB_SHA"],
+                      "comparison": "decoded protobuf message equality", "verified": verified}
+          path = Path(os.environ["BINDINGS"]) / "wire-conformance.json"
+          path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: durable-wire-${{ matrix.language }}
+          path: |
+            ${{ env.BINDINGS }}/generated
+            ${{ env.BINDINGS }}/wire-conformance.json
+          if-no-files-found: error

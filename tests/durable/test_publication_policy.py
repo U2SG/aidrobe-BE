@@ -1,0 +1,80 @@
+from copy import deepcopy
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.durable.protocol import SSE, encode_standard
+from app.application.durable.publication import authorize_public_event, next_projection
+from app.infrastructure.durable.control import admit
+from app.infrastructure.durable.ledger import PendingEvent, append
+from app.infrastructure.persistence.models.user import User
+
+
+def test_private_events_validate_for_standard_binding_and_fail_publication() -> None:
+    for payload in (
+        {"type": "RAW", "event": {"prompt": "private"}},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m", "rawEvent": {"debug": True}},
+        {"type": "ACTIVITY_SNAPSHOT", "messageId": "m", "activityType": "agent.progress",
+         "content": {"stage": "preparing", "provider": {"raw": True}}},
+        {"type": "CUSTOM", "name": "unregistered", "value": {}},
+        {"type": "RUN_STARTED", "threadId": "t", "runId": "r",
+         "input": {"messages": [], "threadId": "t", "runId": "r"}},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "c", "delta": '{"item_id":"unverified"}'},
+    ):
+        assert encode_standard(payload, SSE).startswith(b"data: ")
+        with pytest.raises(ValueError):
+            authorize_public_event(payload)
+
+
+def test_projection_delta_is_atomic_and_cannot_reopen_a_terminal_commit() -> None:
+    state = {"aidrobe": {"item_ids": []}, "com.example.durable": {"projection_version": 1,
+             "domain_commit": {"id": "commit", "status": "confirmed", "domain_revisions": []}}}
+    original = deepcopy(state)
+    for operations in (
+        [{"op": "replace", "path": "/com.example.durable/domain_commit/status", "value": "pending_sync"}],
+        [{"op": "add", "path": "/aidrobe/private", "value": "secret"}, {"op": "remove", "path": "/aidrobe/private"}],
+        [{"op": "replace", "path": "/aidrobe/item_ids", "value": ["unexpected"]}],
+        [{"op": "remove", "path": "/com.example.durable/domain_commit"}],
+    ):
+        with pytest.raises(ValueError):
+            next_projection(state, {"type": "STATE_DELTA", "delta": operations})
+        assert state == original
+    restored = next_projection(state, {"type": "STATE_DELTA", "delta": [
+        {"op": "remove", "path": "/aidrobe/item_ids"},
+        {"op": "add", "path": "/aidrobe/item_ids", "value": []},
+    ]})
+    assert restored == state == original
+    with pytest.raises(ValueError):
+        next_projection(state, {"type": "STATE_DELTA", "delta": [{"op": "remove", "path": "/aidrobe/item_ids"}]})
+
+
+async def test_publication_requires_matching_transactional_receipt(db_session: AsyncSession) -> None:
+    db, tenant, commit = db_session, uuid4(), uuid4()
+    db.add(User(id=tenant))
+    await db.flush()
+    await admit(db, tenant, "t", {"threadId": "t", "runId": "r", "messages": [
+        {"id": "q", "role": "user", "content": "test"},
+    ]}, [], "idempotent", register_thread=True)
+    state = {"aidrobe": {"item_ids": []}, "com.example.durable": {"projection_version": 1,
+             "domain_commit": {"id": str(commit), "status": "pending_sync", "domain_revisions": []}}}
+    event = PendingEvent("r", {"type": "STATE_SNAPSHOT", "snapshot": state}, commit)
+    with pytest.raises(ValueError, match="receipt"):
+        await append(db, tenant, "t", event)
+    args = {"tenant": tenant, "commit": commit}
+    await db.execute(text("""
+        INSERT INTO agent_domain_commits(tenant_id,thread_id,domain_commit_id,run_id,
+                                         product_code,status,domain_revisions)
+        VALUES (:tenant,'t',:commit,'r','aidrobe','pending_sync','[]')
+    """), args)
+    assert await append(db, tenant, "t", event) == 2
+    confirm = PendingEvent("r", {"type": "STATE_DELTA", "delta": [
+        {"op": "replace", "path": "/com.example.durable/domain_commit/status", "value": "confirmed"},
+    ]}, commit)
+    with pytest.raises(ValueError, match="receipt"):
+        await append(db, tenant, "t", confirm)
+    await db.execute(text("""
+        UPDATE agent_domain_commits SET status='confirmed' WHERE tenant_id=:tenant AND domain_commit_id=:commit
+    """), args)
+    assert await append(db, tenant, "t", confirm) == 3

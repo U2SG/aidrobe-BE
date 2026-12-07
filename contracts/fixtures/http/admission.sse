@@ -1,0 +1,4 @@
+id: 1
+durable: {"envelope_version":1,"thread_id":"thread-1","run_id":"run-1","occurred_at_unix_ms":1796385600000,"schema_digest":"4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a"}
+data: {"type":"RUN_STARTED","threadId":"thread-1","runId":"run-1","protocolVersion":"1.0"}
+

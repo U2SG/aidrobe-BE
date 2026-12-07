@@ -31,6 +31,7 @@ from app.application.recommendations.feasibility import has_first_outfit_core, m
 from app.common.enums import Category, FitScene, FitStatus, WardrobeItemStatus
 from app.common.season import SeasonName, current_season, in_season, season_tags_of
 from app.common.style_tags import normalize_style_tags
+from app.config.settings import get_settings
 from app.infrastructure.llm.sanitizer import sanitize_for_llm, sanitize_llm_text
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.preference_memory_repo import SqlAlchemyPreferenceMemoryRepository
@@ -63,6 +64,24 @@ class _SearchArgs(_ToolArgs):
     text: str | None = Field(default=None, min_length=1, max_length=120, description="Literal title or garment type")
     style: str | None = Field(default=None, max_length=80, description="Desired style tags, comma-separated")
     limit: int = Field(default=12, ge=1, le=20)
+
+
+def _search_cache_key(raw: dict[str, Any]) -> str | None:
+    """Canonicalize only filters that use the same query semantics."""
+    try:
+        args = _SearchArgs.model_validate(raw)
+    except ValidationError:
+        return None
+    values = args.model_dump(mode="json")
+    for key in ("category", "color"):
+        value = values[key]
+        if isinstance(value, str):
+            values[key] = value.lower()
+    # The query and ranking both consume the normalized set of style tags.
+    values["style"] = sorted(_style_terms(args.style))
+    # Keep literal title queries distinct rather than applying broad fuzzy
+    # equivalence; the DB's case/collation behavior remains authoritative.
+    return json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 class _OutfitArgs(_WeatherArgs):
@@ -314,10 +333,14 @@ class AskButler:
                     "search_wardrobe",
                     "Search owned pieces by category, colour, title, season, formality or status. "
                     "Results use the same 1-based positions as the initial wardrobe list. "
-                    "Search by title to identify a particular piece or check why it cannot be worn.",
+                    "Use the supplied positions first. Search only for missing or ambiguous evidence. "
+                    "For a category comparison, one category search can return multiple pieces; "
+                    "do not search each known piece or repeat filters that already returned results. "
+                    "Search by title only when identifying an ambiguous piece or checking wearability.",
                     _SearchArgs,
                 ),
                 handler=self.search_wardrobe,
+                cache_key=_search_cache_key,
             ),
             AskTool(
                 spec=_spec(
@@ -338,11 +361,20 @@ class AskButler:
                            stage="setup"),
                 handler=self.update_design_brief,
             ))
-        self.registry = ToolRegistry(tools)
+        self.registry = ToolRegistry(
+            tools,
+            timeout_ms=max(1, int(get_settings().ASK_TOOL_TOTAL_TIMEOUT_SECONDS * 1000)),
+        )
 
     @property
     def prompt_context(self) -> str:
-        details = f"\nLocal date: {self.today.isoformat()}."
+        details = (
+            f"\nLocal date: {self.today.isoformat()}."
+            "\nUse the already supplied wardrobe positions when sufficient. "
+            "Compare known pieces directly; search only for missing evidence. "
+            "Do not repeat a search that already returned the needed positions. "
+            "Keep full-outfit validation and requested weather checks unchanged."
+        )
         if self.requested_date is not None:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
         if self.requested_occasion is not None:
@@ -605,6 +637,9 @@ class AskButler:
         place = key[2]
         if not place:
             return ToolResult({"error": "no saved location; ask which city"}, "")
+        # Preserve context/alias ordering even when the provider read is
+        # reused: A -> B -> A must leave A as the latest validation context.
+        was_cached = self._weather.get(key) is not None
         result = await self._load_weather(args, day)
         if result is None:
             return ToolResult(
@@ -629,6 +664,7 @@ class AskButler:
                 **({} if forecast else {"feels_like_c": info.feels_like_c}),
             },
             f"{place_label} · {label} · {condition + ' ' if condition else ''}{round(info.temperature_c)}°C",
+            cache_hit=was_cached,
         )
 
     async def _fetch_wearable(

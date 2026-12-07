@@ -1,10 +1,12 @@
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 import structlog
 
-from app.application.ports.llm import LlmAnswer
+from app.application.ports.llm import LlmAnswer, ProviderStreamError, TextChunk
 from app.config.settings import Settings
+from app.infrastructure.llm.text_stream import http_text_stream
 
 logger = structlog.get_logger(__name__)
 
@@ -33,6 +35,19 @@ class OpenAiLlm:
         self.timeout_seconds = settings.LLM_TIMEOUT_SECONDS
         # Ask carries a much larger prompt than polish_reason — give it room.
         self.ask_timeout_seconds = settings.LLM_ASK_TIMEOUT_SECONDS
+
+    @property
+    def stream_available(self) -> bool:
+        return bool(self.api_key)
+
+    def stream_text(self, instructions: str, text: str) -> AsyncGenerator[TextChunk, None]:
+        if not self.api_key:
+            raise ProviderStreamError
+        return http_text_stream(
+            "responses", self.RESPONSES_URL, self.api_key,
+            {"model": self.model, "instructions": instructions, "input": text, "store": False},
+            self.ask_timeout_seconds,
+        )
 
     async def polish_reason(self, prompt: str) -> str:
         if not self.api_key:

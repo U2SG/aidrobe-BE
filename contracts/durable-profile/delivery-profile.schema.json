@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "nonnegativeBigint": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "not": {"pattern": "[^0-9]"},
+      "description": "Unsigned decimal representation in the PostgreSQL BIGINT range 0..9223372036854775807.",
+      "if": {"minLength": 19},
+      "then": {
+        "not": {"pattern": "^(9[3-9]|92[3-9]|922[4-9]|9223[4-9]|92233[8-9]|922337[3-9]|9223372[1-9]|92233720[4-9]|922337203[7-9]|92233720369|92233720368[6-9]|922337203685[5-9]|9223372036854[8-9]|92233720368547[8-9]|922337203685477[6-9]|92233720368547759|92233720368547758[1-9]|922337203685477580[8-9])"}
+      }
+    }
+  },
+  "type": "object",
+  "properties": {
+    "envelope_version": {
+      "const": 1
+    },
+    "thread_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "seq_id": {
+      "$ref": "#/$defs/nonnegativeBigint",
+      "not": {"const": "0"}
+    },
+    "occurred_at_unix_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "domain_commit_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "primary_domain_revision": {
+      "$ref": "#/$defs/nonnegativeBigint"
+    },
+    "schema_digest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "event": {
+      "$ref": "../ag-ui/1.0/schema.json#Event"
+    }
+  },
+  "required": [
+    "envelope_version",
+    "thread_id",
+    "run_id",
+    "seq_id",
+    "occurred_at_unix_ms",
+    "schema_digest",
+    "event"
+  ],
+  "additionalProperties": false
+}

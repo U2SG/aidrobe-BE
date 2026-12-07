@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "com.example.durable": {
+      "type": "object",
+      "properties": {
+        "projection_version": {
+          "const": 1
+        },
+        "domain_commit": {
+          "$ref": "domain_commit_status.schema.json"
+        }
+      },
+      "required": [
+        "projection_version"
+      ],
+      "additionalProperties": false
+    },
+    "aidrobe": {
+      "type": "object",
+      "properties": {
+        "item_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "answer_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "item_ids"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "com.example.durable",
+    "aidrobe"
+  ],
+  "additionalProperties": false
+}
