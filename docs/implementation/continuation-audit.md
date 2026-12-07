@@ -9,16 +9,16 @@
 | 范围 | 状态 | 当前实现或阻塞条件 |
 |---|---|---|
 | Track B 的生产者、背压、显式取消及重放 | implemented | OpenAI Responses、Qwen Chat Completions 使用原 httpx Provider 配置。只放行匹配已确认正文的片段。消息、进度和已提交前缀可恢复；仅首次派发，崩溃后用确定性后缀收尾。 |
-| 真实模型验收 | blocked | 此 worktree 没有 .env；当前 shell 未设置 LLM_PROVIDER 或 ENABLE_ASK_AIDROBE，默认分别为 none 和 false。使用已有 httpx 0.28.1；实测仍需启用 Ask、选择 Provider、注入可调用流式模型的测试配置并取得实际回包。未读取密钥。Track A 的旧 Ask 事务仍横跨一次完整模型调用。 |
+| 真实模型验收 | partially verified | 2026-12-07 在隔离 Compose 中使用 Qwen + QWeather 完成一次合成用户真实 Ask：Run committed、Qwen 13,380 tokens、11 个事件、93 字 canonical answer；SSE 与 Conversation GET 字节一致。iOS 从历史恢复同一答案/天气/衣物卡，没有额外 Ask。该结果不等于持续负载或生产 Provider 验收。Track A 的旧 Ask 事务仍横跨一次完整模型调用。 |
 | 领域试穿任务与 Durable Activity | implemented | 产品 job 保留计费接纳和 owner 边界，按租约和每次渲染分别核对。失败、未知、取消及最终入库各有处理。 |
 | 试穿 Provider 和回调 | adapter-only | 开发 Fake、异步 port、HMAC 回调样本、按绑定 ticket 主动查询。生产供应商、正式回调入口及签名规范尚缺。 |
 | 版本化 DAG 与 Subagent | implemented | 内部注册的有限图支持多层子图、并行、汇合和检查点。Ask 使用兼容旧 History 的决策定义。通用叶节点为只读 Activity，具备超时/重试预算。取消和终结的整棵子图保留原历史，自动重开已终结子树未实现。 |
 | Tool OS | implemented | 注册、权限及 Schema 判定、产品限定的效果键、参数指纹、收据核对和可逆 binding。日历 Tool 可将未变动且未穿着的本次新计划软取消，保留原计划 ID 和日期唯一键，可由既有编辑入口重新启用；Ask 的计费结果未知时交人工。 |
 | MCP / A2A、多产品写操作自动适配和 Saga 编排 | not started | 尚无注册的生产 MCP/A2A Provider 或任意写工具的通用补偿计划。 |
 | 第二产品接入 | adapter-only | 合成记录插件、注册模板和独立权限/读取一致性用例已提供。生产产品与双方的发布证据仍缺。 |
-| 真实双端、多区域和 SLO | blocked | AGY 双端运行环境、独立区域仲裁与复制、基准集群、模型/资产供应商和可对齐的计时证据均需另行提供。 |
+| 真实双端、多区域和 SLO | partially verified | iOS CI、SwiftUI Simulator 的 canonical Ask 历史恢复和原生天气/衣物组件验收已通过；RN Web/Expo、Android、跨设备并发、独立区域仲裁与复制、基准集群及 SLO 压测仍未验收。 |
 
-本轮测试材料在 `tests/durable/test_{provider_stream,dag_recovery,tryon_workflow,tool_gateway,outfit_plan_tool,plugin_conformance}.py`、`tests/services/test_tryon_provider_effect.py`。GitHub 的常规 CI 承担 pytest、ruff、mypy 和迁移回环，专项 recovery workflow 提供真实 Temporal、Redis 和 PostgreSQL。当前工作区未提交或推送，没有对应的 run ID、链接或执行结果。
+测试材料位于 tests/durable/test_{provider_stream,dag_recovery,tryon_workflow,tool_gateway,outfit_plan_tool,plugin_conformance}.py、tests/services/test_tryon_provider_effect.py。2026-12-07 最新后端提交 3b724df 的常规 CI、Durable Recovery 和四语言 Wire Contract 均通过：Testcontainers 2,465 passed / 11 skipped；Import Pipeline 393 passed；TypeScript、Swift、Kotlin、Python 各自完成 98 份冻结二进制语料的解码往返。详见 ../integration/CANONICAL_ASK_LIVE_ACCEPTANCE.md。
 
 本轮文件级核对使用 Python 3.12 解析了含上一轮成果在内的 92 个 Python 文件与 392 个 JSON 文件。478 项冻结清单摘要匹配；新增跨端失败向量的 11 帧通过官方事件与交付 Envelope 的 Schema 检查。13 个 Durable OpenAPI 操作对应实际路由。API 的启用与禁用工具样例和目录一致，产品 OpenAPI JSON 与项目格式的 YAML 序列化一致。迁移静态图单头为 0068，本轮新增 0067 和 0068。Worker 注册符号和 DAG 示例参数已按源码核对。
 
@@ -28,7 +28,7 @@
 |---|---|---|
 | 第二真实产品 | 用产品自己的域库注册一个只读节点、一个需授权的写 Tool 和领域收据。以双租户交叉读取、重复调用、收据丢失、并发修改和补偿为输入；保存产品版本、脱敏调用记录和 CI 链接 | 越权均被拒绝；相同业务键仅一次效果；回执丢失可读回；变更后的领域记录不被自动撤销；客户端能按该产品 schema 恢复 |
 | 多区域 | 隔离环境建立两个写候选和独立仲裁，记录复制方式。向同 Thread 并发提交并保存客户端已确认游标，在提交前后分别断开主区域，切换流量并恢复旧主。比对两个区域账本、Outbox、Temporal 和业务效果 | 同一 epoch 无双写；旧写入被拒；全部已确认的事件和关键提交可回读，RPO 为 0，从故障注入到新写成功 RTO < 60 s |
-| 客户端 | AGY 记录 RN Web 浏览器、Expo 设备和 SwiftUI 真机版本。在同 Thread 重放新旧 fixtures，在 CONTENT 与 END 之间断网、杀进程、重连，再做跨设备取消与 Resume。导出每帧已应用 cursor、消息、领域状态和写入次数 | 两端逐帧等于 fixture；无重复文字和业务动作；已确认的卡片跨文字错误保留；已存 Thread 单一活动订阅 |
+| 客户端 | AGY 记录 RN Web 浏览器、Expo 设备和 SwiftUI 真机版本。在同 Thread 重放新旧 fixtures，在 CONTENT 与 END 之间断网、杀进程、重连，再做跨设备取消与 Resume。iOS canonical Ask 历史恢复已完成一次 Simulator 验收 | iOS 已验证 canonical answer、天气组件、衣物卡与无重复 Ask；完整 D-21–D-30 的两端逐帧 reducer/cursor 输出、RN Web/Expo/Android、断网切后台和跨设备并发仍需验收 |
 | SLO | 在隔离集群固定 Provider、模型、设备、区域、连接池与版本。从低并发升到目标生产并发，分别记录预热后的 live Thread、新建 Thread、同一热 Thread 以及 1,000 事件积压。按接受、领域 commit、首个 Activity、首个 CONTENT、commit 到客户端实收打点，并采集数据库提交数、WAL、排队与错误率 | 接受 P95 < 150 ms，live 首 Activity P95 < 250 ms，确认后首字 P95 < 500 ms，fanout P95 < 100 ms / P99 < 300 ms，1,000 事件追赶 P95 < 500 ms。按窗口而非 token 计文本事务，已提交丢失与客户端重复效果均为 0。记录实际并发、时长、样本量、P95/P99 和误差 |
 
 ### 本轮变更文件
@@ -50,15 +50,15 @@
 
 | 范围 | 接手时已有实现 | 续接后的实现和审查结论 | 仍需验证或建设 |
 |---|---|---|---|
-| 官方协议与 Durable Profile | 上游 Schema、Proto、canonical corpus、独立 Envelope 和四种 Binding | 对照固定上游提交核验 478 个文件；收包兼容同主版本的未知可选字段和消息变体，出站严格校验。独立 OpenAPI、HTTP 交互样本与四语言 wire 检查覆盖 SDK 边界 | 四种 Binding 的 CI 产物、全量跨语言 reducer 状态与真实客户端复测 |
+| 官方协议与 Durable Profile | 上游 Schema、Proto、canonical corpus、独立 Envelope 和四种 Binding | 对照固定上游提交核验 478 个文件；收包兼容同主版本的未知可选字段和消息变体，出站严格校验。独立 OpenAPI、HTTP 交互样本与四语言 wire 检查覆盖 SDK 边界；2026-12-07 四语言 CI 对 98 份冻结二进制样本全部通过 | 全量跨语言 reducer 状态、RN Web/Expo/Android 和更多真实客户端故障恢复复测 |
 | Thread、Run 与访问控制 | FastAPI、个人租户映射、Run 幂等、校验域 revision 的入口 | 同名重建由 Thread 代际和内部 Workflow ID 隔离；接纳、取消、订阅及归档重放均可防止复用陈旧指令。账号清除、封存和写入序列化 | 组织租户、设备级委托、生产角色配置与真实身份系统验收 |
 | 账本与分发 | 32 个 Hash 分区、连续序号、逐事件 Outbox、按 Thread 领取和 Redis 唤醒 | PostgreSQL 读页核对顺序和摘要；重建后 Redis 通知按代际隔离；失效分发者不能推进新进度。恢复失败时保留队头及定向重投入口 | 峰值写入、热 Thread 压力、分发 SLO、报警与跨区域单写仲裁 |
 | Snapshot、保留与删除 | 安全投影重建、归档 Manifest、不可变对象、限速清理和 Legal Hold | 删除前逐事件回放、核对本地 payload 和聚合引用；上传与账号清除竞争时登记精确对象版本。持有旧游标的客户端得到可恢复的错误 | 存储供应商与备份生命周期、孤立版本盘点、租户保留策略的定时作业和生产负载证据 |
-| Temporal 与 job_runtime | WorkflowEnginePort、命令 Outbox、Ask Child Workflow、Activity、产品任务观察 | 先持久化 Tool 预留，区分未派发/结果未知/已完成；恢复已提交决定、版本化检查点与叙述进度；按两个权威来源比对 Run 索引；覆盖取消信号和 Worker 退出的 CI 用例 | 可配置 DAG、任意层级 Subagent、供应商状态查询与 Saga、Temporal 集群及灾备演练 |
+| Temporal 与 job_runtime | WorkflowEnginePort、命令 Outbox、Ask Child Workflow、Activity、产品任务观察 | 先持久化 Tool 预留，区分未派发/结果未知/已完成；恢复已提交决定、版本化检查点与叙述进度；按两个权威来源比对 Run 索引；真实 Temporal、Redis、PostgreSQL 的 Durable Recovery CI 已通过 | 可配置 DAG、自动重开已终结子树、生产供应商状态查询与 Saga、Temporal 集群及灾备演练 |
 | 领域事务 | Ask、业务数据、事件和 Outbox 可共享一次 PostgreSQL 事务；跨库 Inbox 已有 | 来源 Outbox 与业务写同事务，平台独立事务原子入账后确认来源。回执可用内部同步 Run 投递；四态转移、重复确认、旧 Run 取消及陈旧聚合均有处理 | 第二个真实产品、来源凭据配置、运维调度、真实端到端对账及用户可见保存结果 |
-| Aidrobe、Tool 与进度 | Ask 入口、Butler 只读工具、衣物归属核验、导入 worker、静态试穿任务和原生卡片绑定均有代码 | 已确认的衣物实体进入权威投影和有依据的文字说明。微批边界、Activity 阶段、前端工具完整回执和跨设备中断在持久化路径中处理 | Ask 模型端口当前返回整段响应，Provider token 流、真实试穿供应商、内部 Tool 逐项审计与补偿、模型调用期间的事务拆分仍待实现 |
+| Aidrobe、Tool 与进度 | Ask 入口、Butler 只读工具、衣物归属核验、导入 worker、静态试穿任务和原生卡片绑定均有代码 | 已确认的衣物实体进入权威投影和有依据的文字说明。Track B Provider token 流、微批边界、Activity 阶段、前端工具完整回执和跨设备中断在持久化路径中处理；Qwen 真实流式 Ask 已完成一次隔离验收 | Track A 旧 Ask 事务仍横跨模型调用；生产试穿供应商、内部 Tool 逐项审计与通用补偿、模型调用期间的事务拆分仍待实现 |
 | 安全、可观测与运维 | 出站白名单、RLS、OpenTelemetry API、元数据检查器与回放 | 增补非表所有者访问物理分区、误投回执、重复身份、摘要和索引分歧用例。运维比对可在单个 Run 上只读执行 | KMS、字段级敏感数据保护、组织同意策略、成本分项凭证、图形化 Studio、评测、灾备、真实 SLO |
-| 客户端 | 两端已有业务界面，客户端仓库由 AGY 负责 | 已按原生组件和实际协议写入 handoff、能力矩阵、D-21–D-30 与跨库同步 Run fixtures | 两端接入、同一批 fixtures 的 reducer/cursor 输出、断网切后台、跨设备与业务 UI 实测 |
+| 客户端 | 两端已有业务界面，客户端仓库由 AGY 负责 | 已按原生组件和实际协议写入 handoff、能力矩阵、D-21–D-30 与跨库同步 Run fixtures；iOS CI 和 canonical Ask Simulator UI 恢复已通过 | RN Web/Expo 与 Android 接入、完整 D-21–D-30 的逐帧 reducer/cursor 输出、断网切后台、跨设备并发及业务 UI 实测 |
 
 ## 上一轮模块与依赖
 
@@ -99,7 +99,7 @@ flowchart LR
 | D-21–25 | test_runtime_stream.py、test_ledger.py、test_archive_erasures.py。覆盖超时 flush 与消息边界、并行批次回滚、阶段变更、归档校验与保全 | 真实 Provider 流量、压测数据库 WAL/IOPS、已配置副本与归档存储的保留/恢复演练 |
 | D-28–30 | test_runtime_effects.py、test_platform_http.py、test_ledger.py 和 domain-sync-run.json。覆盖跨产品 Tool 键、独立数据库、投影四态与内部同步 Run | 第二个生产产品的实际接入，双端 reducer 与用户业务验收 |
 
-常规 CI 文件为 .github/workflows/ci.yml，包含 pytest、ruff、mypy 和 Alembic upgrade → downgrade 到 0053 → upgrade。durable-recovery.yml 提供独立 Temporal、Redis、PostgreSQL 及进程退出测试。durable-bindings.yml 生成四种语言的绑定并检查 98 份上游二进制样本。静态合同检查覆盖 13 个 operation、28 组 HTTP 样例及 40 个 JSON 请求或响应体。五条跨端场景共 47 帧。各运行时用例描述的是预期断言。当前改动尚未提交或推送，没有针对这些文件的 GitHub run ID、JUnit、生成产物或实测 SLO。本次仅执行文件清单、源码、语法、Schema、摘要和静态差异检查。
+常规 CI 文件为 .github/workflows/ci.yml，包含 pytest、ruff、mypy 和 Alembic upgrade → downgrade → upgrade。Durable Recovery workflow 提供独立 Temporal、Redis、PostgreSQL 及进程退出测试。Durable Bindings workflow 生成四种语言的绑定并检查 98 份上游二进制样本。静态合同检查覆盖 13 个 operation、28 组 HTTP 样例及 40 个 JSON 请求或响应体。五条跨端场景共 47 帧。最新证据：CI https://github.com/U2SG/aidrobe-BE/actions/runs/47817797511、Recovery https://github.com/U2SG/aidrobe-BE/actions/runs/47817797280、Wire https://github.com/U2SG/aidrobe-BE/actions/runs/47817797204；当前 PR 头为 3b724df。性能 SLO、多区域和生产供应商仍没有实测结论。
 
 AGY 可从 [接入说明](../integration/AGY_FRONTEND_HANDOFF.md) 与 [客户端矩阵](../integration/CLIENT_CONTRACT_MATRIX.md) 开始实现，经同一套样本核对两端。产品上线验收仍需真实环境、CI 与客户端运行证据。
 

@@ -77,17 +77,24 @@ A previously running isolated Run had committed its Ask decision and started the
 
 The first attempt using the earlier synthetic account was rejected by the daily token guard before the provider call because that account had already exceeded its 50,000-token daily limit. The final test used a fresh synthetic account.
 
-## CI and PR status at the time of acceptance
+## CI and PR status — latest verified commit
 
-- Backend Ruff + Mypy: passed.
-- Backend OpenAPI contract: passed.
-- Backend Alembic round-trip: passed.
-- Backend Recommendation Eval: passed.
-- Durable Recovery and Durable Wire Contract workflows: passed.
-- Backend Testcontainers full suite and Import Pipeline Regression: still running in <https://github.com/U2SG/aidrobe-BE/actions/runs/47783627801>.
-- iOS CI at commit `f2f8e60`: passed.
-- iOS live Simulator acceptance: passed; see the iOS repository's `docs/integration/ios-canonical-live-20261207/README.md`.
-- Backend PR: <https://github.com/U2SG/aidrobe-BE/pull/234> (Draft).
-- iOS PR: <https://github.com/U2SG/aidrobe-iOS/pull/48> (Draft).
+Backend branch head: 3b724df84f303b297def3e9449eadea5b61ad8e8.
 
-Both PRs remain Draft. No merge to `main` and no production deployment were performed.
+- Backend CI: passed — https://github.com/U2SG/aidrobe-BE/actions/runs/47817797511.
+  - Testcontainers suite: **2,465 passed, 11 skipped**, 37 warnings, 6m16s.
+  - Import pipeline regressions: **393 passed**, 19 warnings, 1m03s.
+  - Ruff + Mypy, OpenAPI contract, Alembic round-trip, Recommendation Eval: all passed.
+- Durable Recovery: passed — https://github.com/U2SG/aidrobe-BE/actions/runs/47817797280.
+- Durable native wire contracts: passed — https://github.com/U2SG/aidrobe-BE/actions/runs/47817797204. TypeScript, Swift, Kotlin and Python all decoded and round-tripped the same 98 frozen binary fixtures.
+- iOS CI at commit 5c91c53e56f33cb6ae3a43ee75e865236cb817a5: passed — https://github.com/U2SG/aidrobe-iOS/actions/runs/47805140015.
+- iOS live Simulator acceptance: passed; see the iOS repository's docs/integration/ios-canonical-live-20261207/README.md.
+
+- Backend PR: https://github.com/U2SG/aidrobe-BE/pull/234 (Draft; mergeable).
+- iOS PR: https://github.com/U2SG/aidrobe-iOS/pull/48 (Draft; mergeable).
+
+Both PRs remain Draft. No merge to main and no production deployment were performed.
+
+## Explicit production boundary
+
+The live Ask acceptance proves the isolated Qwen + QWeather path and native iOS restoration for one synthetic conversation. It does not enable production deployment. The production try-on provider remains unselected and deliberately returns unavailable in APP_ENV=prod; no real try-on supplier, callback signature or production billing receipt has been accepted or tested.
