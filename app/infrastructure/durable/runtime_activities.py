@@ -57,7 +57,8 @@ RESPONSE_SCHEMA = {
 }
 KNOWN_ERRORS = {
     "capability_unavailable", "user_text_required", "unsupported_modality", "unsupported_domain_precondition",
-    "domain_rejected", "decision_invalid", "effect_unknown", "principal_inactive", "execution_failed",
+    "domain_rejected", "decision_invalid", "effect_unknown", "quota_exhausted",
+    "principal_inactive", "execution_failed",
     "unsupported_checkpoint", "checkpoint_corrupt", "checkpoint_missing", "idempotency_conflict",
     "node_transition_conflict", "tool_permission_denied", "tool_input_invalid",
     "narrative_provider_error", "narrative_mismatch",
@@ -290,9 +291,14 @@ class RuntimeActivities:
                 return "retired"
             except DomainRejected as exc:
                 return exc.code
-            except FriendlyException:
-                # The legacy use case can reject a domain write after a billable
-                # call. Its HTTP status alone cannot prove that no effect occurred.
+            except FriendlyException as exc:
+                # The Ask cost guard runs before any provider call. Preserve this
+                # deterministic no-effect rejection instead of sending it to
+                # operator reconciliation as an ambiguous external effect.
+                if exc.status_code == 429 and exc.message == "daily llm_ask quota exhausted":
+                    return "quota_exhausted"
+                # Other legacy use-case failures can happen after a billable
+                # call; their HTTP status alone cannot prove that no effect occurred.
                 return "effect_unknown"
 
     async def _decide(self, ref: RunRef) -> str:
@@ -785,9 +791,11 @@ class RuntimeActivities:
                     """), {"owner": run["principal_id"], "key": f"durable.narrate:{open_message}", "code": result})
                 # The unknown effect is retained for operator reconciliation,
                 # including on cancellation after a provider call was admitted.
-                # Only explicit pre-provider capability/revision checks prove
-                # no external effect occurred after recording dispatch intent.
-                uncertain = result not in {"capability_unavailable", "unsupported_domain_precondition"}
+                # Capability, revision and quota checks prove no external effect
+                # occurred after recording dispatch intent.
+                uncertain = result not in {
+                    "capability_unavailable", "unsupported_domain_precondition", "quota_exhausted",
+                }
                 await session.execute(text("""
                     UPDATE agent_tool_executions SET status='failed',last_error=:error,
                         reconciliation_status='no_effect',completed_at=now()

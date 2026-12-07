@@ -14,6 +14,8 @@ from app.application.durable.runtime import RunRef
 from app.application.durable.tools import ASK_TOOL
 from app.application.ports.llm import LlmAnswer
 from app.application.users.durable_data import erase_durable_data
+from app.common import error_codes
+from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable import runtime_activities
 from app.infrastructure.durable.control import admit, cancel
@@ -40,12 +42,17 @@ class RecordingEngine:
 class CountingPlugin:
     product_code = "aidrobe"
 
-    def __init__(self, *, unknown=False):
+    def __init__(self, *, unknown=False, quota=False):
         self.invocations = 0
         self.unknown = unknown
+        self.quota = quota
 
     async def decide(self, session, ref, principal_id, question, preconditions, execution_id):
         self.invocations += 1
+        if self.quota:
+            raise FriendlyException(
+                error_codes.STATE_CONFLICT, "daily llm_ask quota exhausted", status_code=429,
+            )
         if self.unknown:
             raise TimeoutError("test provider accepted a request but dropped the response")
         assert question == "What can I wear?"
@@ -136,6 +143,36 @@ async def test_unknown_external_outcome_is_not_reinvoked(postgres_url: str):
             """), {"owner": UUID(ref.tenant_id)}) == "manual_review"
             node = await read_ask_node(session, ref)
             assert node and node.status == "manual_review"
+    finally:
+        await pg.dispose()
+
+
+async def test_quota_rejection_is_known_no_effect_not_manual_review(postgres_url: str):
+    pg = create_async_engine(postgres_url)
+    factory = async_sessionmaker(pg, expire_on_commit=False)
+    adapter = CountingPlugin(quota=True)
+    runtime = RuntimeActivities(factory, adapter)
+    env = ActivityEnvironment()
+    try:
+        ref = await _admit(factory)
+        assert await env.run(runtime.prepare, ref) == "ready"
+        # The quota guard is before the provider call, so this is a known
+        # rejection rather than an ambiguous external effect.
+        assert await env.run(runtime.decide, ref) == "quota_exhausted"
+        assert adapter.invocations == 1
+        assert await env.run(runtime.settle, ref, "quota_exhausted") == "failed"
+        async with runtime.transaction(ref) as session:
+            effect = (await session.execute(text("""
+                SELECT status,reconciliation_status,last_error
+                FROM agent_tool_executions WHERE tenant_id=:owner AND run_id='ask'
+            """), {"owner": UUID(ref.tenant_id)})).one()
+            assert tuple(effect) == ("failed", "rejected", "quota_exhausted")
+            node = await read_ask_node(session, ref)
+            assert node and node.status == "failed"
+            outcome = await session.scalar(text("""
+                SELECT outcome_code FROM agent_runs WHERE tenant_id=:owner AND run_id='ask'
+            """), {"owner": UUID(ref.tenant_id)})
+            assert outcome == "quota_exhausted"
     finally:
         await pg.dispose()
 
