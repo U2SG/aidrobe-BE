@@ -97,8 +97,14 @@ jobs:
           protoc -I "$GITHUB_WORKSPACE/contracts/ag-ui/1.0/proto" -I "$GITHUB_WORKSPACE/contracts/durable-profile" \
             --java_out=generated --kotlin_out=generated types.proto patch.proto events.proto envelope.proto
           for module in protobuf-java protobuf-kotlin; do
+            case "$module" in
+              protobuf-java) expected="ba02977c0fef8b40af9f85fe69af362d8e13f2685b49a9752750b18da726157e" ;;
+              protobuf-kotlin) expected="02f650bef113fd830d26e1932aeb543dc48827c16905033d3acc0c56fe51b49b" ;;
+            esac
+            url="https://maven-central.storage-download.googleapis.com/maven2/com/google/protobuf/$module/4.28.3/$module-4.28.3.jar"
             curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 \
-              "https://repo.maven.apache.org/maven2/com/google/protobuf/$module/4.28.3/$module-4.28.3.jar" -o "$module.jar"
+              "$url" -o "$module.jar"
+            echo "$expected  $module.jar" | sha256sum --check --status
           done
           mkdir classes
           find generated -name '*.java' -print0 | xargs -0 javac -cp protobuf-java.jar -d classes
