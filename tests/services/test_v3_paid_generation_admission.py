@@ -90,8 +90,8 @@ from tests.services.test_v3_static_preview_jobs import (
     _Fixture,
     _jobs,
     _only_job,
-    _request,
     _reassign_preview_owner,
+    _request,
     _seed_preview_ready_user,
     _use_quota,
 )
