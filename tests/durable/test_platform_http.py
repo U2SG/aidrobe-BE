@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -281,7 +282,7 @@ async def test_interrupt_bundle_rejects_stale_run_and_allows_expired_abandonment
                     VALUES (:owner,'interrupts',:run,:id,:owner,'review','{"type":"boolean"}',
                             now() + CAST(:ttl AS interval))
                 """), {"owner": owner, "run": run, "id": run + suffix,
-                       "ttl": "1 day" if suffix == "live" else "-1 day"})
+                       "ttl": timedelta(days=1 if suffix == "live" else -1)})
 
     async def resume(run, entries):
         return await client.post(base + "/runs", headers={"Idempotency-Key": run}, json={

@@ -385,6 +385,21 @@ async def _seed_preview_ready_user(
 # --- helpers ---------------------------------------------------------------
 
 
+async def _reassign_preview_owner(
+    session: AsyncSession, decision_id: uuid.UUID, new_owner_id: uuid.UUID,
+) -> None:
+    """Move the decision and its candidate together, preserving ownership invariants."""
+    decision = await session.get(WardrobeDecision, decision_id)
+    assert decision is not None and decision.candidate_id is not None
+    candidate = await session.get(PurchaseCandidate, decision.candidate_id)
+    assert candidate is not None
+    old_prefix = f"users/{candidate.user_id}/"
+    if candidate.source_object_key and candidate.source_object_key.startswith(old_prefix):
+        candidate.source_object_key = f"users/{new_owner_id}/" + candidate.source_object_key[len(old_prefix):]
+    candidate.user_id = new_owner_id
+    decision.user_id = new_owner_id
+
+
 async def _request(
     maker: async_sessionmaker[AsyncSession],
     fixture: _Fixture,
@@ -979,11 +994,7 @@ async def test_the_quota_refuses_a_new_preview_once_the_daily_limit_is_spent(
     # does not.
     second = await _seed_preview_ready_user(factory)
     async with factory() as session:
-        await session.execute(
-            sa.update(WardrobeDecision)
-            .where(WardrobeDecision.id == second.decision_id)
-            .values(user_id=first.user_id)
-        )
+        await _reassign_preview_owner(session, second.decision_id, first.user_id)
         await session.commit()
     second.user_id = first.user_id
 
@@ -1021,11 +1032,7 @@ async def test_a_dead_render_does_not_burn_the_daily_quota(
     # preview and is admitted.
     other = await _seed_preview_ready_user(factory)
     async with factory() as session:
-        await session.execute(
-            sa.update(WardrobeDecision)
-            .where(WardrobeDecision.id == other.decision_id)
-            .values(user_id=fixture.user_id)
-        )
+        await _reassign_preview_owner(session, other.decision_id, fixture.user_id)
         await session.commit()
     other.user_id = fixture.user_id
 

@@ -69,7 +69,6 @@ from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.models.avatar import AvatarProfile
 from app.infrastructure.persistence.models.outfit_visual import OutfitVisualAsset
 from app.infrastructure.persistence.models.paid_generation import PaidGenerationReservation
-from app.infrastructure.persistence.models.purchase_decision import WardrobeDecision
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.vision.fake_static_tryon import FakeStaticTryOn
 from app.infrastructure.workers import static_tryon_worker
@@ -92,6 +91,7 @@ from tests.services.test_v3_static_preview_jobs import (
     _jobs,
     _only_job,
     _request,
+    _reassign_preview_owner,
     _seed_preview_ready_user,
     _use_quota,
 )
@@ -180,11 +180,7 @@ async def _another_decision_for(
     """
     other = await _seed_preview_ready_user(maker)
     async with maker() as session:
-        await session.execute(
-            sa.update(WardrobeDecision)
-            .where(WardrobeDecision.id == other.decision_id)
-            .values(user_id=owner.user_id)
-        )
+        await _reassign_preview_owner(session, other.decision_id, owner.user_id)
         await session.commit()
     other.user_id = owner.user_id
     return other
