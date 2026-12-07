@@ -1,0 +1,44 @@
+name: Durable recovery
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  recovery:
+    name: PostgreSQL, Redis and Temporal crash recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      LIVE_DURABLE_RECOVERY: "1"
+      TEMPORAL_ADDRESS: 127.0.0.1:7233
+      REDIS_URL: redis://127.0.0.1:6379/0
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --group dev --frozen
+      - name: Start the development Temporal server and Redis
+        run: docker compose -f docker-compose.yml -f docker-compose.durable.yml up -d --wait redis temporal
+      - name: Verify worker takeover, child cancellation, receipt synchronization and live cursors
+        run: >-
+          uv run pytest -q tests/durable/test_live_recovery.py tests/durable/test_dag_recovery.py
+          tests/durable/test_tryon_workflow.py
+          --junitxml=ci-artifacts/durable-recovery.xml
+      - name: Service logs
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.durable.yml logs redis temporal
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: durable-recovery
+          path: ci-artifacts/durable-recovery.xml
+          if-no-files-found: warn
+      - name: Stop disposable CI containers
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.durable.yml down -v

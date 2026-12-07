@@ -84,11 +84,12 @@ V3-016 recorded for their fakes.
 
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any
 
 import structlog
-from sqlalchemy import exists, select, update
+from sqlalchemy import select, text, update
 
 from app.application.paid_generation_admission import settle_terminal_reservations
 from app.application.ports.static_tryon import (
@@ -100,6 +101,7 @@ from app.application.ports.static_tryon import (
     StaticTryOnRequest,
     ViewRequirement,
 )
+from app.application.ports.tryon_provider import TryOnProviderPort
 from app.application.ports.visual_quality_gate import VisualQualityGatePort
 from app.application.purchase.visual_quality_rules import (
     RenderVerdict,
@@ -110,18 +112,28 @@ from app.bootstrap.container import object_storage, static_tryon, visual_quality
 from app.common.analytics_emit import emit_v3_event
 from app.common.analytics_events import V3AnalyticsEventName, resolve_flow_id
 from app.config.settings import get_settings
+from app.infrastructure.durable.tryon_effects import (
+    StaleTryOnClaim,
+    TryOnCancelled,
+    TryOnEffect,
+    TryOnManualReview,
+    TryOnProviderFailed,
+    lock_tryon_claim,
+    reconcile_stopped_tryon,
+)
+from app.infrastructure.durable.tryon_upload import publish_tryon_result
 from app.infrastructure.persistence.models.async_job import AsyncJob
-from app.infrastructure.persistence.models.avatar import AvatarVersion
+from app.infrastructure.persistence.models.avatar import AvatarProfile, AvatarVersion
 from app.infrastructure.persistence.models.outfit_visual import OutfitVisualAsset
-from app.infrastructure.persistence.models.wardrobe import WardrobeItemImage
+from app.infrastructure.persistence.models.wardrobe import WardrobeItem, WardrobeItemImage
 from app.infrastructure.persistence.repositories.outfit_visual_repo import (
     SqlAlchemyOutfitVisualRepository,
 )
 from app.infrastructure.persistence.session import AsyncSessionLocal
-from app.infrastructure.storage.object_key import static_preview_object_key
+from app.infrastructure.storage.object_key import is_owned_object_key
+from app.infrastructure.vision.fake_tryon_provider import FakeTryOnProvider
 from app.infrastructure.workers.job_runtime import (
     JOB_STATUS_DEAD,
-    JOB_STATUS_RUNNING,
     claim_one,
     mark_failed,
     mark_succeeded,
@@ -189,6 +201,7 @@ async def _process_one(
     *,
     port: StaticTryOnPort | None = None,
     gate: VisualQualityGatePort | None = None,
+    provider: TryOnProviderPort | None = None,
 ) -> None:
     payload: dict[str, Any] = job.payload or {}
     structlog.contextvars.bind_contextvars(
@@ -207,7 +220,8 @@ async def _process_one(
                 (uuid.UUID(str(g["item_id"])), GarmentSlot(str(g["slot"])))
                 for g in payload.get("garments", [])
             ]
-            if not candidate_object_key:
+            if (job.user_id != user_id or job.target_id != asset_id
+                    or not is_owned_object_key(candidate_object_key, user_id)):
                 raise _PermanentPayloadError
         except (KeyError, ValueError, TypeError, _PermanentPayloadError):
             # A fixed string, never the exception text: `uuid.UUID("…")` quotes
@@ -215,6 +229,10 @@ async def _process_one(
             # persisted column that outlives log retention — the V3-012 lesson,
             # and this payload carries storage keys.
             async with AsyncSessionLocal() as session:
+                try:
+                    await lock_tryon_claim(session, job)
+                except StaleTryOnClaim:
+                    return
                 await mark_failed(
                     session, job.id, claimed_attempt=job.attempts, error="invalid_payload"
                 )
@@ -227,25 +245,31 @@ async def _process_one(
             #    between enqueue and claim must not have a render generated.
             async with AsyncSessionLocal() as session:
                 repo = SqlAlchemyOutfitVisualRepository(session)
+                await lock_tryon_claim(session, job)
                 asset = await repo.get_by_id(asset_id)
-                if asset is None or asset.user_id != user_id:
+                if (asset is None or asset.user_id != user_id or asset.visual_type != "static_tryon"
+                        or any(payload.get(k) != v for k, v in (asset.input_snapshot or {}).items())):
                     await mark_failed(
                         session, job.id, claimed_attempt=job.attempts, error="asset_not_found"
                     )
                     await session.commit()
                     logger.warning("static_tryon.asset_not_found")
                     return
-                await repo.update_status(asset_id, STATUS_PROCESSING)
+                if get_settings().APP_ENV == "prod":
+                    raise TryOnProviderFailed("provider_unavailable")
+                if asset.generation_status != STATUS_QUALITY_CHECK:
+                    await repo.update_status(asset_id, STATUS_PROCESSING)
                 await session.commit()
 
             # 2. Resolve every input to bytes, then render — no DB session held
             #    across the provider call, which can run long.
             avatar_key, garment_keys = await _resolve_object_keys(
-                avatar_version_id=avatar_version_id,
-                garments=garments,
+                user_id=user_id, avatar_version_id=avatar_version_id, garments=garments,
             )
             storage = object_storage()
-            renderer = port if port is not None else static_tryon()
+            if provider is None:
+                provider = FakeTryOnProvider(port if port is not None else static_tryon())
+            await _assert_identity_matches(asset_id, provider.pipeline_identity)
             supporting: list[GarmentImage] = []
             for key, slot in garment_keys:
                 supporting.append(GarmentImage(image=await storage.get_object(key), slot=slot))
@@ -258,7 +282,7 @@ async def _process_one(
                 pose_template=PoseTemplate.NEUTRAL_FULL_BODY,
                 view=ViewRequirement.FRONT,
             )
-            result = await renderer.render(request)
+            result = await TryOnEffect(AsyncSessionLocal, job, 0, provider, request).run()
 
             # 3. What ran must be what the key promised. `result.identity`
             #    comes from the adapter that actually rendered; the row's triple
@@ -298,18 +322,13 @@ async def _process_one(
             #    one, and a disowned attempt also stops paying for gate calls
             #    and an upload whose finalize was already doomed.
             async with AsyncSessionLocal() as session:
+                live_job = await lock_tryon_claim(session, job)
+                if (live_job.payload or {}).get("provider_cancel_requested"):
+                    raise TryOnCancelled
                 flipped = await session.scalar(
-                    update(OutfitVisualAsset)
-                    .where(
-                        OutfitVisualAsset.id == asset_id,
-                        exists().where(
-                            AsyncJob.id == job.id,
-                            AsyncJob.status == JOB_STATUS_RUNNING,
-                            AsyncJob.attempts == job.attempts,
-                        ),
-                    )
-                    .values(generation_status=STATUS_QUALITY_CHECK)
-                    .returning(OutfitVisualAsset.id)
+                    update(OutfitVisualAsset).where(
+                        OutfitVisualAsset.id == asset_id, OutfitVisualAsset.user_id == user_id,
+                    ).values(generation_status=STATUS_QUALITY_CHECK).returning(OutfitVisualAsset.id)
                 )
                 await session.commit()
             if flipped is None:
@@ -350,7 +369,7 @@ async def _process_one(
                     failed_checks=decision.signals.get("failed_checks", []),
                     render_count=render_count,
                 )
-                result = await renderer.render(request)
+                result = await TryOnEffect(AsyncSessionLocal, job, render_count, provider, request).run()
                 decision = evaluate_render(await gate_port.observe(result.image, request))
                 render_count += 1
             quality_signals = finalize_render_signals(
@@ -361,58 +380,11 @@ async def _process_one(
                 await _finalize_rejected(job, asset_id, quality_signals, user_id=user_id)
                 return
 
-            # 5. Storage first, row second — the `avatar_preparation_worker`
-            #    ordering, for the same reason: the reverse can produce a
-            #    `ready` asset pointing at an object that does not exist, while
-            #    this order's worst case is an orphaned object that the account
-            #    prefix sweep reaches.
-            object_key = static_preview_object_key(user_id, asset_id)
-            await storage.put_object(object_key, result.image, "image/png")
-
-            # 6. Persist + finalize, fenced on this attempt's claim. If the
-            #    lease was recovered while we were rendering, `mark_succeeded`
-            #    returns False and we MUST NOT commit `ready`: another attempt
-            #    owns the asset now, or oncall already sees the job as dead.
-            async with AsyncSessionLocal() as session:
-                repo = SqlAlchemyOutfitVisualRepository(session)
-                # The row is re-read, not just written through. `update_status`
-                # is a silent no-op on a missing row, so without this a render
-                # that finished *after* `DELETE /v1/avatar-profile?purge_derived=
-                # true` swept the row would leave the PNG in the bucket with
-                # nothing pointing at it — a likeness the user revoked, kept.
-                # The purge also enqueues this exact key (it is derived from the
-                # asset id, so the sweep can name it before the render exists),
-                # so this closes the window from the other side and the two do
-                # not depend on each other's timing.
-                if await repo.get_by_id(asset_id) is None:
-                    # Idempotent by contract, so racing the purge's own delete
-                    # is a no-op rather than an error.
-                    await storage.delete_objects([object_key])
-                    await mark_failed(
-                        session, job.id, claimed_attempt=job.attempts, error="asset_not_found"
-                    )
-                    await session.commit()
-                    logger.warning("static_tryon.asset_deleted_discarding_render")
-                    return
-                await repo.update_status(
-                    asset_id,
-                    STATUS_READY,
-                    object_key=object_key,
-                    quality_signals=quality_signals,
-                )
-                ok = await mark_succeeded(session, job.id, claimed_attempt=job.attempts)
-                if not ok:
-                    await session.rollback()
-                    # Deliberately NOT deleting the object here, unlike the
-                    # branch above. The key is derived from the asset id, so the
-                    # attempt that now owns this asset writes the *same* key —
-                    # deleting it would race that attempt into a `ready` row
-                    # pointing at nothing. An orphan is recoverable; a broken
-                    # `ready` row is not, and no row references this object
-                    # unless the new attempt succeeds and re-creates it.
-                    logger.warning("static_tryon.lease_lost_discarding_completion")
-                    return
-                await session.commit()
+            if not await publish_tryon_result(
+                AsyncSessionLocal, job, user_id=user_id, asset_id=asset_id, image=result.image,
+                quality_signals=quality_signals, storage=storage,
+            ):
+                return
 
             # Provenance and status only — no keys, no URLs, no image bytes and
             # nothing about the person (contract §7). `provider` /
@@ -429,12 +401,39 @@ async def _process_one(
             )
             _emit_outcome(user_id, job.correlation_id, STATUS_READY, render_count - 1)
 
+        except StaleTryOnClaim:
+            logger.info("static_tryon.claim_expired")
+            return
+        except (TryOnManualReview, TryOnCancelled, TryOnProviderFailed) as stop:
+            reasons = {TryOnManualReview: "manual_review", TryOnCancelled: "provider_cancelled",
+                       TryOnProviderFailed: "provider_failed"}
+            reason = reasons[type(stop)]
+            async with AsyncSessionLocal.begin() as session:
+                try:
+                    current = await lock_tryon_claim(session, job)
+                except StaleTryOnClaim:
+                    return
+                current.status = JOB_STATUS_DEAD
+                current.lease_expires_at = None
+                current.last_error = reason
+                await SqlAlchemyOutfitVisualRepository(session).update_status(
+                    asset_id, STATUS_FAILED, error_code="generation_failed", error=reason,
+                )
+            _emit_outcome(user_id, job.correlation_id, STATUS_FAILED, 0)
         except Exception as exc:
-            logger.exception("static_tryon.failed", error_type=type(exc).__name__)
+            logger.warning("static_tryon.failed", error_type=type(exc).__name__)
             async with AsyncSessionLocal() as session:
+                try:
+                    await lock_tryon_claim(session, job)
+                except StaleTryOnClaim:
+                    return
                 outcome = await mark_failed(
                     session, job.id, claimed_attempt=job.attempts, error=type(exc).__name__
                 )
+                if outcome == JOB_STATUS_DEAD:
+                    await SqlAlchemyOutfitVisualRepository(session).update_status(
+                        asset_id, STATUS_FAILED, error_code="generation_failed", error=type(exc).__name__,
+                    )
                 await session.commit()
             # Only a TERMINAL failure moves the read model. While attempts
             # remain the job is coming back after backoff, and showing the user
@@ -442,15 +441,6 @@ async def _process_one(
             # the discouraging direction. The asset stays `processing` until
             # then — which is also what lets a retry flip it back.
             if outcome == JOB_STATUS_DEAD:
-                async with AsyncSessionLocal() as session:
-                    repo = SqlAlchemyOutfitVisualRepository(session)
-                    await repo.update_status(
-                        asset_id,
-                        STATUS_FAILED,
-                        error_code="generation_failed",
-                        error=type(exc).__name__,
-                    )
-                    await session.commit()
                 _emit_outcome(user_id, job.correlation_id, STATUS_FAILED, 0)
     finally:
         structlog.contextvars.unbind_contextvars("correlation_id", "job_id", "asset_id")
@@ -476,6 +466,9 @@ async def _finalize_rejected(
       `generation_status` alone (the frozen degradation rule).
     """
     async with AsyncSessionLocal() as session:
+        current = await lock_tryon_claim(session, job)
+        if (current.payload or {}).get("provider_cancel_requested"):
+            raise TryOnCancelled
         repo = SqlAlchemyOutfitVisualRepository(session)
         if await repo.get_by_id(asset_id) is None:
             await mark_failed(
@@ -546,6 +539,7 @@ async def _assert_identity_matches(asset_id: uuid.UUID, identity: PipelineIdenti
 
 async def _resolve_object_keys(
     *,
+    user_id: uuid.UUID,
     avatar_version_id: uuid.UUID,
     garments: list[tuple[uuid.UUID, GarmentSlot]],
 ) -> tuple[str, list[tuple[str, GarmentSlot]]]:
@@ -567,8 +561,11 @@ async def _resolve_object_keys(
     *about* — and its absence was already refused at request time.
     """
     async with AsyncSessionLocal() as session:
-        version = await session.get(AvatarVersion, avatar_version_id)
-        if version is None or not version.canonical_front_object_key:
+        version = await session.scalar(select(AvatarVersion).join(
+            AvatarProfile, AvatarProfile.id == AvatarVersion.avatar_profile_id,
+        ).where(AvatarVersion.id == avatar_version_id, AvatarProfile.user_id == user_id,
+                AvatarProfile.active_version_id == avatar_version_id))
+        if version is None or not is_owned_object_key(version.canonical_front_object_key, user_id):
             # The avatar was deleted or replaced between enqueue and claim.
             # Retrying cannot fix it, but `mark_failed` will exhaust the
             # attempts and dead-letter — acceptable, and far better than
@@ -581,8 +578,10 @@ async def _resolve_object_keys(
         rows = (
             await session.execute(
                 select(WardrobeItemImage.item_id, WardrobeItemImage.object_key)
+                .join(WardrobeItem, WardrobeItem.id == WardrobeItemImage.item_id)
                 .where(
                     WardrobeItemImage.item_id.in_([item_id for item_id, _ in garments]),
+                    WardrobeItem.user_id == user_id, WardrobeItem.deleted_at.is_(None),
                     WardrobeItemImage.object_key.is_not(None),
                 )
                 .order_by(WardrobeItemImage.item_id, WardrobeItemImage.created_at.desc())
@@ -595,7 +594,11 @@ async def _resolve_object_keys(
     # key.
     by_item: dict[uuid.UUID, str] = {}
     for item_id, object_key in rows:
-        by_item.setdefault(item_id, str(object_key))
+        if object_key and (
+            is_owned_object_key(object_key, user_id) or
+            (object_key.startswith(f"{user_id}/items/") and is_owned_object_key(f"users/{object_key}", user_id))
+        ):
+            by_item.setdefault(item_id, str(object_key))
 
     resolved = [
         (by_item[item_id], slot) for item_id, slot in garments if item_id in by_item
@@ -624,6 +627,18 @@ async def reconcile_dead_static_tryon_assets(ctx: object = None) -> int:
     to read together and different enough that folding them would need a
     parameter per difference.
     """
+    # The last attempt can die after provider acceptance but before recording a terminal receipt.
+    async with AsyncSessionLocal() as session:
+        unresolved = (await session.execute(text("""
+            SELECT id,user_id FROM async_jobs
+            WHERE job_type='tryon' AND status='dead' AND user_id IS NOT NULL
+              AND jsonb_path_exists(payload->'provider_effects',
+                    '$.* ? (@.status == "in_flight" || @.status == "pending")')
+            ORDER BY updated_at,id LIMIT 16
+        """))).all()
+    for job_id, owner_id in unresolved:
+        provider = None if get_settings().APP_ENV == "prod" else FakeTryOnProvider(static_tryon())
+        await reconcile_stopped_tryon(AsyncSessionLocal, job_id=job_id, owner_id=owner_id, provider=provider)
     async with AsyncSessionLocal() as session:
         rows = (
             await session.execute(
@@ -643,6 +658,7 @@ async def reconcile_dead_static_tryon_assets(ctx: object = None) -> int:
                     # must converge to `failed` exactly as `processing` does.
                     OutfitVisualAsset.generation_status.in_(PENDING_STATUSES),
                 )
+                .with_for_update(of=AsyncJob, skip_locked=True)
             )
         ).all()
         if not rows:
@@ -694,7 +710,12 @@ async def drain_static_tryon_jobs(ctx: object = None) -> int:
             job = await claim_one(session, [JOB_TYPE])
         if job is None:
             break
-        await _process_one(job)
+        if address := os.environ.get("TEMPORAL_ADDRESS"):
+            from app.infrastructure.durable.tryon_activity import dispatch_tryon_claim
+
+            await dispatch_tryon_claim(address, job)
+        else:
+            await _process_one(job)
         processed += 1
     if processed:
         logger.info("static_tryon.drain_completed", processed=processed)

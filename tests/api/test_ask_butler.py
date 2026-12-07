@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec, ToolUse
+from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.weather import WeatherInfo
 from app.bootstrap.container import llm_service
 from app.config.settings import Settings
@@ -89,6 +89,15 @@ class _ButlerLlm:
                 ensure_ascii=False,
             ),
             used=used,
+            tool_trace=[
+                ToolTrace(
+                    tool="get_weather",
+                    arguments={"when": "tomorrow"},
+                    result=weather.content,
+                    status="success",
+                    duration_ms=7,
+                ),
+            ],
             tokens_used=123,
             rounds=3,
         )
@@ -137,7 +146,8 @@ async def test_ask_butler_releases_only_the_checked_outfit(
     await db_session.flush()
 
     settings = Settings(
-        APP_ENV="dev", ENABLE_ASK_AIDROBE=True, ENABLE_ASK_TOOLS=True, ENABLE_ASK_STRUCTURED_OUTPUT=True
+        APP_ENV="dev", ENABLE_ASK_AIDROBE=True, ENABLE_ASK_TOOLS=True,
+        ENABLE_ASK_STRUCTURED_OUTPUT=True, ENABLE_ASK_CONVERSATIONS=True,
     )
     monkeypatch.setattr(ask_router, "get_settings", lambda: settings)
     monkeypatch.setattr(ask_router.ask_uc, "get_settings", lambda: settings)
@@ -156,15 +166,34 @@ async def test_ask_butler_releases_only_the_checked_outfit(
         resp = await client.post(
             "/v1/ask", headers={"X-User-Id": str(owner.id)}, json={"question": "明天下雨怎么穿？"}
         )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        history = await client.get("/v1/ask/history", headers={"X-User-Id": str(owner.id)})
+        conversation = await client.get(
+            f"/v1/ask/conversations/{data['conversation_id']}", headers={"X-User-Id": str(owner.id)}
+        )
 
-    assert resp.status_code == 200
     [(location, forecast_date)] = weather.forecast_calls
     assert location == "Shanghai"
     assert forecast_date == datetime.now(UTC).date() + timedelta(days=1)
-    data = resp.json()
     assert data["tokens_used"] == 123
     assert data["used"][0]["tool"] == "get_weather"
     assert data["answer"].startswith(data["used"][0]["summary"])
+    assert data["weather_contexts"] == [{
+        "date": forecast_date.isoformat(),
+        "location_name": "Shanghai",
+        "kind": "daily_forecast",
+        "temperature_c": 6.0,
+        "condition": "小雨",
+        "rain_probability": 0.8,
+        "feels_like_c": None,
+        "summary": data["used"][0]["summary"],
+    }]
+    assert "place" not in data["weather_contexts"][0], "Never expose the provider lookup key"
+    assert history.status_code == conversation.status_code == 200
+    assert history.json()[0]["weather_contexts"] == data["weather_contexts"]
+    assistant = next(message for message in conversation.json()["messages"] if message["role"] == "assistant")
+    assert assistant["weather_contexts"] == data["weather_contexts"]
     if scenario == "approved":
         assert set(data["item_refs"]) == {str(item.id) for item in items}
         assert {snap["item_id"] for snap in data["item_ref_snapshots"]} == set(data["item_refs"])
@@ -172,6 +201,37 @@ async def test_ask_butler_releases_only_the_checked_outfit(
     else:
         assert data["item_refs"] == data["item_ref_snapshots"] == []
         assert "没能核实" in data["answer"]
+
+
+def test_weather_context_projection_rejects_failed_and_malformed_tool_results() -> None:
+    valid = {
+        "date": "2026-12-08",
+        "place": "31.2304,121.4737",
+        "location_name": "上海",
+        "kind": "daily_forecast",
+        "temperature_c": 16,
+        "condition": "小雨",
+        "rain_probability": 0.7,
+    }
+    traces = [
+        ToolTrace("get_weather", {}, valid, "error", 4),
+        ToolTrace("get_weather", {}, {"error": "weather unavailable"}, "error", 4),
+        ToolTrace("get_weather", {}, valid, "success", 4),
+        ToolTrace("get_weather", {}, {**valid, "temperature_c": float("nan")}, "success", 4),
+        ToolTrace("get_weather", {}, valid, "success", 4),
+    ]
+    used = [
+        ToolUse("get_weather", "上海 · 12月8日预报 · 小雨 16°C"),
+        ToolUse("get_weather", "非法温度摘要"),
+        ToolUse("get_weather", "重复的天气摘要"),
+    ]
+
+    projected = ask_router._weather_contexts_from_trace(traces, used)
+    assert len(projected) == 1
+    assert projected[0].location_name == "上海"
+    assert projected[0].temperature_c == 16
+    assert projected[0].summary == "上海 · 12月8日预报 · 小雨 16°C"
+    assert not hasattr(projected[0], "place"), "Provider lookup keys must not leave the server"
 
 
 async def test_refocusing_a_previously_rejected_piece_takes_effect_this_turn(

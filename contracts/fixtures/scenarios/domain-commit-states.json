@@ -1,0 +1,183 @@
+{
+  "thread_id": "domain-commit-states",
+  "inputs": [],
+  "frames": [
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "1",
+      "occurred_at_unix_ms": 1796385600050,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "domain-commit-states",
+        "runId": "sync",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "2",
+      "occurred_at_unix_ms": 1796385600100,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "commit-a",
+              "status": "pending_sync",
+              "domain_revisions": [
+                {
+                  "aggregate_type": "ask_conversation",
+                  "aggregate_id": "conversation",
+                  "revision": 1
+                }
+              ]
+            }
+          },
+          "aidrobe": {
+            "item_ids": [
+              "018e64d2-5760-71e8-912b-000000000001"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "3",
+      "occurred_at_unix_ms": 1796385600150,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_DELTA",
+        "delta": [
+          {
+            "op": "replace",
+            "path": "/com.example.durable/domain_commit/status",
+            "value": "confirmed"
+          }
+        ]
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "4",
+      "occurred_at_unix_ms": 1796385600200,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "commit-b",
+              "status": "pending_sync",
+              "domain_revisions": [
+                {
+                  "aggregate_type": "ask_conversation",
+                  "aggregate_id": "conversation",
+                  "revision": 1
+                }
+              ]
+            }
+          },
+          "aidrobe": {
+            "item_ids": [
+              "018e64d2-5760-71e8-912b-000000000001"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "5",
+      "occurred_at_unix_ms": 1796385600250,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_DELTA",
+        "delta": [
+          {
+            "op": "replace",
+            "path": "/com.example.durable/domain_commit/status",
+            "value": "reconciling"
+          }
+        ]
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "6",
+      "occurred_at_unix_ms": 1796385600300,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_DELTA",
+        "delta": [
+          {
+            "op": "replace",
+            "path": "/com.example.durable/domain_commit/status",
+            "value": "failed"
+          }
+        ]
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "domain-commit-states",
+      "run_id": "sync",
+      "seq_id": "7",
+      "occurred_at_unix_ms": 1796385600350,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_ERROR",
+        "code": "domain_commit_failed",
+        "message": "Unable to confirm this change"
+      }
+    }
+  ],
+  "expect_at_seq": [
+    {
+      "seq_id": "2",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "pending_sync"
+    },
+    {
+      "seq_id": "3",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "confirmed"
+    },
+    {
+      "seq_id": "4",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "pending_sync"
+    },
+    {
+      "seq_id": "5",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "reconciling"
+    },
+    {
+      "seq_id": "6",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "failed"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/runtime_projection/runs/sync/status",
+      "value": "failed"
+    }
+  ]
+}

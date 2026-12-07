@@ -1,18 +1,31 @@
 import asyncio
+import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 from time import monotonic
 from typing import Any, NoReturn
 
 import httpx
 import structlog
 
-from app.application.ports.llm import LlmAnswer, ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
+from app.application.ports.llm import (
+    LlmAnswer,
+    ProviderStreamError,
+    TextChunk,
+    ToolAskAnswer,
+    ToolExecutor,
+    ToolResult,
+    ToolSpec,
+    ToolTrace,
+    ToolUse,
+)
 from app.config.settings import Settings
+from app.infrastructure.llm.text_stream import http_text_stream
 
 logger = structlog.get_logger(__name__)
 _MAX_TOOL_CALLS_PER_ROUND = 4
 _MAX_TRACE_TEXT = 12_000
+_READ_ONLY_EVIDENCE_TOOLS = frozenset({"search_wardrobe", "get_weather"})
 
 
 def _trace_payload(value: Any) -> dict[str, Any]:
@@ -39,10 +52,23 @@ def _thinking_off(model: str) -> dict[str, Any]:
 
 
 class QwenLlm:
+    stream_available = True
+
     def __init__(self, settings: Settings) -> None:
         if not settings.QWEN_API_KEY:
             raise ValueError("QWEN_API_KEY is required when LLM_PROVIDER=qwen")
         self.settings = settings
+
+    def stream_text(self, instructions: str, text: str) -> AsyncGenerator[TextChunk, None]:
+        key = self.settings.QWEN_API_KEY
+        if not key:
+            raise ProviderStreamError
+        model = self.settings.QWEN_LLM_MODEL
+        return http_text_stream("chat", self.settings.QWEN_LLM_BASE_URL, key, {
+            "model": model, "temperature": 0, "stream_options": {"include_usage": True},
+            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
+            **_thinking_off(model),
+        }, self.settings.LLM_ASK_TIMEOUT_SECONDS)
 
     async def polish_reason(self, prompt: str) -> str:
         payload = {
@@ -130,6 +156,8 @@ class QwenLlm:
         ]
         setup_tool = next((tool.name for tool in tools if tool.stage == "setup"), None)
         verification_tool = next((tool.name for tool in tools if tool.stage == "verification"), None)
+        outfit_check = next((tool.name for tool in tools if tool.name == "validate_outfit"), None)
+        evidence_tools = {tool.name for tool in tools if tool.stage is None} & _READ_ONLY_EVIDENCE_TOOLS
         tool_timeout = self.settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
         if verification_tool is not None:
             tool_timeout += self.settings.LLM_ASK_TIMEOUT_SECONDS
@@ -142,6 +170,12 @@ class QwenLlm:
         rounds = 0
         round_limit = max_rounds
         phase = "provider"
+        evidence_seen: set[tuple[str, bytes]] = set()
+        read_calls = 0
+        cache_hits = 0
+        no_progress_stop = False
+        last_check_only = False
+        repair_used = False
         try:
             async with (
                 asyncio.timeout(tool_timeout) as deadline,
@@ -157,7 +191,7 @@ class QwenLlm:
                         if not setup_done:
                             required_tool = setup_tool
                         elif rounds == round_limit - 1:
-                            required_tool = verification_tool
+                            required_tool = verification_tool or (outfit_check if last_check_only else None)
                     payload: dict[str, Any] = {
                         "model": self.settings.QWEN_LLM_MODEL,
                         "messages": messages,
@@ -193,6 +227,8 @@ class QwenLlm:
                         {"role": "assistant", "content": message.get("content") or "", "tool_calls": calls}
                     )
                     validation_failed = False
+                    only_successful_reads = bool(calls)
+                    new_evidence = False
                     for call in calls:
                         function = call.get("function") or {}
                         name = str(function.get("name") or "")
@@ -226,12 +262,28 @@ class QwenLlm:
                             if name == setup_tool and result.content.get("updated") is True:
                                 setup_done = True
                                 verified = False
+                                evidence_seen.clear()
                             elif name == verification_tool and result.content.get("valid") is True:
                                 verified = True
                         elif name == verification_tool and isinstance(result.content, dict):
                             validation_failed |= result.content.get("valid") is False
+                        if name in evidence_tools:
+                            read_calls += 1
+                            cache_hits += int(result.cache_hit)
+                        if name in evidence_tools and not failed:
+                            # Hash complete successful results, not truncated traces or
+                            # provider call IDs. Different filters can yield the same evidence.
+                            evidence = json.dumps(result.content, ensure_ascii=False, default=str,
+                                                  allow_nan=False, sort_keys=True, separators=(",", ":"))
+                            fingerprint = (name, hashlib.sha256(evidence.encode()).digest())
+                            new_evidence |= fingerprint not in evidence_seen
+                            evidence_seen.add(fingerprint)
+                        else:
+                            only_successful_reads = False
                         if result.summary and not failed:
-                            used.append(ToolUse(tool=name, summary=result.summary))
+                            use = ToolUse(tool=name, summary=result.summary)
+                            if not result.cache_hit or use not in used:
+                                used.append(use)
                         messages.append(
                             {
                                 "role": "tool",
@@ -240,8 +292,23 @@ class QwenLlm:
                             }
                         )
                         phase = "provider"
-                    if validation_failed and not verified and rounds == max_rounds - 1:
+                    if (validation_failed and verification_tool is not None and not verified
+                            and rounds == round_limit - 1 and not repair_used):
+                        # A rejected mandatory verification still gets its original
+                        # one bounded repair opportunity after shortening the read loop.
                         round_limit += 1
+                        repair_used = True
+                    if only_successful_reads and not new_evidence and setup_done and not verified:
+                        # The model got valid replies but learned nothing new. Reserve
+                        # one check (mandatory for designs, optional otherwise) if
+                        # budget remains, then finish without tools. Domain validation
+                        # still suppresses any unverified complete outfit.
+                        no_progress_stop = True
+                        if (verification_tool or outfit_check) and rounds + 1 < round_limit:
+                            last_check_only = True
+                            round_limit = min(round_limit, rounds + 2)
+                        else:
+                            round_limit = min(round_limit, rounds + 1)
         except Exception as exc:
             logger.warning("qwen_llm_ask_with_tools_failed", error_type=type(exc).__name__, rounds=rounds)
             reason = "provider_error" if phase == "provider" else "tool_error"
@@ -252,6 +319,11 @@ class QwenLlm:
             return ToolAskAnswer(
                 text="", tokens_used=tokens, used=used, rounds=rounds, tool_trace=trace, failure_reason=reason,
             )
+        finally:
+            # Counters only: no user content, filter values, provider payloads or credentials.
+            logger.info("ask.tool_loop.evidence", rounds=rounds, read_calls=read_calls,
+                        cache_hits=cache_hits, unique_evidence=len(evidence_seen),
+                        stopped_for_no_progress=no_progress_stop)
 
 
 def _extract_total_tokens(data: dict[str, Any]) -> int:

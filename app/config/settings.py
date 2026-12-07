@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.common.local_time import validate_timezone_name
@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     DATABASE_URL: str = "postgresql+asyncpg://aidrobe:aidrobe@localhost:5432/aidrobe"
+    DURABLE_REGION: str = "local"
+    DURABLE_NARRATIVE_MAX_STREAMS: int = Field(default=8, ge=1)
+    DURABLE_NARRATIVE_WINDOW_MS: int = Field(default=50, ge=50, le=100)
+    DURABLE_CANONICAL_ANSWER_STREAM_ENABLED: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
     ARQ_REDIS_URL: str = "redis://localhost:6379/1"
     ARQ_JOB_TIMEOUT_SECONDS: int = 300

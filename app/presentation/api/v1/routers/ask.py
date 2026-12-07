@@ -8,9 +8,10 @@ regardless of the flag so flipping it back is a clean rollback.
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import UTC, date, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from redis.asyncio import Redis
@@ -59,12 +60,93 @@ from app.presentation.api.v1.schemas.ask import (
     AskRequest,
     AskResponse,
     AskToolTrace,
+    AskWeatherContext,
     AskToolUse,
     AskTripIntent,
     CreateOutfitRevisionRequest,
     StylingResponse,
 )
 from app.presentation.api.v1.schemas.recommendations import FeedbackRequest, FeedbackResponse
+
+
+def _value(source: object, key: str, default: Any = None) -> Any:
+    if isinstance(source, dict):
+        return source.get(key, default)
+    return getattr(source, key, default)
+
+
+def _weather_contexts_from_trace(tool_trace: object, used: object) -> list[AskWeatherContext]:
+    """Project successful get_weather results into safe UI data.
+
+    The raw tool result also contains the provider lookup key, which may be
+    coordinates. It is deliberately never exposed to the client.
+    """
+    summaries: list[str] = []
+    for entry in used if isinstance(used, (list, tuple)) else []:
+        summary = _value(entry, "summary")
+        if _value(entry, "tool") == "get_weather" and isinstance(summary, str) and summary.strip():
+            summaries.append(summary)
+
+    summary_index = 0
+    output: list[AskWeatherContext] = []
+    seen: set[tuple[date, str, str]] = set()
+    for entry in tool_trace if isinstance(tool_trace, (list, tuple)) else []:
+        if _value(entry, "tool") != "get_weather" or _value(entry, "status") != "success":
+            continue
+        raw = _value(entry, "result")
+        if not isinstance(raw, dict) or raw.get("error"):
+            continue
+        summary = summaries[summary_index] if summary_index < len(summaries) else None
+        summary_index += 1
+        raw_date = raw.get("date")
+        location_name = raw.get("location_name")
+        kind = raw.get("kind")
+        temperature = raw.get("temperature_c")
+        condition = raw.get("condition")
+        rain_probability = raw.get("rain_probability")
+        feels_like = raw.get("feels_like_c")
+        if not isinstance(raw_date, str) or not isinstance(location_name, str) or not location_name.strip():
+            continue
+        if kind not in {"daily_forecast", "current"}:
+            continue
+        if type(temperature) not in (int, float) or type(rain_probability) not in (int, float):
+            continue
+        if not math.isfinite(float(temperature)) or not math.isfinite(float(rain_probability)):
+            continue
+        if not isinstance(condition, str) or not 0 <= float(rain_probability) <= 1:
+            continue
+        if feels_like is not None and (
+            type(feels_like) not in (int, float) or not math.isfinite(float(feels_like))
+        ):
+            feels_like = None
+        try:
+            day = date.fromisoformat(raw_date)
+            context = AskWeatherContext(
+                date=day,
+                location_name=location_name.strip()[:120],
+                kind=kind,
+                temperature_c=float(temperature),
+                condition=condition[:40],
+                rain_probability=float(rain_probability),
+                feels_like_c=float(feels_like) if feels_like is not None else None,
+                summary=summary[:240] if summary else None,
+            )
+        except (TypeError, ValueError):
+            continue
+        key = (day, context.location_name, kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        output.append(context)
+        if len(output) >= 4:
+            break
+    return output
+
+
+def _weather_contexts_from_metadata(metadata: dict[str, object] | None) -> list[AskWeatherContext]:
+    raw = metadata if isinstance(metadata, dict) else {}
+    return _weather_contexts_from_trace(raw.get("tool_trace"), raw.get("used"))
+
 
 # BE#86 — mirrors FeedbackOutfit._FEEDBACK_EVENT_MAP; kept local so the ask
 # router has no import dependency on the outfit feedback use case.
@@ -174,6 +256,7 @@ async def ask(
             status=entry.status, duration_ms=entry.duration_ms,
         ) for entry in result.tool_trace],
         failure_reason=result.failure_reason,
+        weather_contexts=_weather_contexts_from_trace(result.tool_trace, result.used),
         trip_intent=(
             AskTripIntent(
                 is_trip=result.trip_intent.is_trip,
@@ -259,6 +342,7 @@ async def ask_history(
                 item_ref_snapshots=_to_schema(row_snaps),
                 created_at=row.created_at,
                 trip_intent=_trip_intent_from_context(row.context),
+                weather_contexts=_weather_contexts_from_metadata(row.context),
                 styling=await _styling_from_metadata(session, current_user.id, row.context, action_date),
                 design_brief=_brief_from_metadata(row.context),
             )
@@ -336,6 +420,7 @@ async def get_conversation(
             design_brief=_brief_from_metadata(message.message_metadata),
             item_refs=refs, item_ref_snapshots=_to_schema([by_item[ref] for ref in refs if ref in by_item]),
             trip_intent=_trip_intent_from_context(turn.context) if turn is not None else None,
+            weather_contexts=_weather_contexts_from_metadata(turn.context) if turn is not None else [],
         ))
     settings = get_settings()
     packing_list = None

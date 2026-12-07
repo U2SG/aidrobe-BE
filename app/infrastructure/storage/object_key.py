@@ -64,19 +64,10 @@ _STATIC_PREVIEW_PREFIX = "tryon/static"
 
 
 def static_preview_object_key(user_id: uuid.UUID, asset_id: uuid.UUID) -> str:
-    """The one key a static try-on render for this asset can occupy.
+    """Canonical first-render key, also used by legacy rows and the avatar purge.
 
-    Public and shared rather than private to the worker, because two callers
-    need the same answer and they must not disagree: the worker writes here,
-    and `DeleteAvatarProfile` sweeps here when `purge_derived=true` (contract
-    §4.2). The function is total — it answers for an asset whose render has not
-    happened yet — which is what lets the deletion path cover a row the worker
-    is rendering *right now*, where `outfit_visual_assets.object_key` is still
-    NULL but an object may exist a moment later.
-
-    Derived from the asset id alone, so it is stable across attempts: a retry
-    overwrites its own render instead of leaving the previous attempt's image
-    behind under a second key nothing references.
+    Later upload attempts use independent suffixed keys, with cleanup registered
+    before each upload. The ready row names the adopted key.
     """
     return f"users/{user_id}/{_STATIC_PREVIEW_PREFIX}/{asset_id}.png"
 

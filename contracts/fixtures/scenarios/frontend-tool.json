@@ -1,0 +1,248 @@
+{
+  "thread_id": "frontend-tool",
+  "variants": [
+    {
+      "name": "device-declined",
+      "patch": [
+        {"op": "replace", "path": "/inputs/1/input/messages/2/content", "value": "{\"acknowledged\":false}"},
+        {"op": "add", "path": "/frames/6/event/value/receipts/0/status", "value": "declined"},
+        {"op": "replace", "path": "/expect_at_seq/2/value", "value": "declined"}
+      ]
+    },
+    {
+      "name": "device-error",
+      "patch": [
+        {"op": "add", "path": "/inputs/1/input/messages/2/error", "value": "View unavailable"},
+        {"op": "replace", "path": "/inputs/1/input/messages/2/content", "value": ""},
+        {"op": "add", "path": "/frames/6/event/value/receipts/0/status", "value": "failed"},
+        {"op": "replace", "path": "/expect_at_seq/2/value", "value": "failed"}
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "input": {
+        "threadId": "frontend-tool",
+        "runId": "issued",
+        "protocolVersion": "1.0",
+        "messages": [
+          {
+            "id": "question",
+            "role": "user",
+            "content": "帮我调整这套搭配"
+          }
+        ],
+        "tools": [
+          {
+            "name": "ui.focus_garment_slot",
+            "description": "Focus a verified garment in the native outfit view.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "item_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "required": [
+                "item_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "threadId": "frontend-tool",
+        "runId": "receipt-run",
+        "protocolVersion": "1.0",
+        "messages": [
+          {
+            "id": "question",
+            "role": "user",
+            "content": "帮我调整这套搭配"
+          },
+          {
+            "id": "proposal",
+            "role": "assistant",
+            "toolCalls": [
+              {
+                "id": "call",
+                "type": "function",
+                "function": {
+                  "name": "ui.focus_garment_slot",
+                  "arguments": "{\"item_id\":\"018e64d2-5760-71e8-912b-000000000001\"}"
+                }
+              }
+            ]
+          },
+          {
+            "id": "receipt",
+            "role": "tool",
+            "toolCallId": "call",
+            "content": "{\"acknowledged\":true}"
+          }
+        ]
+      }
+    }
+  ],
+  "frames": [
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "issued",
+      "seq_id": "1",
+      "occurred_at_unix_ms": 1796385600050,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "frontend-tool",
+        "runId": "issued",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "issued",
+      "seq_id": "2",
+      "occurred_at_unix_ms": 1796385600100,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TOOL_CALL_START",
+        "toolCallId": "call",
+        "toolCallName": "ui.focus_garment_slot"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "issued",
+      "seq_id": "3",
+      "occurred_at_unix_ms": 1796385600150,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TOOL_CALL_ARGS",
+        "toolCallId": "call",
+        "delta": "{\"item_id\":\"018e64d2-5760-71e8-912b-000000000001\"}"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "issued",
+      "seq_id": "4",
+      "occurred_at_unix_ms": 1796385600200,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TOOL_CALL_END",
+        "toolCallId": "call"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "issued",
+      "seq_id": "5",
+      "occurred_at_unix_ms": 1796385600250,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "frontend-tool",
+        "runId": "issued",
+        "outcome": {
+          "type": "success",
+          "pendingToolCallIds": [
+            "call"
+          ]
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "receipt-run",
+      "seq_id": "6",
+      "occurred_at_unix_ms": 1796385600300,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "frontend-tool",
+        "runId": "receipt-run",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "receipt-run",
+      "seq_id": "7",
+      "occurred_at_unix_ms": 1796385600350,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "CUSTOM",
+        "name": "durable.frontend_tool.resolved",
+        "value": {
+          "receipts": [
+            {
+              "previous_run_id": "issued",
+              "tool_call_id": "call"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "frontend-tool",
+      "run_id": "receipt-run",
+      "seq_id": "8",
+      "occurred_at_unix_ms": 1796385600400,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "frontend-tool",
+        "runId": "receipt-run",
+        "outcome": {
+          "type": "success"
+        }
+      }
+    }
+  ],
+  "expect_at_seq": [
+    {
+      "seq_id": "4",
+      "pointer": "/runtime_projection/runs/issued/tools/call/args",
+      "value": "{\"item_id\":\"018e64d2-5760-71e8-912b-000000000001\"}"
+    },
+    {
+      "seq_id": "5",
+      "pointer": "/runtime_projection/runs/issued/outcome/pendingToolCallIds",
+      "value": [
+        "call"
+      ]
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/runtime_projection/runs/issued/tools/call/status",
+      "value": "completed"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/runtime_projection/runs/issued/tools/call/receipt_run_id",
+      "value": "receipt-run"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/runtime_projection/runs/issued/outcome/pendingToolCallIds",
+      "value": []
+    },
+    {
+      "seq_id": "8",
+      "pointer": "/runtime_projection/runs/receipt-run/status",
+      "value": "completed"
+    }
+  ]
+}

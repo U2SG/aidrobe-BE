@@ -1,0 +1,13 @@
+{
+  "envelope_version": 1,
+  "thread_id": "t1",
+  "run_id": "r1",
+  "occurred_at_unix_ms": 1796385600000,
+  "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+  "seq_id": "9007199254740993",
+  "event": {
+    "type": "RUN_STARTED",
+    "threadId": "t1",
+    "runId": "r1"
+  }
+}
