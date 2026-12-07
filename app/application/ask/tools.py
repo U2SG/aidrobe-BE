@@ -17,7 +17,7 @@ from typing import Any
 
 import structlog
 
-from app.application.durable.tool_catalog import ToolCatalog, check_payload
+from app.application.durable.tool_catalog import ToolCatalog, ToolPolicyError, check_payload
 from app.application.ports.llm import ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
@@ -97,6 +97,14 @@ class ToolRegistry:
             else:
                 logger.info("ask.tool.finished", tool=name, version=manifest["version"], outcome="returned")
             return result
+        except ToolPolicyError as exc:
+            # Policy errors are stable codes, not user/provider payloads. Give
+            # the model a useful reason instead of retrying a generic failure.
+            code = str(exc)
+            if code not in {"tool_permission_denied", "tool_input_invalid", "tool_output_invalid"}:
+                code = "tool_policy_rejected"
+            logger.warning("ask.tool.policy_rejected", tool=name, code=code)
+            return ToolResult(content={"error": code}, summary="")
         except Exception as exc:  # a tool failure degrades, it never sinks the answer
             logger.warning("ask.tool.failed", tool=name, error_type=type(exc).__name__)
             return ToolResult(content={"error": "tool failed"}, summary="")

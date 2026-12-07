@@ -286,3 +286,78 @@ async def test_refocusing_a_previously_rejected_piece_takes_effect_this_turn(
         AskConversationState.conversation_id == conversation_id,
     ))
     assert state is not None and str(item_id) not in (state.rejected_item_ids or [])
+
+
+@pytest.mark.parametrize("reply_kind, count, expected_count", [
+    ("item_advice", 1, 1),
+    ("item_advice", 2, 0),
+    ("outfit", 1, 0),
+])
+async def test_explicit_single_piece_ask_scopes_tools_and_references(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, reply_kind: str, count: int, expected_count: int,
+) -> None:
+    owner = User(id=uuid.uuid4())
+    db_session.add(owner)
+    await db_session.flush()
+    db_session.add(UserSettings(user_id=owner.id, timezone="UTC", location="Shanghai"))
+    items = [
+        WardrobeItem(user_id=owner.id, title=category, category=category, color_main="black")
+        for category in ("top", "bottom", "shoes")
+    ]
+    db_session.add_all(items)
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+
+    settings = Settings(
+        APP_ENV="dev", ENABLE_ASK_AIDROBE=True, ENABLE_ASK_TOOLS=True,
+        ENABLE_ASK_STRUCTURED_OUTPUT=True, ENABLE_ASK_CONVERSATIONS=True,
+    )
+    monkeypatch.setattr(ask_router, "get_settings", lambda: settings)
+    monkeypatch.setattr(ask_router.ask_uc, "get_settings", lambda: settings)
+    weather = _Weather()
+
+    class SinglePiece:
+        async def ask_with_tools(
+            self, system_prompt: str, question: str, tools: Sequence[ToolSpec], execute: ToolExecutor,
+            *, json_mode: bool, max_rounds: int,
+        ) -> ToolAskAnswer:
+            assert json_mode
+            assert {tool.name for tool in tools} == {"get_weather", "search_wardrobe"}
+            assert "本轮只推荐一件真实可穿的衣物" in system_prompt
+            assert "validate_outfit" not in system_prompt
+            forecast = await execute("get_weather", {"when": "tomorrow"})
+            tops = await execute("search_wardrobe", {"category": "top"})
+            assert len(tops.content["items"]) == 1
+            position = tops.content["items"][0]["position"]
+            other_position = 2 if position != 2 else 3
+            refs = [position] if count == 1 else [position, other_position]
+            return ToolAskAnswer(
+                text=json.dumps({
+                    "answer": "推荐黑色上衣。", "reply_kind": reply_kind, "referenced_items": refs,
+                }, ensure_ascii=False),
+                tokens_used=123, rounds=3,
+                used=[ToolUse("get_weather", forecast.summary), ToolUse("search_wardrobe", tops.summary)],
+                tool_trace=[ToolTrace(
+                    tool="get_weather", arguments={"when": "tomorrow"}, result=forecast.content,
+                    status="success", duration_ms=7,
+                )],
+            )
+
+    app = FastAPI()
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    app.dependency_overrides[llm_service] = lambda: SinglePiece()
+    app.dependency_overrides[ask_router._ask_weather_service] = lambda: weather
+    app.include_router(ask_router.router)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/v1/ask", headers={"X-User-Id": str(owner.id)}, json={
+            "question": "结合明天天气，只推荐一件上衣，不要推荐整套搭配",
+        })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["item_refs"]) == expected_count
+    if expected_count:
+        assert body["item_refs"] == [str(items[0].id)]
+    assert len(body["weather_contexts"]) == 1
+    assert body["tokens_used"] == 123

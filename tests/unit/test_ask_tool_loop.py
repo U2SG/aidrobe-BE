@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -35,6 +36,7 @@ VALIDATION = ToolSpec(
     stage="verification",
 )
 DESIGN_TOOLS = [BRIEF, WEATHER, SEARCH, VALIDATION]
+OPTIONAL_VALIDATION = replace(VALIDATION, stage=None)
 
 
 def _llm() -> QwenLlm:
@@ -133,7 +135,8 @@ async def test_registry_reports_unknown_and_failing_tools_to_the_model() -> None
     registry = ToolRegistry([AskTool(spec=WEATHER, handler=boom)])
 
     assert (await registry.execute("nope", {})).content == {"error": "unknown tool nope"}
-    assert (await registry.execute("get_weather", {})).content == {"error": "tool failed"}
+    assert (await registry.execute("get_weather", {})).content == {"error": "tool_input_invalid"}
+    assert (await registry.execute("get_weather", {"day": "today"})).content == {"error": "tool failed"}
     assert [s.name for s in registry.specs] == ["get_weather"]
     assert not ToolRegistry()
 
@@ -304,7 +307,7 @@ async def test_invalid_outfit_without_error_text_is_still_a_failed_trace(monkeyp
     async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         return ToolResult({"valid": False, "missing_categories": ["shoes"]}, "")
 
-    answer = await _llm().ask_with_tools("sys", "q", [WEATHER], execute)
+    answer = await _llm().ask_with_tools("sys", "q", [WEATHER, OPTIONAL_VALIDATION], execute)
     assert answer.used == []
     assert answer.tool_trace[0].status == "error"
     assert answer.tool_trace[0].result["missing_categories"] == ["shoes"]
@@ -335,7 +338,91 @@ async def test_trace_is_bounded_without_losing_failed_status(monkeypatch) -> Non
     async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         return ToolResult({"valid": False, "detail": "x" * 20_000}, "")
 
-    answer = await _llm().ask_with_tools("sys", "q", [WEATHER], execute)
+    answer = await _llm().ask_with_tools("sys", "q", [WEATHER, OPTIONAL_VALIDATION], execute)
     assert answer.tool_trace[0].status == "error"
     assert answer.tool_trace[0].result["truncated"] is True
     assert len(answer.tool_trace[0].result["preview"]) == 12_000
+
+
+async def test_single_piece_tools_complete_in_three_provider_calls(monkeypatch) -> None:
+    # Script the observed inefficient five-round pattern, then the scoped path
+    # using the same evidence and final answer. These are mock token values.
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})
+    weather = _reply(calls=[_call("get_weather", {"day": "today"})], tokens=100)
+    search = _reply(calls=[_call("search_wardrobe", {"category": "top"})], tokens=120)
+    invalid = _reply(calls=[_call("validate_outfit", {"positions": [1]})], tokens=110)
+    finish = _reply(final, tokens=140)
+    # Use a fresh transport per run; _route wraps httpx.AsyncClient.
+    original_client = httpx.AsyncClient
+    _route(monkeypatch, [weather, invalid, search, invalid, finish], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        if name == "validate_outfit":
+            return ToolResult({"error": "tool_input_invalid"}, "")
+        return ToolResult({"temperature_c": 28} if name == "get_weather" else {"positions": [1]}, name)
+
+    baseline = await _llm().ask_with_tools("standard", "q", [WEATHER, SEARCH, OPTIONAL_VALIDATION], execute)
+    assert baseline.text == final and baseline.rounds == 5 and baseline.tokens_used == 580
+    assert executed == ["get_weather", "validate_outfit", "search_wardrobe", "validate_outfit"]
+
+    monkeypatch.setattr(httpx, "AsyncClient", original_client)
+    seen.clear()
+    executed.clear()
+    _route(monkeypatch, [weather, search, finish], seen)
+    answer = await _llm().ask_with_tools("single piece only", "只推荐一件上衣", [WEATHER, SEARCH], execute)
+    assert executed == ["get_weather", "search_wardrobe"]
+    assert answer.text == baseline.text and answer.rounds == 3 and answer.tokens_used == 360
+    assert all(_offered_names(payload) == {"get_weather", "search_wardrobe"} for payload in seen)
+
+
+async def test_unavailable_tool_is_never_executed_and_repeat_shortens_loop(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    invalid = _reply(calls=[_call("validate_outfit", {"positions": [1]})])
+    _route(monkeypatch, [invalid, invalid, _reply("只推荐衬衫")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("unadvertised tool must not reach executor")
+
+    answer = await _llm().ask_with_tools("single piece only", "q", [WEATHER, SEARCH], execute)
+    assert answer.rounds == 3 and answer.tokens_used == 30
+    assert answer.text == "只推荐衬衫" and not answer.used
+    assert [entry.result for entry in answer.tool_trace] == [
+        {"error": "tool_not_available"}, {"error": "tool_not_available"},
+    ]
+    assert seen[-1]["tool_choice"] == "none"
+
+
+async def test_first_unavailable_tool_does_not_skip_needed_weather(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("validate_outfit", {"positions": [1]})]),
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+        _reply("穿衬衫"),
+    ], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 28}, "天气")
+
+    answer = await _llm().ask_with_tools("single piece only", "q", [WEATHER], execute)
+    assert executed == ["get_weather"]
+    assert answer.rounds == 3 and answer.text == "穿衬衫"
+    assert answer.tool_trace[0].result == {"error": "tool_not_available"}
+
+
+async def test_read_only_lane_finishes_when_repeat_adds_no_evidence(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    weather = _reply(calls=[_call("get_weather", {"day": "today"})])
+    _route(monkeypatch, [weather, weather, _reply("穿白衬衫")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        return ToolResult({"temperature_c": 28}, "天气")
+
+    answer = await _llm().ask_with_tools("single piece only", "q", [WEATHER, SEARCH], execute)
+    assert answer.rounds == 3 and answer.text == "穿白衬衫"
+    assert seen[-1]["tool_choice"] == "none"
+    assert len(answer.tool_trace) == 2

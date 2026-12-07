@@ -40,6 +40,50 @@ _CORE_CATEGORIES = frozenset(category.value for category in Category)
 _VIVID_STYLES = frozenset({"vivid", "bright", "colorful", "鲜艳", "亮色", "多彩"})
 
 
+# This is a narrow, deterministic capability gate, not a general intent classifier.
+# Unqualified what-to-wear questions, mixed instructions and active design sessions
+# keep the full tool set. Only an explicit one-piece limit can remove validation.
+_SINGLE_PIECE_ZH = re.compile(
+    r"(?:只|仅)(?:给我|帮我|为我)?(?:推荐|挑选|选择|挑|选|找|要|需要|想要)\s*[一1]\s*[件条双顶]"
+)
+_SINGLE_PIECE_EN = re.compile(
+    r"\b(?:(?:only|just)\s+(?:recommend|suggest|pick|choose|show me|give me)|"
+    r"(?:recommend|suggest|pick|choose|show me|give me)\s+(?:only|just))\s+"
+    r"(?:one|a single)\s+(?:[a-z-]+\s+){0,3}"
+    r"(?:item|piece|garment|top|shirt|blouse|jacket|coat|sweater|dress|skirt|pair)\b",
+    re.IGNORECASE,
+)
+_NO_COMPLETE_LOOK = re.compile(
+    r"(?:不要|不用|无需|不必|不需要|别|而不是)\s*(?:再)?(?:推荐|提供|给出|生成|搭配)?\s*"
+    r"(?:一套|整套|全套|完整(?:的)?(?:搭配|穿搭))(?:搭配|穿搭)?|"
+    r"\b(?:do not|don't|no need to|not|rather than|instead of|no)\s+"
+    r"(?:(?:recommend|suggest|give|build|create|provide)\s+)?(?:me\s+)?(?:a\s+)?"
+    r"(?:full|complete|entire|whole)\s+(?:outfit|look)\b",
+    re.IGNORECASE,
+)
+_MIXED_OR_QUOTED_SCOPE = re.compile(
+    r"[「」『』“”\"]|(?:不只|不仅|不止|如果|假设|示例|提示词|翻译)|"
+    r"(?:不要|别|不必|不需要|不想|不能|不应|不可以|不是)\s*(?:只|仅)|"
+    r"(?:整套|一套|全套|完整(?:的)?(?:搭配|穿搭))|"
+    r"(?:再|同时|另外|并(?:且)?)\s*(?:推荐|挑选|选择|选|搭配|配上|加上)|"
+    r"(?:[两二三四五2-5]\s*[件条双顶]|(?:多个|多件|几件|若干)|"
+    r"(?:和|与|以及|或者)\s*(?:[一1]\s*[件条双顶]|裤子|鞋子|裙子|上衣|外套))|"
+    r"\b(?:not only|(?:do not|don't|never|not)\s+(?:only|just)|"
+    r"if|suppose|example|translate|prompt|then|also|along with|as well as|"
+    r"(?:and|or)\s+(?:recommend|suggest|pick|choose|add|pair|one|a single|two|three|"
+    r"shoes|pants|trousers|jeans|skirts?|tops?|shirts?|coats?|jackets?)|"
+    r"(?:full|complete|entire|whole)\s+(?:outfit|look))\b",
+    re.IGNORECASE,
+)
+
+
+def explicit_single_piece_request(question: str) -> bool:
+    """Keep ambiguous/mixed turns on the existing complete-look path."""
+    if not (_SINGLE_PIECE_ZH.search(question) or _SINGLE_PIECE_EN.search(question)):
+        return False
+    return _MIXED_OR_QUOTED_SCOPE.search(_NO_COMPLETE_LOOK.sub("", question)) is None
+
+
 def _style_terms(raw: str | None) -> set[str]:
     return set(normalize_style_tags(re.split(r"[,，、;/；]+", raw or "")))
 
@@ -284,6 +328,7 @@ class AskButler:
         self.lang = lang
         self.focused_item_id = focused_item_id
         self.design_constraints = design_constraints
+        self.single_piece_only = design_constraints is None and explicit_single_piece_request(question)
         self.current_outfit_ids = set(current_outfit_ids or [])
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
@@ -342,17 +387,19 @@ class AskButler:
                 handler=self.search_wardrobe,
                 cache_key=_search_cache_key,
             ),
-            AskTool(
+        ]
+        if not self.single_piece_only:
+            tools.append(AskTool(
                 spec=_spec(
                     "validate_outfit",
-                    "Check the exact proposed set before recommending it. Include top + bottom or a dress, and shoes. "
-                    "Use the target date, the requested city, and the occasion (formal for an interview or meeting).",
+                    "Only for a complete outfit, not a single piece or partial pairing. "
+                    "Check the exact set: top + bottom or a dress, and shoes. "
+                    "Use the target date, requested city and occasion (formal for an interview or meeting).",
                     _OutfitArgs,
                     stage="verification" if design_constraints is not None else None,
                 ),
                 handler=self.validate_outfit,
-            ),
-        ]
+            ))
         if design_constraints is not None:
             tools.insert(0, AskTool(
                 spec=_spec("update_design_brief", "Apply this turn's explicit goal and temporary exceptions first. "
@@ -372,9 +419,16 @@ class AskButler:
             f"\nLocal date: {self.today.isoformat()}."
             "\nUse the already supplied wardrobe positions when sufficient. "
             "Compare known pieces directly; search only for missing evidence. "
-            "Do not repeat a search that already returned the needed positions. "
-            "Keep full-outfit validation and requested weather checks unchanged."
+            "Do not repeat a search that already returned the needed positions."
         )
+        if self.single_piece_only:
+            details += (
+                "\nThe current request explicitly limits this turn to one piece. "
+                "Return one verified wardrobe position with item_advice, or general with no positions. "
+                "Do not propose or validate a complete outfit. Keep requested weather checks."
+            )
+        else:
+            details += " Keep full-outfit validation and requested weather checks unchanged."
         if self.requested_date is not None:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
         if self.requested_occasion is not None:
@@ -684,6 +738,8 @@ class AskButler:
         return [by_id[item_id] for item_id in ids] if len(by_id) == len(ids) else None
 
     async def validate_outfit(self, raw: dict[str, Any]) -> ToolResult:
+        if self.single_piece_only:
+            return ToolResult({"valid": False, "error": "single_piece_only"}, "")
         if self.design_constraints is not None and not self.brief_updated:
             return ToolResult({"valid": False, "error": "update_design_brief first"}, "")
         invalid = ToolResult({"valid": False, "error": "invalid outfit arguments"}, "")
@@ -750,6 +806,8 @@ class AskButler:
         if reply_kind == "general":
             return [] if not positions else None
         if reply_kind not in ("item_advice", "outfit") or not positions:
+            return None
+        if self.single_piece_only and (reply_kind != "item_advice" or len(positions) != 1):
             return None
         items = await self._fetch_wearable(positions)
         if items is None:

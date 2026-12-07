@@ -527,6 +527,7 @@ def _build_system_prompt(
     structured: bool = False,
     recent_ref_positions: list[int] | None = None,
     butler: bool = False,
+    single_piece_only: bool = False,
 ) -> str:
     # BE#66 — compose the system prompt from the shared `llm_prompts` modules
     # (persona / preference rules / reasoning policy / response contract) instead
@@ -570,7 +571,7 @@ def _build_system_prompt(
             json.dumps(payload, ensure_ascii=False),
             reasoning_policy(lang),
             ask_structured_contract(lang) if structured else None,
-            ask_butler_contract(lang) if butler else None,
+            ask_butler_contract(lang, single_piece_only=single_piece_only) if butler else None,
         ]
     )
 
@@ -1192,6 +1193,7 @@ async def answer_question(
         structured=structured,
         recent_ref_positions=recent_positions,
         butler=butler is not None,
+        single_piece_only=butler is not None and butler.single_piece_only,
     )
     system_prompt += purchase_context.prompt()
     wear_feedback_revisions: list[int] = []
@@ -1286,7 +1288,10 @@ async def answer_question(
         used_tools = tool_answer.used
         tool_trace = tool_answer.tool_trace
         failure_reason = tool_answer.failure_reason
-        logger.info("ask.tool_loop", rounds=tool_answer.rounds, tools=[u.tool for u in used_tools])
+        logger.info(
+            "ask.tool_loop", rounds=tool_answer.rounds, tools=[u.tool for u in used_tools],
+            provider_tokens=tool_answer.tokens_used, scope="single_piece" if butler.single_piece_only else "standard",
+        )
         answer = tool_answer
         tools_completed = bool(tool_answer.text)
         if not tools_completed:

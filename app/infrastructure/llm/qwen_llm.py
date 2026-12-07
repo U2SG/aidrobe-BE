@@ -176,6 +176,8 @@ class QwenLlm:
         no_progress_stop = False
         last_check_only = False
         repair_used = False
+        unavailable_calls = 0
+        unavailable_only_rounds = 0
         try:
             async with (
                 asyncio.timeout(tool_timeout) as deadline,
@@ -198,11 +200,13 @@ class QwenLlm:
                         "temperature": 0.2 if verified else 0.8,
                         **_thinking_off(self.settings.QWEN_LLM_MODEL),
                     }
+                    offered = (
+                        [tool for tool in tool_defs if tool["function"]["name"] == required_tool]
+                        if required_tool is not None else tool_defs
+                    )
+                    offered_names = {tool["function"]["name"] for tool in offered}
                     if tool_defs:
-                        payload["tools"] = (
-                            [tool for tool in tool_defs if tool["function"]["name"] == required_tool]
-                            if required_tool is not None else tool_defs
-                        )
+                        payload["tools"] = offered
                         if final:
                             payload["tool_choice"] = "none"
                         elif required_tool is not None and required_tool == verification_tool:
@@ -228,10 +232,14 @@ class QwenLlm:
                     )
                     validation_failed = False
                     only_successful_reads = bool(calls)
+                    only_unavailable = bool(calls)
                     new_evidence = False
                     for call in calls:
                         function = call.get("function") or {}
                         name = str(function.get("name") or "")
+                        unavailable = name not in offered_names
+                        only_unavailable &= unavailable
+                        unavailable_calls += int(unavailable)
                         started = monotonic()
                         result = ToolResult({"error": "tool execution interrupted"}, "")
                         try:
@@ -243,8 +251,8 @@ class QwenLlm:
                         try:
                             if not isinstance(arguments, dict):
                                 result = ToolResult({"error": "tool arguments must be a JSON object"}, "")
-                            elif required_tool is not None and name != required_tool:
-                                result = ToolResult({"error": f"only {required_tool} is available now"}, "")
+                            elif unavailable:
+                                result = ToolResult({"error": "tool_not_available"}, "")
                             else:
                                 phase = "tool"
                                 result = await execute(name, arguments)
@@ -292,6 +300,12 @@ class QwenLlm:
                             }
                         )
                         phase = "provider"
+                    unavailable_only_rounds = unavailable_only_rounds + 1 if only_unavailable else 0
+                    if (unavailable_only_rounds >= 2 and setup_done
+                            and verification_tool is None and outfit_check is None):
+                        # A provider ignoring the advertised capability set must
+                        # not spend the rest of the turn retrying impossible calls.
+                        round_limit = min(round_limit, rounds + 1)
                     if (validation_failed and verification_tool is not None and not verified
                             and rounds == round_limit - 1 and not repair_used):
                         # A rejected mandatory verification still gets its original
@@ -323,7 +337,8 @@ class QwenLlm:
             # Counters only: no user content, filter values, provider payloads or credentials.
             logger.info("ask.tool_loop.evidence", rounds=rounds, read_calls=read_calls,
                         cache_hits=cache_hits, unique_evidence=len(evidence_seen),
-                        stopped_for_no_progress=no_progress_stop)
+                        stopped_for_no_progress=no_progress_stop, unavailable_calls=unavailable_calls,
+                        provider_tokens=tokens)
 
 
 def _extract_total_tokens(data: dict[str, Any]) -> int:

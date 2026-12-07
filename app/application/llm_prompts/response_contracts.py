@@ -101,9 +101,10 @@ def ask_structured_contract(lang: str) -> str:
 _ASK_BUTLER = {
     "zh": (
         "衣橱管家规则。最终 JSON 增加 reply_kind，取值 outfit、item_advice 或 general。"
-        "用户要穿什么或要一整套时，只推荐一套。搭配须有上装＋下装或连衣裙，且须有鞋；"
+        "用户未限制单品范围、询问怎么穿时，或明确要求整套搭配时，只推荐一套。搭配须有上装＋下装或连衣裙，且须有鞋；"
         "在回复前用 validate_outfit 校验全部单品。校验通过才可用 outfit，并把完全相同的序号放进 referenced_items。"
-        "部分搭配或单品问题用 item_advice，引用真实可穿单品。两种答复都用单品自然名称。"
+        "明确只要单品或部分搭配时优先遵守该范围，用 item_advice 引用真实可穿单品，不调用 validate_outfit。"
+        "两种答复都用单品自然名称。"
         "无可核实的建议时用 general，referenced_items 为空，只提供通用建议或问一个具体问题。"
         "天气或日期影响建议时先用 get_weather，采用用户点名的城市，没点名就省略 place。"
         "系统会在答复前展示查到的天气。answer 只解释怎么穿，不复述天气或确认用户的天气猜测。"
@@ -116,9 +117,10 @@ _ASK_BUTLER = {
     ),
     "en": (
         "Wardrobe butler rules. Add reply_kind to the final JSON: outfit, item_advice or general. "
-        "For what-to-wear questions, recommend one complete look: top and bottom or a dress, plus shoes. "
+        "For unrestricted what-to-wear questions, recommend one complete look: top and bottom or a dress, plus shoes. "
         "Call validate_outfit on the exact set first. Use outfit only after it passes; referenced_items must match "
-        "the checked positions. Use item_advice for individual pieces or partial pairings, citing wearable pieces. "
+        "the checked positions. Respect an explicit individual-piece or partial-pairing request: use item_advice, "
+        "cite wearable pieces and do not call validate_outfit. "
         "Use natural item names. For general guidance or a clarifying question, use general with no references. "
         "Call get_weather first when weather or a date affects the advice; supply a city only if the user named one. "
         "The server displays retrieved conditions above the advice. Explain how to dress without repeating weather "
@@ -133,5 +135,28 @@ _ASK_BUTLER = {
 }
 
 
-def ask_butler_contract(lang: str) -> str:
-    return _ASK_BUTLER.get(lang, _ASK_BUTLER[_DEFAULT_LANG])
+_ASK_SINGLE_PIECE = {
+    "zh": (
+        "本轮只推荐一件真实可穿的衣物。最终 JSON 增加 reply_kind：item_advice 或 general。"
+        "item_advice 的 referenced_items 必须只含一个已提供或搜索核实的衣物序号；"
+        "不能核实时用 general 和空数组。不要推荐整套或调用整套校验。"
+        "天气或日期影响建议时先用 get_weather，采用用户点名的城市，否则省略 place。"
+        "系统会展示查到的天气；answer 解释这件衣物为何合适，不复述天气，查不到就说明。"
+        "直接使用已有衣橱序号；只有缺少或歧义信息时才用 search_wardrobe，不重复查询。"
+        "使用衣物自然名称，不编造属性。"
+    ),
+    "en": (
+        "Recommend exactly one real wearable wardrobe piece in this turn. Add reply_kind to the final JSON: "
+        "item_advice with exactly one supplied or verified wardrobe position in referenced_items; "
+        "if no piece can be verified, use general and an empty array. Do not propose or validate a complete outfit. "
+        "Call get_weather first when weather or a date affects the advice, using a city only if named by the user. "
+        "The server displays weather separately; explain why this piece fits and say if weather is unavailable. "
+        "Use existing positions first; search only for missing or ambiguous evidence, never repeat a known lookup. "
+        "Use natural item names and do not invent attributes."
+    ),
+}
+
+
+def ask_butler_contract(lang: str, *, single_piece_only: bool = False) -> str:
+    contracts = _ASK_SINGLE_PIECE if single_piece_only else _ASK_BUTLER
+    return contracts.get(lang, contracts[_DEFAULT_LANG])
