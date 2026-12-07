@@ -14,35 +14,30 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 
 from app.application.cost_guard import assert_within_quota
-from app.application.durable.answer_delivery import AnswerSource, AnswerSpan, SPAN_BATCH_COUNT, SPAN_CHARS
+from app.application.durable.answer_delivery import SPAN_BATCH_COUNT, SPAN_CHARS, AnswerSource, AnswerSpan
 from app.application.durable.control import new_id
-from app.application.durable.narrative_stream import (
-    estimated_tokens,
-    narrative_events,
-    NarrativeUsage,
-    until_stopped,
-)
+from app.application.durable.narrative_stream import NarrativeUsage, estimated_tokens, narrative_events, until_stopped
 from app.application.durable.plugin import (
     AgentDomainPlugin,
     AidrobePlugin,
-    decision_narrative,
-    digest,
     DomainCommitStatus,
     DomainRejected,
+    RevisionConflict,
+    VerifiedDecision,
+    decision_narrative,
+    digest,
     encoded,
     grounded_text,
     question_from_input,
-    RevisionConflict,
-    VerifiedDecision,
 )
-from app.application.durable.runtime import RunRef, TERMINAL
+from app.application.durable.runtime import TERMINAL, RunRef
 from app.application.durable.runtime_stream import coalesced
 from app.application.ports.llm import ProviderStreamError, StreamingLlm
 from app.bootstrap.container import llm_service, weather_service
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable.answer_delivery import load_committed_answer
-from app.infrastructure.durable.ledger import append_batch, LedgerIntegrityError, PendingEvent, set_tenant
+from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent, append_batch, set_tenant
 from app.infrastructure.durable.region import require_home
 from app.infrastructure.durable.runtime_effects import reserve_ask_execution
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
