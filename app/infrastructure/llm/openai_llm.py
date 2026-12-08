@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
@@ -12,6 +12,9 @@ from app.application.ports.llm import (
     ProviderResponseUnavailable,
     ProviderStreamError,
     TextChunk,
+    ToolAskAnswer,
+    ToolExecutor,
+    ToolSpec,
 )
 from app.application.ports.llm_context import (
     ProviderRequestLedgerError,
@@ -21,7 +24,9 @@ from app.application.ports.llm_context import (
 )
 from app.config.settings import Settings
 from app.infrastructure.llm.request_context import provider_request_identity
+from app.infrastructure.llm.responses_round import ResponsesRoundCodec
 from app.infrastructure.llm.text_stream import http_text_stream
+from app.infrastructure.llm.tool_loop import run_ask_tool_loop
 
 logger = structlog.get_logger(__name__)
 
@@ -45,6 +50,7 @@ class OpenAiLlm:
     RESPONSES_URL = "https://api.openai.com/v1/responses"
 
     def __init__(self, settings: Settings) -> None:
+        self.settings = settings
         self.api_key = settings.OPENAI_API_KEY
         self.model = settings.OPENAI_LLM_MODEL
         self.timeout_seconds = settings.LLM_TIMEOUT_SECONDS
@@ -165,6 +171,25 @@ class OpenAiLlm:
             )
             return LlmAnswer(text="", tokens_used=0)
 
+    async def ask_with_tools(
+        self,
+        system_prompt: str,
+        question: str,
+        tools: Sequence[ToolSpec],
+        execute: ToolExecutor,
+        *,
+        json_mode: bool = False,
+        max_rounds: int = 5,
+    ) -> ToolAskAnswer:
+        return await run_ask_tool_loop(
+            system_prompt, question, tools, execute,
+            settings=self.settings, provider="openai", model=self.model,
+            url=self.RESPONSES_URL, api_key=self.api_key or "",
+            logger=logger, provider_request_id=_provider_request_id,
+            extra_payload={}, codec=ResponsesRoundCodec(),
+            json_mode=json_mode, max_rounds=max_rounds,
+        )
+
     async def retrieve_response(
         self, response_id: str, *, expected_model: str | None = None,
     ) -> LlmAnswer:
@@ -264,3 +289,7 @@ def _extract_total_tokens(data: dict[str, Any]) -> int:
         if isinstance(total, int):
             return total
     return 0
+
+
+def _provider_request_id(response: httpx.Response | None, data: Any = None) -> str | None:
+    return response.headers.get("x-request-id") if response is not None else None

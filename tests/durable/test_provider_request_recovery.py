@@ -497,3 +497,46 @@ async def test_concurrent_duplicate_activity_waits_for_original_decision(
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         await engine.dispose()
+
+
+async def test_tool_round_receipt_cannot_be_replayed_as_single_ask(
+    postgres_url: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CrashAfterToolThenAsk(CrashAfterStoredResponsePlugin):
+        async def decide(
+            self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+            preconditions: list[dict[str, Any]], execution_id: UUID,
+        ) -> VerifiedDecision:
+            identity = provider_request_identity("openai", "https://api.openai.com/v1/responses")
+            await record_provider_request_started(
+                identity.request_attempt_id, provider="openai", model="gpt-5.2",
+                operation="tool_round", client_request_id=identity.client_request_id,
+            )
+            await record_provider_response_received(
+                identity.request_attempt_id, provider_request_id="tool-round-req",
+                response_id="resp_tool_round", response_model="gpt-5.2",
+                stored=True, http_status=200, tokens_used=10,
+            )
+            return await super().decide(session, ref, principal_id, question, preconditions, execution_id)
+
+    async def retrieve(
+        self, response_id: str, *, expected_model: str | None = None,
+    ) -> LlmAnswer:
+        raise AssertionError("A final text response cannot replay earlier local tools")
+
+    monkeypatch.setattr(openai_llm.OpenAiLlm, "retrieve_response", retrieve)
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    plugin = CrashAfterToolThenAsk()
+    runtime = RuntimeActivities(factory, plugin)
+    activity_env = ActivityEnvironment()
+    ref = await _admit(factory)
+    try:
+        assert await activity_env.run(runtime.prepare, ref) == "ready"
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            await activity_env.run(runtime.decide, ref)
+        assert await activity_env.run(runtime.decide, ref) == "effect_unknown"
+        assert await activity_env.run(runtime.settle, ref, "effect_unknown") == "failed"
+        assert plugin.provider_calls == 1 and plugin.recovery_calls == 0
+    finally:
+        await engine.dispose()

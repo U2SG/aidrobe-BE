@@ -368,12 +368,19 @@ class RuntimeActivities:
                     return "cancelled"
                 if current["deactivated_at"] or current["purged_at"]:
                     return "principal_inactive"
+                # Stored text from a later plain Ask cannot reconstruct an
+                # earlier tool round's local brief, approvals or context.
                 recovery_request = (await session.execute(text("""
-                    SELECT request_attempt_id,provider,model,response_model,response_id,stored
-                    FROM agent_provider_requests
-                    WHERE tenant_id=:tenant AND tool_execution_id=:exec
-                      AND operation='ask' AND status IN ('response_received','retrieved')
-                    ORDER BY response_received_at DESC LIMIT 1
+                    SELECT p.request_attempt_id,p.provider,p.model,p.response_model,p.response_id,p.stored
+                    FROM agent_provider_requests p
+                    WHERE p.tenant_id=:tenant AND p.tool_execution_id=:exec
+                      AND p.operation='ask' AND p.status IN ('response_received','retrieved')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_provider_requests t
+                          WHERE t.tenant_id=p.tenant_id AND t.tool_execution_id=p.tool_execution_id
+                            AND t.operation='tool_round'
+                      )
+                    ORDER BY p.response_received_at DESC LIMIT 1
                 """), params)).mappings().one_or_none()
                 if recovery_request is None:
                     return "effect_unknown"

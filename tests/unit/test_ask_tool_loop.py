@@ -11,7 +11,8 @@ import pytest
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.config.settings import Settings
-from app.infrastructure.llm.qwen_llm import QwenLlm, _extract_usage
+from app.infrastructure.llm.qwen_llm import QwenLlm
+from app.infrastructure.llm.tool_loop import _extract_usage
 
 WEATHER = ToolSpec(
     name="get_weather",
