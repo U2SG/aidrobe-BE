@@ -377,15 +377,18 @@ class AskButler:
                 handler=self.get_weather,
             ),
             AskTool(
-                spec=_spec(
-                    "search_wardrobe",
-                    "Search owned pieces by category, colour, title, season, formality or status. "
-                    "Results use the same 1-based positions as the initial wardrobe list. "
-                    "Use the supplied positions first. Search only for missing or ambiguous evidence. "
-                    "For a category comparison, one category search can return multiple pieces; "
-                    "do not search each known piece or repeat filters that already returned results. "
-                    "Search by title only when identifying an ambiguous piece or checking wearability.",
-                    _SearchArgs,
+                spec=replace(
+                    _spec(
+                        "search_wardrobe",
+                        "Search owned pieces by category, colour, title, season, formality or status. "
+                        "Results use the same 1-based positions as the initial wardrobe list. "
+                        "Use the supplied positions first. Search only for missing or ambiguous evidence. "
+                        "For a category comparison, one category search can return multiple pieces; "
+                        "do not search each known piece or repeat filters that already returned results. "
+                        "Search by title only when identifying an ambiguous piece or checking wearability.",
+                        _SearchArgs,
+                    ),
+                    max_successful_calls=1 if self.single_piece_only else None,
                 ),
                 handler=self.search_wardrobe,
                 cache_key=_search_cache_key,
@@ -430,7 +433,9 @@ class AskButler:
                 "Return one verified wardrobe position with item_advice, or general with no positions. "
                 "Do not propose or validate a complete outfit. Use at most one weather lookup: "
                 "choose now only for explicitly current conditions; otherwise use the requested day/forecast. "
-                "Never query both current and daily weather for the same recommendation."
+                "Never query both current and daily weather for the same recommendation. "
+                "If wardrobe search is necessary, combine category, title and style filters in one broad query; "
+                "do not issue a second search for the same single-piece recommendation."
             )
         else:
             details += " Keep full-outfit validation and requested weather checks unchanged."

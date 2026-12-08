@@ -531,6 +531,49 @@ async def test_single_piece_weather_tool_is_removed_after_first_success(monkeypa
     assert seen[1]["tool_choice"] == "auto"
 
 
+async def test_single_piece_wardrobe_search_is_removed_after_first_success(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("search_wardrobe", {"category": "top"})], tokens=100),
+        _reply("推荐白色上衣。", tokens=120),
+    ], seen)
+    executed: list[str] = []
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"items": [{"position": 1, "category": "top"}]}, "找到一件上衣")
+
+    search_once = replace(SEARCH, max_successful_calls=1)
+    result = await _llm().ask_with_tools("single-piece contract", "只推荐一件上衣",
+                                         [WEATHER, search_once], execute)
+    assert result.text == "推荐白色上衣。" and result.rounds == 2
+    assert result.tokens_used == 220 and executed == ["search_wardrobe"]
+    assert _offered_names(seen[0]) == {"get_weather", "search_wardrobe"}
+    assert _offered_names(seen[1]) == {"get_weather"}
+
+
+async def test_failed_search_does_not_consume_successful_call_budget(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("search_wardrobe", {"category": "top"})]),
+        _reply(calls=[_call("search_wardrobe", {"category": "top", "text": "white"})]),
+        _reply("没有找到合适的单品。"),
+    ], seen)
+    attempts = 0
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return ToolResult({"error": "temporary read failure"}, "")
+        return ToolResult({"items": [{"position": 1, "category": "top"}]}, "找到一件上衣")
+
+    result = await _llm().ask_with_tools(
+        "single-piece contract", "只推荐一件上衣",
+        [replace(SEARCH, max_successful_calls=1)], execute,
+    )
+    assert attempts == 2 and result.rounds == 3
+    assert _offered_names(seen[1]) == {"search_wardrobe"}
+
+
 async def test_failed_weather_does_not_consume_successful_call_budget(monkeypatch) -> None:
     seen: list[dict[str, Any]] = []
     _route(monkeypatch, [

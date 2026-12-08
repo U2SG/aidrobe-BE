@@ -402,6 +402,7 @@ async def test_single_piece_multi_turn_compact_contract_remembers_then_forgets_p
             assert json_mode
             assert {tool.name for tool in tools} == {"get_weather", "search_wardrobe"}
             assert next(tool for tool in tools if tool.name == "get_weather").max_successful_calls == 1
+            assert next(tool for tool in tools if tool.name == "search_wardrobe").max_successful_calls == 1
             assert "reply_kind" in system_prompt and "trip_intent" in system_prompt
             assert "rejected_focused_item" in system_prompt
             self.calls += 1

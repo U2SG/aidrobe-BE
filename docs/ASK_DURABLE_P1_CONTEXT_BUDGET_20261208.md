@@ -9,11 +9,11 @@ the development-only uncapped Ask override.
 ## Changes
 
 1. ToolSpec now supports an optional positive max_successful_calls per Ask turn.
-   Single-piece Ask sets get_weather to one successful read. After success the
-   tool is removed from subsequent provider tool definitions. Failed weather
-   calls remain retryable. Duplicate calls in the same provider batch are
-   rejected after the first successful call. Standard Ask and active designer
-   sessions retain the previous unbounded weather behavior and mandatory
+   Single-piece Ask sets both get_weather and search_wardrobe to one successful
+   read each. After success the tool is removed from subsequent provider tool
+   definitions. Failed reads remain retryable. Duplicate calls in the same
+   provider batch are rejected after the first successful call. Standard Ask
+   and active designer sessions retain their previous tool budgets and mandatory
    complete-outfit verification.
 2. Single-piece Ask uses a compact JSON contract while preserving all fields
    consumed by the existing parser and persistence path:
@@ -33,12 +33,19 @@ the development-only uncapped Ask override.
 ## Tests
 
 - App-layer/provider unit tests, single-piece scope tests, prompt contract tests,
-  weather service tests and Ask Butler API tests: 111 passed.
-- New two-turn Ask Butler integration test persists an explicit negative fit
-  preference on turn one, reads it into turn two's compact prompt, then honors
-  an explicit forget request and confirms the live preference row is removed.
-  The same conversation retains both turns' active constraints and exactly
-  four user/assistant messages.
+  weather service tests and Ask Butler API tests: 113 passed.
+- Two-turn fake-provider Ask Butler integration test persists an explicit
+  negative fit preference on turn one, reads it into turn two's compact prompt,
+  then honors an explicit forget request and confirms the live preference row
+  is removed. The same conversation retains both turns' active constraints and
+  exactly four user/assistant messages.
+- Real Qwen /v1/ask multi-turn run also passed on the isolated dev account:
+  turn one stored a negative preference; turn two read and forgot it, returned
+  one verified item, and kept the same conversation ID. The preference row is
+  soft-deleted, not hard-deleted. Turn two used 5,278 tokens and one wardrobe
+  search plus one weather read. The earlier same-question follow-up used 6,072
+  tokens and two wardrobe searches; the new successful-search cap removed the
+  duplicate search (13.1% lower observed tokens, not a population average).
 - Ruff: passed.
 - Mypy on six changed source modules: passed.
 - Real Provider UI acceptance: passed, with L01/L02/L03 screenshots, exact
@@ -94,8 +101,7 @@ do not attribute the full wall-clock difference to prompt compression.
 ## Next acceptance
 
 - GitHub CI for the updated PR #236.
-- Real Provider multi-turn follow-up with explicit preference revision/forget
-  and focused-item rejection; the fake-provider persistence/continuity regression
-  now passes locally.
+- Repeat the preference remember/forget flow through the Durable Run transport,
+  not only the /v1/ask API path, and verify no duplicate business Run on resume.
 - Real full-outfit and designer-session regressions on the provider stack.
 - Collect a broader sample before making any average token/latency claim.

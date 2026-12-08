@@ -10,6 +10,7 @@ services:
       ENABLE_ASK_TOOLS: "true"
       ENABLE_ASK_STRUCTURED_OUTPUT: "true"
       ENABLE_ASK_CONVERSATIONS: "true"
+      ENABLE_PREFERENCE_MEMORY: "true"
       ENABLE_DESIGNER_SESSIONS: "true"
       WEATHER_PROVIDER: qweather
       QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
@@ -27,6 +28,7 @@ services:
       ENABLE_ASK_TOOLS: "true"
       ENABLE_ASK_STRUCTURED_OUTPUT: "true"
       ENABLE_ASK_CONVERSATIONS: "true"
+      ENABLE_PREFERENCE_MEMORY: "true"
       ENABLE_DESIGNER_SESSIONS: "true"
       WEATHER_PROVIDER: qweather
       QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com

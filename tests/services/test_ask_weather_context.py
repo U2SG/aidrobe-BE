@@ -222,7 +222,7 @@ async def test_single_piece_scope_preserves_weather_and_wearability_validation(d
     assert {spec.name for spec in butler.registry.specs} == {"get_weather", "search_wardrobe"}
     single_specs = {spec.name: spec for spec in butler.registry.specs}
     assert single_specs["get_weather"].max_successful_calls == 1
-    assert single_specs["search_wardrobe"].max_successful_calls is None
+    assert single_specs["search_wardrobe"].max_successful_calls == 1
     observed = await butler.registry.execute("get_weather", {"when": "today"})
     assert observed.content["temperature_c"] == 24
     assert (await butler.validate_outfit({"positions": [1, 2, 3]})).content["error"] == "single_piece_only"
