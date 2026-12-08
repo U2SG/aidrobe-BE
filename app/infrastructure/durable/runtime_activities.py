@@ -33,6 +33,7 @@ from app.application.durable.plugin import (
 from app.application.durable.runtime import TERMINAL, RunRef
 from app.application.durable.runtime_stream import coalesced
 from app.application.ports.llm import ProviderStreamError, StreamingLlm
+from app.application.ports.llm_context import provider_correlation
 from app.bootstrap.container import llm_service, weather_service
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
@@ -514,6 +515,7 @@ class RuntimeActivities:
 
     async def _publish_narrative(self, ref: RunRef) -> str:
         answer_ref: tuple[AnswerSource, str, UUID] | None = None
+        execution_id: UUID | None = None
         async with self.transaction(ref) as session:
             run = await _run(session, ref, lock=True)
             if run["status"] != "running":
@@ -523,6 +525,10 @@ class RuntimeActivities:
             state = await _load_checkpoint(session, ref, ref.run_id)
             if state.get("next") != "narrate":
                 raise DomainRejected("unsupported_checkpoint")
+            execution_id = await session.scalar(text("""
+                SELECT tool_execution_id FROM agent_tool_executions
+                WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask' AND tool_call_id='ask'
+            """), _params(ref))
             if "answer_source" in state:
                 source_ref = AnswerSource.parse(state["answer_source"])
                 commit = UUID(state["domain_commit_id"])
@@ -594,15 +600,16 @@ class RuntimeActivities:
         source = narrative_events(message, narrative, offset, provider, self.narrative_slots, usage)
         stream = until_stopped(source, lambda: self._narrative_stop(ref, stop)) if provider is not None else source
         chunks = coalesced(stream, text_ms=self.narrative_window_ms)
-        async with aclosing(chunks) as fragments:
-            async for fragment in fragments:
-                if fragment["type"] == "TEXT_MESSAGE_CONTENT":
-                    offset += len(fragment["delta"])
-                outcome = await self._append_narrative(
-                    ref, narrative, fragment, offset, stop, provider, usage,
-                )
-                if outcome is not None:
-                    return outcome
+        with provider_correlation(str(execution_id) if execution_id is not None else None):
+            async with aclosing(chunks) as fragments:
+                async for fragment in fragments:
+                    if fragment["type"] == "TEXT_MESSAGE_CONTENT":
+                        offset += len(fragment["delta"])
+                    outcome = await self._append_narrative(
+                        ref, narrative, fragment, offset, stop, provider, usage,
+                    )
+                    if outcome is not None:
+                        return outcome
         return "committed"
 
     async def _narrative_stop(self, ref: RunRef, stop: asyncio.Event) -> str:

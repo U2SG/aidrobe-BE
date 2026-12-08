@@ -14,6 +14,7 @@ from app.application.durable.narrative_stream import narrative_events, until_sto
 from app.application.durable.plugin import DomainRejected
 from app.application.durable.runtime_stream import coalesced, from_batch
 from app.application.ports.llm import ProviderStreamError, TextChunk
+from app.application.ports.llm_context import current_provider_correlation_id, provider_correlation
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import cancel
 from app.infrastructure.durable.delivery import subscribe
@@ -38,9 +39,11 @@ class FakeStreamingProvider:
         self.calls = 0
         self.pulls = 0
         self.approved = ""
+        self.correlation_ids = []
 
     async def stream_text(self, instructions, text):
         self.calls += 1
+        self.correlation_ids.append(current_provider_correlation_id())
         self.approved = text
         try:
             self.pulls += 1
@@ -143,7 +146,8 @@ class FragmentedWire(httpx.AsyncByteStream):
 async def test_real_http_adapters_decode_fragmented_sse_using_configured_model(monkeypatch, protocol, truncated):
     settings = SimpleNamespace(
         OPENAI_API_KEY="test", QWEN_API_KEY="test", OPENAI_LLM_MODEL="test-model", QWEN_LLM_MODEL="test-model",
-        LLM_ASK_TIMEOUT_SECONDS=2, LLM_TIMEOUT_SECONDS=2, QWEN_LLM_BASE_URL="https://provider.invalid/configured",
+        LLM_ASK_TIMEOUT_SECONDS=2, LLM_TIMEOUT_SECONDS=2,
+        QWEN_LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
     )
     module = openai_llm if protocol == "responses" else qwen_llm
     provider = openai_llm.OpenAiLlm(settings) if protocol == "responses" else qwen_llm.QwenLlm(settings)
@@ -161,21 +165,26 @@ async def test_real_http_adapters_decode_fragmented_sse_using_configured_model(m
         )
         data = json.loads(request.content)
         assert data["stream"] is True and data["model"] == "test-model"
+        if protocol == "responses":
+            assert request.headers.get("x-client-request-id")
+        else:
+            assert request.headers.get("x-dashscope-custom-data") == "durable-stream-execution"
         body = b": keepalive\r\n\r\n"
         for frame in frames + ([] if truncated else terminal):
             encoded = frame.encode() if isinstance(frame, str) else json.dumps(frame, ensure_ascii=False).encode()
             body += b"data: " + encoded + b"\r\n\r\n"
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=FragmentedWire(body))
 
-    def fixture_transport(*args):
-        return http_text_stream(*args, transport=httpx.MockTransport(respond))
+    def fixture_transport(*args, **kwargs):
+        return http_text_stream(*args, transport=httpx.MockTransport(respond), **kwargs)
 
     monkeypatch.setattr(module, "http_text_stream", fixture_transport)
-    async with aclosing(provider.stream_text("approved text only", "中文")) as chunks:
-        assert await anext(chunks) == TextChunk(0, "中")
-        assert await anext(chunks) == TextChunk(1, "文")
-        with pytest.raises(ProviderStreamError if truncated else StopAsyncIteration):
-            await anext(chunks)
+    with provider_correlation("durable-stream-execution"):
+        async with aclosing(provider.stream_text("approved text only", "中文")) as chunks:
+            assert await anext(chunks) == TextChunk(0, "中")
+            assert await anext(chunks) == TextChunk(1, "文")
+            with pytest.raises(ProviderStreamError if truncated else StopAsyncIteration):
+                await anext(chunks)
 
 
 @pytest.mark.parametrize("finish", ["disconnect", "worker_loss", "cancel", "provider_error", "mismatch"])
@@ -226,6 +235,12 @@ async def test_streaming_activity_replays_verified_prefix_and_settles_once(postg
                 "completed" if expected == "committed" else "cancelled" if finish == "cancel" else "failed"
             )
             assert plugin.invocations == provider.calls == 1 and provider.closed.is_set()
+            async with activities.transaction(ref) as db:
+                execution_id = await db.scalar(text("""
+                    SELECT tool_execution_id FROM agent_tool_executions
+                    WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask' AND tool_call_id='ask'
+                """), {"tenant": owner, "run": ref.run_id})
+            assert provider.correlation_ids == [str(execution_id)]
             async with aclosing(subscribe(factory, None, owner, ref.thread_id, cursor)) as reader:
                 tail = []
                 async for event in reader:

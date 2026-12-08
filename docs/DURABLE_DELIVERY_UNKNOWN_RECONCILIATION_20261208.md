@@ -56,7 +56,7 @@
 
 ## 边界与未完成项
 
-- Aidrobe 的 `aidrobe.ask` 仍是独立的模型调用路径。当前 Qwen/OpenAI LLM Port 没有统一的 provider-side query-by-request-id 契约；如果模型服务端已接受请求但响应丢失，该路径仍按未知副作用保留为人工审核，不会盲目再次调用。不能把 ToolGateway 的 Provider 查询能力错误地套用到普通 LLM 请求上。
+- Aidrobe 的 `aidrobe.ask` 仍是独立的模型调用路径。已补充 Durable execution correlation、Qwen DashScope business correlation、OpenAI per-request client ID 及 Provider request ID 结构化日志；但 Qwen/OpenAI LLM Port 仍没有统一的 provider-side query-by-request-id / retrieve-response 契约。如果模型服务端已接受请求但响应丢失，该路径仍按未知副作用保留为人工审核，不会盲目再次调用。详见 `docs/LLM_PROVIDER_REQUEST_CORRELATION_20261208.md`。不能把 ToolGateway 的 Provider 查询能力错误地套用到普通 LLM 请求上。
 - Durable Domain Outbox 的跨数据库投递仍沿用稳定 receipt ID + Inbox 去重 + authoritative source re-read；本轮没有改变其 redrive 规则。
 - 本轮没有生产部署、数据库迁移或对现有业务工具增加新权限。
 

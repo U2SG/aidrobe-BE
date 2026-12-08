@@ -15,6 +15,7 @@ from app.application.ask.answer_question import answer_question, build_item_ref_
 from app.application.durable.answer_delivery import AnswerSource
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmPort
+from app.application.ports.llm_context import provider_correlation
 from app.application.ports.weather import WeatherPort
 from app.common.item_labels import localized_item_name
 from app.config.settings import get_settings
@@ -118,11 +119,14 @@ class AidrobePlugin:
             expected = preconditions[0]["expected_revision"]
             if expected != binding["styling_revision"]:
                 raise RevisionConflict(str(conversation), binding["styling_revision"])
-        result = await answer_question(
-            session, principal_id, question=question, context=None, llm=self.llm(),
-            weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
-            conversation_id=conversation, request_id=execution_id, expected_revision=expected,
-        )
+        # The execution ID is an opaque support/audit correlation key. Provider
+        # adapters attach it to outbound requests without sending user content.
+        with provider_correlation(str(execution_id)):
+            result = await answer_question(
+                session, principal_id, question=question, context=None, llm=self.llm(),
+                weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
+                conversation_id=conversation, request_id=execution_id, expected_revision=expected,
+            )
         if binding is None:
             await session.execute(text("""
                 INSERT INTO agent_thread_domains (tenant_id,thread_id,conversation_id) VALUES (:tenant,:thread,:conv)

@@ -19,7 +19,9 @@ from app.application.ports.llm import (
     ToolTrace,
     ToolUse,
 )
+from app.application.ports.llm_context import current_provider_correlation_id
 from app.config.settings import Settings
+from app.infrastructure.llm.request_context import provider_request_identity
 from app.infrastructure.llm.text_stream import http_text_stream
 
 logger = structlog.get_logger(__name__)
@@ -84,6 +86,18 @@ def _thinking_off(model: str) -> dict[str, Any]:
     return {"enable_thinking": False} if model.startswith("qwen3") else {}
 
 
+def _provider_request_id(response: httpx.Response | None, data: Any = None) -> str | None:
+    if response is not None:
+        value = response.headers.get("x-request-id")
+        if isinstance(value, str) and value:
+            return value[:256]
+    if isinstance(data, dict):
+        value = data.get("request_id") or data.get("id")
+        if isinstance(value, str) and value:
+            return value[:256]
+    return None
+
+
 class QwenLlm:
     stream_available = True
 
@@ -97,11 +111,13 @@ class QwenLlm:
         if not key:
             raise ProviderStreamError
         model = self.settings.QWEN_LLM_MODEL
+        identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
         return http_text_stream("chat", self.settings.QWEN_LLM_BASE_URL, key, {
             "model": model, "temperature": 0, "stream_options": {"include_usage": True},
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
             **_thinking_off(model),
-        }, self.settings.LLM_ASK_TIMEOUT_SECONDS)
+        }, self.settings.LLM_ASK_TIMEOUT_SECONDS, extra_headers=identity.headers,
+           provider="qwen", execution_id=identity.execution_id, model=model)
 
     async def polish_reason(self, prompt: str) -> str:
         payload = {
@@ -110,15 +126,28 @@ class QwenLlm:
             "temperature": 0.4,
             **_thinking_off(self.settings.QWEN_LLM_MODEL),
         }
-        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
-        async with httpx.AsyncClient(timeout=self.settings.LLM_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                self.settings.QWEN_LLM_BASE_URL,
-                headers=headers,
-                json=payload,
+        identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
+        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}", **identity.headers}
+        started = monotonic()
+        response: httpx.Response | None = None
+        try:
+            async with httpx.AsyncClient(timeout=self.settings.LLM_TIMEOUT_SECONDS) as client:
+                response = await client.post(self.settings.QWEN_LLM_BASE_URL, headers=headers, json=payload)
+                response.raise_for_status()
+            data = response.json()
+            logger.info(
+                "llm.provider_request_completed", provider="qwen", phase="polish_reason",
+                execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
+                model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
             )
-            response.raise_for_status()
-        return str(response.json()["choices"][0]["message"]["content"])
+            return str(data["choices"][0]["message"]["content"])
+        except Exception as exc:
+            logger.warning(
+                "qwen_llm_polish_failed", execution_id=identity.execution_id,
+                provider_request_id=_provider_request_id(response), error_type=type(exc).__name__,
+                duration_ms=round((monotonic() - started) * 1000),
+            )
+            raise
 
     async def ask(
         self, system_prompt: str, question: str, *, json_mode: bool = False
@@ -141,7 +170,11 @@ class QwenLlm:
         if json_mode:
             # OpenAI-compatible JSON mode — constrain output to a JSON object.
             payload["response_format"] = {"type": "json_object"}
-        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
+        identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
+        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}", **identity.headers}
+        started = monotonic()
+        response: httpx.Response | None = None
+        data: dict[str, Any] = {}
         try:
             async with httpx.AsyncClient(
                 timeout=self.settings.LLM_ASK_TIMEOUT_SECONDS
@@ -153,10 +186,21 @@ class QwenLlm:
                 )
                 response.raise_for_status()
             data = response.json()
+            tokens_used = _extract_total_tokens(data)
+            logger.info(
+                "llm.provider_request_completed", provider="qwen", phase="ask",
+                execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
+                model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
+                tokens_used=tokens_used,
+            )
             text = str(data["choices"][0]["message"]["content"])
-            return LlmAnswer(text=text, tokens_used=_extract_total_tokens(data))
+            return LlmAnswer(text=text, tokens_used=tokens_used)
         except Exception as exc:
-            logger.warning("qwen_llm_ask_failed", error=str(exc))
+            logger.warning(
+                "qwen_llm_ask_failed", execution_id=identity.execution_id,
+                provider_request_id=_provider_request_id(response, data), error_type=type(exc).__name__,
+                duration_ms=round((monotonic() - started) * 1000),
+            )
             return LlmAnswer(text="", tokens_used=0)
 
 
@@ -202,7 +246,7 @@ class QwenLlm:
             tool_timeout += self.settings.LLM_ASK_TIMEOUT_SECONDS
         setup_done = setup_tool is None
         verified = False
-        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
+        auth_headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
         used: list[ToolUse] = []
         trace: list[ToolTrace] = []
         tokens = 0
@@ -223,6 +267,7 @@ class QwenLlm:
         completion_tokens_total = 0
         provider_usage_missing = 0
         call_limit_rejections = 0
+        response: httpx.Response | None = None
         try:
             async with (
                 asyncio.timeout(tool_timeout) as deadline,
@@ -266,7 +311,11 @@ class QwenLlm:
                             payload["tool_choice"] = "auto"
                     if json_mode:
                         payload["response_format"] = {"type": "json_object"}
-                    response = await client.post(self.settings.QWEN_LLM_BASE_URL, headers=headers, json=payload)
+                    identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
+                    request_started = monotonic()
+                    response = await client.post(
+                        self.settings.QWEN_LLM_BASE_URL, headers={**auth_headers, **identity.headers}, json=payload,
+                    )
                     response.raise_for_status()
                     data = response.json()
                     usage_total, usage_prompt, usage_completion = _extract_usage(data)
@@ -280,6 +329,9 @@ class QwenLlm:
                         prompt_tokens=usage_prompt,
                         completion_tokens=usage_completion,
                         total_tokens=usage_total,
+                        execution_id=identity.execution_id,
+                        provider_request_id=_provider_request_id(response, data),
+                        duration_ms=round((monotonic() - request_started) * 1000),
                         tools_offered=[tool["function"]["name"] for tool in offered],
                         final=final,
                     )
@@ -416,7 +468,11 @@ class QwenLlm:
                         else:
                             round_limit = min(round_limit, rounds + 1)
         except Exception as exc:
-            logger.warning("qwen_llm_ask_with_tools_failed", error_type=type(exc).__name__, rounds=rounds)
+            logger.warning(
+                "qwen_llm_ask_with_tools_failed", error_type=type(exc).__name__, rounds=rounds,
+                execution_id=current_provider_correlation_id(),
+                provider_request_id=_provider_request_id(response) if phase == "provider" else None,
+            )
             reason = "provider_error" if phase == "provider" else "tool_error"
             if isinstance(exc, TimeoutError):
                 reason = "deadline_exceeded"

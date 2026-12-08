@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -6,6 +7,7 @@ import structlog
 
 from app.application.ports.llm import LlmAnswer, ProviderStreamError, TextChunk
 from app.config.settings import Settings
+from app.infrastructure.llm.request_context import provider_request_identity
 from app.infrastructure.llm.text_stream import http_text_stream
 
 logger = structlog.get_logger(__name__)
@@ -43,10 +45,12 @@ class OpenAiLlm:
     def stream_text(self, instructions: str, text: str) -> AsyncGenerator[TextChunk, None]:
         if not self.api_key:
             raise ProviderStreamError
+        identity = provider_request_identity("openai", self.RESPONSES_URL)
         return http_text_stream(
             "responses", self.RESPONSES_URL, self.api_key,
             {"model": self.model, "instructions": instructions, "input": text, "store": False},
-            self.ask_timeout_seconds,
+            self.ask_timeout_seconds, extra_headers=identity.headers, provider="openai",
+            execution_id=identity.execution_id, model=self.model,
         )
 
     async def polish_reason(self, prompt: str) -> str:
@@ -58,15 +62,29 @@ class OpenAiLlm:
             "instructions": "Rewrite the recommendation reason in concise, natural Chinese. Return only the reason.",
             "input": prompt,
         }
-        headers = {"Authorization": f"Bearer {self.api_key}"}
-
+        identity = provider_request_identity("openai", self.RESPONSES_URL)
+        headers = {"Authorization": f"Bearer {self.api_key}", **identity.headers}
+        started = monotonic()
+        response: httpx.Response | None = None
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 response = await client.post(self.RESPONSES_URL, headers=headers, json=payload)
                 response.raise_for_status()
-            return _extract_output_text(response.json()).strip()
+            data = response.json()
+            logger.info(
+                "llm.provider_request_completed", provider="openai", phase="polish_reason",
+                execution_id=identity.execution_id, client_request_id=identity.client_request_id,
+                provider_request_id=response.headers.get("x-request-id"), response_id=data.get("id"),
+                model=self.model, duration_ms=round((monotonic() - started) * 1000),
+            )
+            return _extract_output_text(data).strip()
         except Exception as exc:
-            logger.warning("openai_llm_polish_failed", error=str(exc))
+            logger.warning(
+                "openai_llm_polish_failed", execution_id=identity.execution_id,
+                client_request_id=identity.client_request_id,
+                provider_request_id=response.headers.get("x-request-id") if response is not None else None,
+                error_type=type(exc).__name__, duration_ms=round((monotonic() - started) * 1000),
+            )
             return ""
 
     async def ask(
@@ -84,19 +102,30 @@ class OpenAiLlm:
             # Responses API JSON mode — hard-constrain the output to an object
             # so structured parsing isn't at the mercy of prompt adherence.
             payload["text"] = {"format": {"type": "json_object"}}
-        headers = {"Authorization": f"Bearer {self.api_key}"}
-
+        identity = provider_request_identity("openai", self.RESPONSES_URL)
+        headers = {"Authorization": f"Bearer {self.api_key}", **identity.headers}
+        started = monotonic()
+        response: httpx.Response | None = None
         try:
             async with httpx.AsyncClient(timeout=self.ask_timeout_seconds) as client:
                 response = await client.post(self.RESPONSES_URL, headers=headers, json=payload)
                 response.raise_for_status()
             data = response.json()
-            return LlmAnswer(
-                text=_extract_output_text(data).strip(),
-                tokens_used=_extract_total_tokens(data),
+            tokens_used = _extract_total_tokens(data)
+            logger.info(
+                "llm.provider_request_completed", provider="openai", phase="ask",
+                execution_id=identity.execution_id, client_request_id=identity.client_request_id,
+                provider_request_id=response.headers.get("x-request-id"), response_id=data.get("id"),
+                model=self.model, duration_ms=round((monotonic() - started) * 1000), tokens_used=tokens_used,
             )
+            return LlmAnswer(text=_extract_output_text(data).strip(), tokens_used=tokens_used)
         except Exception as exc:
-            logger.warning("openai_llm_ask_failed", error=str(exc))
+            logger.warning(
+                "openai_llm_ask_failed", execution_id=identity.execution_id,
+                client_request_id=identity.client_request_id,
+                provider_request_id=response.headers.get("x-request-id") if response is not None else None,
+                error_type=type(exc).__name__, duration_ms=round((monotonic() - started) * 1000),
+            )
             return LlmAnswer(text="", tokens_used=0)
 
 
