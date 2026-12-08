@@ -87,7 +87,7 @@ Qwen DashScope Chat 暂无等价的原始响应取回能力。其 Ask 与工具�
 
 - `tests/unit/test_provider_request_context.py`：DashScope 域名限制、OpenAI per-request ID、嵌套上下文恢复和并发隔离。
 - `tests/unit/test_llm_provider_correlation.py`：显式 `store=true`、Retrieve GET、Response ID / completed / store / model 身份校验、瞬时 HTTP 错误分类，以及 403 / 404 不可用分类。
-- `tests/durable/test_provider_request_recovery.py`：PostgreSQL 故障注入，覆盖模型响应已落账但领域事务崩溃、取回后再次崩溃、重复 GET 同一 Response ID、实际响应模型快照 ID 与请求别名不同、真实 AidrobePlugin 领域校验、Qwen 不可检索时保持 unknown、OpenAI 响应 404 后转入 manual_review 且绝不重新生成、并发重复 Activity 等待原执行完成，以及账户删除级联清理；断言 Provider 生成调用始终只有一次。
+- `tests/durable/test_provider_request_recovery.py`：PostgreSQL 故障注入，覆盖模型响应已落账但领域事务崩溃、取回后再次崩溃、重复 GET 同一 Response ID、实际响应模型快照 ID 与请求别名不同、真实 AidrobePlugin 领域校验、Qwen 在派发后未收到响应回执或已收到不可检索响应时均保持 unknown 且不重放、OpenAI 响应 404 后转入 manual_review 且绝不重新生成、并发重复 Activity 等待原执行完成，以及账户删除级联清理；断言 Provider 生成调用始终只有一次。
 - `tests/durable/test_designer_session_continuity.py`：两个连续 Durable Run 使用同一 Thread / Ask Conversation，按 revision 1 → 2 → 3 继续 Designer Session；第二轮只追加雨天约束，验证原三件衣物引用不变、每轮均先更新 Brief 再搜索并验证完整 Outfit、只生成一个 Conversation 和两条 Ask Session，两个 Domain Commit 均 confirmed。
 - `tests/durable/test_provider_stream.py`：OpenAI 与 Qwen 流式请求关联头及 Durable narrative stream 关联。
 - 运维 inspector 增加 Provider request 记录，只展示 Provider / model / request IDs / Response ID / 状态 / Token 与时间，不展示 Prompt 或模型正文。

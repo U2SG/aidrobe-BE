@@ -10,6 +10,7 @@ from app.application.durable.plugin import AidrobePlugin, DomainCommitStatus, Ve
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmAnswer
 from app.application.ports.llm_context import (
+    record_provider_request_failed,
     record_provider_request_started,
     record_provider_response_received,
 )
@@ -307,6 +308,76 @@ async def test_qwen_response_without_retrieval_capability_is_never_regenerated(
                 WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask'
             """), {"tenant": UUID(ref.tenant_id), "run": ref.run_id})
         assert reconciliation == "unknown"
+    finally:
+        await engine.dispose()
+
+
+async def test_qwen_dispatch_without_response_receipt_is_not_replayed(postgres_url: str) -> None:
+    class QwenDispatchLostPlugin:
+        product_code = "aidrobe"
+
+        def __init__(self) -> None:
+            self.provider_calls = 0
+
+        async def decide(
+            self, session, ref: RunRef, principal_id: UUID, question: str,
+            preconditions: list[dict], execution_id: UUID,
+        ) -> VerifiedDecision:
+            self.provider_calls += 1
+            identity = provider_request_identity(
+                "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            )
+            await record_provider_request_started(
+                identity.request_attempt_id, provider="qwen", model="qwen-test",
+                operation="ask", client_request_id=None,
+            )
+            await record_provider_request_failed(identity.request_attempt_id, error_type="ReadTimeout")
+            raise RuntimeError("simulated worker loss after Qwen dispatch without response")
+
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    plugin = QwenDispatchLostPlugin()
+    runtime = RuntimeActivities(factory, plugin)
+    activity_env = ActivityEnvironment()
+    ref = await _admit(factory)
+    try:
+        assert await activity_env.run(runtime.prepare, ref) == "ready"
+        with pytest.raises(RuntimeError, match="after Qwen dispatch without response"):
+            await activity_env.run(runtime.decide, ref)
+        assert plugin.provider_calls == 1
+
+        async with runtime.transaction(ref) as session:
+            request = (await session.execute(text("""
+                SELECT status,error_type,response_id,stored FROM agent_provider_requests
+                WHERE tenant_id=:tenant AND tool_execution_id=(
+                    SELECT tool_execution_id FROM agent_tool_executions
+                    WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask'
+                )
+            """), {"tenant": UUID(ref.tenant_id), "run": ref.run_id})).mappings().one()
+            effect = (await session.execute(text("""
+                SELECT status,reconciliation_status FROM agent_tool_executions
+                WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask'
+            """), {"tenant": UUID(ref.tenant_id), "run": ref.run_id})).mappings().one()
+
+        assert dict(request) == {
+            "status": "failed", "error_type": "ReadTimeout", "response_id": None, "stored": False,
+        }
+        assert dict(effect) == {"status": "in_flight", "reconciliation_status": None}
+
+        assert await activity_env.run(runtime.decide, ref) == "effect_unknown"
+        assert plugin.provider_calls == 1
+        assert await activity_env.run(runtime.settle, ref, "effect_unknown") == "failed"
+
+        async with runtime.transaction(ref) as session:
+            final_effect = (await session.execute(text("""
+                SELECT status,reconciliation_status,last_error FROM agent_tool_executions
+                WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask'
+            """), {"tenant": UUID(ref.tenant_id), "run": ref.run_id})).mappings().one()
+        assert dict(final_effect) == {
+            "status": "manual_review", "reconciliation_status": "unknown",
+            "last_error": "effect_unknown",
+        }
+        assert plugin.provider_calls == 1
     finally:
         await engine.dispose()
 
