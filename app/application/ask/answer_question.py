@@ -843,10 +843,21 @@ async def answer_question(
     settings = get_settings()
     if inspiration_only and inspiration_id is None:
         raise FriendlyException(error_codes.VALIDATION_ERROR, "An inspiration image is required for quick design", 422)
+    # expected_revision is an optimistic-concurrency token. Durable Ask
+    # supplies it for every continued conversation, including ordinary
+    # single-piece questions; it must never opt the user into designer mode.
+    # An existing persisted brief is detected below; new design intent must be
+    # explicit through design_mode, constraints, a base outfit or inspiration.
     design_requested = design_mode or any(
-        value is not None for value in (expected_revision, base_outfit_id, inspiration_id)
+        value is not None for value in (constraints, base_outfit_id, inspiration_id)
     )
-    if not settings.ENABLE_DESIGNER_SESSIONS and (expected_revision is not None or inspiration_id is not None):
+    if not settings.ENABLE_DESIGNER_SESSIONS and (
+        (design_mode and expected_revision is not None)
+        or constraints is not None
+        or base_outfit_id is not None
+        or inspiration_id is not None
+        or inspiration_only
+    ):
         raise FriendlyException(error_codes.FORBIDDEN, "Designer sessions are not enabled", 503)
     styling_service = StylingService(session, user_id)
     request_hash = fingerprint(

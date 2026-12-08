@@ -15,6 +15,12 @@ the development-only uncapped Ask override.
    provider batch are rejected after the first successful call. Standard Ask
    and active designer sessions retain their previous tool budgets and mandatory
    complete-outfit verification.
+   Durable Run's `expected_revision` is only an optimistic-concurrency token;
+   it does not opt a normal Ask into Designer Session. Existing persisted briefs
+   still continue as designs. With Designer Sessions disabled, a bare
+   `design_mode` request without a revision still degrades to ordinary Ask as
+   before; a design continuation and explicit constraints/base/inspiration are
+   rejected. A normal Durable conversation revision is accepted.
 2. Single-piece Ask uses a compact JSON contract while preserving all fields
    consumed by the existing parser and persistence path:
    answer, reply_kind, referenced_items, stated_preferences, conversation_deltas,
@@ -32,8 +38,9 @@ the development-only uncapped Ask override.
 
 ## Tests
 
-- App-layer/provider unit tests, single-piece scope tests, prompt contract tests,
-  weather service tests and Ask Butler API tests: 113 passed.
+- Expanded backend regression suite: 180 passed, covering Designer Session
+  lifecycle, styling replacements, purchase/design continuity, reference
+  revocation, Ask API/Butler, weather, tool budgets and prompt contracts.
 - Two-turn fake-provider Ask Butler integration test persists an explicit
   negative fit preference on turn one, reads it into turn two's compact prompt,
   then honors an explicit forget request and confirms the live preference row
@@ -46,6 +53,13 @@ the development-only uncapped Ask override.
   search plus one weather read. The earlier same-question follow-up used 6,072
   tokens and two wardrobe searches; the new successful-search cap removed the
   duplicate search (13.1% lower observed tokens, not a population average).
+- Real Durable Run iOS UI acceptance: 1 passed on iPhone 17 Simulator. Two
+  distinct Run IDs committed into the same Thread and Ask Conversation; both
+  assistant messages referenced the real wardrobe item, and the explicit
+  preference remember/forget lifecycle was visible through the profile API.
+  The ordinary follow-up did not create a Designer Session. Screenshots and
+  the full acceptance report are in the iOS repository under
+  docs/integration/ios-p1-durable-multiturn-20261208/.
 - Ruff: passed.
 - Mypy on six changed source modules: passed.
 - Real Provider UI acceptance: passed, with L01/L02/L03 screenshots, exact
@@ -89,10 +103,10 @@ do not attribute the full wall-clock difference to prompt compression.
 
 ## Safety and compatibility
 
-- Only single-piece Ask has a one-successful-weather-read cap.
-- Invalid tool arguments and failed weather reads do not consume the successful
-  call budget.
-- Other dates/places and standard/design flows are not globally conflated.
+- Only single-piece Ask has one-successful-read caps for weather and wardrobe
+  search. Failed reads and invalid tool arguments remain retryable and do not
+  consume the successful-call budget.
+- Standard Ask and Designer Session tool budgets remain unchanged.
 - No outfit verification, ownership/wearability checks, preference-memory
   validation, trip intent extraction or cost accounting was removed.
 - The isolated development Ask limit remains uncapped only via
@@ -101,7 +115,7 @@ do not attribute the full wall-clock difference to prompt compression.
 ## Next acceptance
 
 - GitHub CI for the updated PR #236.
-- Repeat the preference remember/forget flow through the Durable Run transport,
-  not only the /v1/ask API path, and verify no duplicate business Run on resume.
-- Real full-outfit and designer-session regressions on the provider stack.
-- Collect a broader sample before making any average token/latency claim.
+- Real full-outfit and Designer Session regressions on the provider stack.
+- Durable Run interruption/resume acceptance: confirm recovery does not create
+  a duplicate Run or repeat a committed business effect.
+- Collect a broader same-fixture sample before making any average token/latency claim.

@@ -308,6 +308,16 @@ async def test_explicit_single_piece_ask_scopes_tools_and_references(
     await db_session.commit()
     assert isinstance(db_session.bind, AsyncConnection)
     await db_session.bind.commit()
+    # Durable Run always carries the conversation's optimistic-concurrency
+    # revision, even when this is an ordinary Ask rather than a design session.
+    from app.infrastructure.persistence.repositories.ask_conversation_repo import (
+        SqlAlchemyAskConversationRepository,
+    )
+    conversation = await SqlAlchemyAskConversationRepository(db_session).create_conversation(
+        user_id=owner.id, title="ordinary Ask with a durable revision",
+    )
+    await db_session.commit()
+    await db_session.bind.commit()
 
     settings = Settings(
         APP_ENV="dev", ENABLE_ASK_AIDROBE=True, ENABLE_ASK_TOOLS=True,
@@ -353,9 +363,13 @@ async def test_explicit_single_piece_ask_scopes_tools_and_references(
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.post("/v1/ask", headers={"X-User-Id": str(owner.id)}, json={
             "question": "结合明天天气，只推荐一件上衣，不要推荐整套搭配",
+            "conversation_id": str(conversation.id),
+            "expected_revision": 0,
         })
     assert response.status_code == 200, response.text
     body = response.json()
+    assert body["conversation_id"] == str(conversation.id)
+    assert body.get("design_brief") is None and body.get("styling") is None
     assert len(body["item_refs"]) == expected_count
     if expected_count:
         assert body["item_refs"] == [str(items[0].id)]
