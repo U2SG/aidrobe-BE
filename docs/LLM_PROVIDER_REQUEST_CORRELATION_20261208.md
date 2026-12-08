@@ -102,8 +102,43 @@ Qwen DashScope Chat 暂无等价的原始响应取回能力。其 Ask 与工具�
 - `git diff --check`：通过。
 - Alembic 唯一 head：`0069_provider_request_ledger`。
 
+## 真实 Qwen Durable Run 验收（2026-12-08）
+
+在本机隔离环境（数据库 `aidrobe_durable_v21`、Qwen `qwen3.8-flash`、QWeather）完成两次相同衣橱与相同问题的配对验证。隔离环境使用 `APP_ENV=dev` 与 `LLM_ASK_UNLIMITED_DEV=true`；仅绕过开发 Ask 的每日 admission cap，Token 仍落账，其他额度桶及 test/prod 不受影响。
+
+问题：`请只从我的衣橱里推荐一件适合日常通勤的上衣，简要说明理由，不要搭配整套。`
+
+| 指标 | 工具范围修复前 | 修复后 |
+|---|---:|---:|
+| Run | `real-qwen-run-20261208-539e85e7` | `real-qwen-scope-run-20261208-b618f1df` |
+| Provider 请求轮数 | 3 | 3 |
+| Provider tokens | 10,103 | 7,371 |
+| 工具定义 | 含 `validate_outfit` | 仅天气 / 衣橱读取 |
+| 最终 Run | committed | committed |
+| 领域效果 | completed / confirmed | completed / confirmed |
+
+修复前的三轮均向模型提供了 `validate_outfit`。修复后实际日志确认三轮都没有暴露该工具；天气工具在成功读取后从下一轮定义中移除。最终 Ask 保存了一条经服务端校验的衣物引用。该配对样本观察到 Token 减少约 **27.0%**，请求轮数仍为 3；这是一组同 fixture 实测，不代表长期平均。
+
+工具范围修复来自一个真实漏判：旧中文单件规则识别了“只推荐一件”，却未识别“只从我的衣橱里推荐一件”。已扩展确定性规则并加入回归测试，模糊、混合及设计会话仍保留完整 outfit 验证能力。
+
+修复后从 Durable SSE 事件接收侧测得：
+
+| 事件里程碑 | 修复前 | 修复后 |
+|---|---:|---:|
+| 首个 Activity | 510 ms | 369 ms |
+| 首个结构化状态 | 5,528 ms | 4,575 ms |
+| 首字 | 6,498 ms | 5,303 ms |
+| Run terminal | 6,608 ms | 5,412 ms |
+
+这些是本机客户端接收服务端事件的耗时，不等于 iOS 原生组件完成绘制的耗时。仍需在 iOS Simulator / 真机验收中单独测量组件呈现时间。
+
+Qwen 的三轮请求均进入 Provider Ledger，成功 Run 后状态为 `consumed`，`stored=false` 且无 Response ID，符合当前 Qwen Chat 不支持原始响应 Retrieve 的能力边界。OpenAI 的真实账号 Retrieve 尚未在本隔离环境执行；目前由 adapter mock 与 Durable 故障注入覆盖。
+
+- 本轮单件识别、工具循环、天气与 Ask API 回归：129 passed。
+- Ruff、Mypy、`git diff --check`：通过。
+
 ## 下一阶段
 
-继续验证真实 Provider 环境下的响应保存策略、Retrieve 可用性与保留期边界，并测量首个 Activity、首字、结构化结果的真实耗时。Qwen 不支持原始响应检索的路径继续保持不重放。
+继续测量 iOS 端首个 Activity、首字、结构化组件真正呈现的耗时；补齐真实 Provider 保留策略与 Retrieve 可用性验证。Qwen 不支持原始响应检索的路径继续保持不重放。
 
 MCP、Web 和第二个产品接入仍不在本阶段范围内。
