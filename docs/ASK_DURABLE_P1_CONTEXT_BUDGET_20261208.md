@@ -33,7 +33,12 @@ the development-only uncapped Ask override.
 ## Tests
 
 - App-layer/provider unit tests, single-piece scope tests, prompt contract tests,
-  weather service tests and Ask Butler API tests: 110 passed.
+  weather service tests and Ask Butler API tests: 111 passed.
+- New two-turn Ask Butler integration test persists an explicit negative fit
+  preference on turn one, reads it into turn two's compact prompt, then honors
+  an explicit forget request and confirms the live preference row is removed.
+  The same conversation retains both turns' active constraints and exactly
+  four user/assistant messages.
 - Ruff: passed.
 - Mypy on six changed source modules: passed.
 - Real Provider UI acceptance: passed, with L01/L02/L03 screenshots, exact
@@ -89,8 +94,8 @@ do not attribute the full wall-clock difference to prompt compression.
 ## Next acceptance
 
 - GitHub CI for the updated PR #236.
-- Real multi-turn follow-up with explicit preference revision/forget and a
-  focused-item rejection to validate the compact envelope against persisted
-  conversation state.
+- Real Provider multi-turn follow-up with explicit preference revision/forget
+  and focused-item rejection; the fake-provider persistence/continuity regression
+  now passes locally.
 - Real full-outfit and designer-session regressions on the provider stack.
 - Collect a broader sample before making any average token/latency claim.
