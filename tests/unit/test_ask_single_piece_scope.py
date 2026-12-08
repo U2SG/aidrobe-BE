@@ -48,7 +48,7 @@ def test_mixed_and_ambiguous_requests_keep_standard_tools(question: str) -> None
 def test_single_piece_prompt_has_no_full_outfit_validation_directive(lang: str) -> None:
     scoped = ask_butler_contract(lang, single_piece_only=True)
     standard = ask_butler_contract(lang)
-    assert "get_weather" in scoped and "search_wardrobe" in scoped
-    assert "item_advice" in scoped and "referenced_items" in scoped
+    assert "item_advice" in scoped and "general" in scoped
+    assert "exactly one" in scoped if lang == "en" else "只含一个" in scoped
     assert "validate_outfit" not in scoped
     assert "validate_outfit" in standard

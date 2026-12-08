@@ -93,9 +93,55 @@ _ASK_STRUCTURED: dict[str, str] = {
 }
 
 
-def ask_structured_contract(lang: str) -> str:
-    """Return the Ask structured-output JSON contract for a language subtag."""
-    return _ASK_STRUCTURED.get(lang, _ASK_STRUCTURED[_DEFAULT_LANG])
+_ASK_STRUCTURED_SINGLE_PIECE: dict[str, str] = {
+    "zh": (
+        "\n只返回一个 JSON 对象，不要 Markdown："
+        '{"answer":"2–3句中文建议","reply_kind":"item_advice 或 general",'
+        '"referenced_items":[真实可穿衣物的1-based序号],'
+        '"stated_preferences":[{"operation":"remember 或 forget","type":"类型","value":"值",'
+        '"polarity":"positive、negative 或 neutral","evidence_text":"当前用户原话连续片段","scope":{}}],'
+        '"conversation_deltas":{"reasoning":"可选的一句延续说明","applied_constraints":[],'
+        '"rejected_focused_item":false},'
+        '"trip_intent":{"is_trip":false,"duration_days":null}}。'
+        "没有可核实衣物时用 general 和空 referenced_items；answer 用单品自然名称，不出现序号。"
+        f"stated_preferences 只记录本轮明确表达的长期偏好，type 仅限：{PREFERENCE_TYPE_VOCAB}；"
+        "evidence_text 必须逐字引用当前用户消息，不能引用历史或模型自己的话。"
+        "一次性请求、临时例外不算长期偏好；明确记住用 remember，明确忘记用 forget；"
+        "scope 只填写用户明确限定的场景：scene 仅 commute/formal/casual/date/travel，"
+        "day_type 仅 weekday/weekend；否则为空。没有明确偏好时返回空数组。"
+        "conversation_deltas 只记录本轮明确约束；rejected_focused_item 仅在用户明确拒绝当前聚焦单品时为 true。"
+        "trip_intent 仅在用户明确准备多日旅行穿搭或行李时为 true，duration_days 只填 1–90 的明确天数；否则 false/null。"
+    ),
+    "en": (
+        "\nReturn one JSON object only, without Markdown: "
+        '{"answer":"2–3 sentence advice","reply_kind":"item_advice or general",'
+        '"referenced_items":[1-based positions of verified wearable pieces],'
+        '"stated_preferences":[{"operation":"remember or forget","type":"type","value":"value",'
+        '"polarity":"positive, negative or neutral","evidence_text":"exact current-user quote","scope":{}}],'
+        '"conversation_deltas":{"reasoning":"optional one-sentence continuation","applied_constraints":[],'
+        '"rejected_focused_item":false},'
+        '"trip_intent":{"is_trip":false,"duration_days":null}}. '
+        "Use general with no references when no piece is verified. "
+        "Use natural item names, never list positions, in answer. "
+        f"stated_preferences records only durable preferences explicitly stated this turn; "
+        f"type must be one of: {PREFERENCE_TYPE_VOCAB}. "
+        "Quote evidence_text verbatim from the current user message. "
+        "One-time requests and temporary exceptions are not durable preferences. "
+        "Use remember/forget only when explicitly requested; "
+        "scope.scene is limited to commute/formal/casual/date/travel and day_type to weekday/weekend; "
+        "otherwise scope is empty. "
+        "conversation_deltas contains only explicit current-turn constraints; "
+        "rejected_focused_item is true only for an explicit rejection. "
+        "Set trip_intent true only for explicit multi-day travel preparation "
+        "and include only a stated duration from 1 to 90; otherwise false/null."
+    ),
+}
+
+
+def ask_structured_contract(lang: str, *, single_piece_only: bool = False) -> str:
+    """Return the appropriate Ask JSON contract for the resolved language."""
+    contracts = _ASK_STRUCTURED_SINGLE_PIECE if single_piece_only else _ASK_STRUCTURED
+    return contracts.get(lang, contracts[_DEFAULT_LANG])
 
 
 _ASK_BUTLER = {

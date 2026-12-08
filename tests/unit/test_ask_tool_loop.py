@@ -11,7 +11,7 @@ import pytest
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.config.settings import Settings
-from app.infrastructure.llm.qwen_llm import QwenLlm
+from app.infrastructure.llm.qwen_llm import QwenLlm, _extract_usage
 
 WEATHER = ToolSpec(
     name="get_weather",
@@ -509,3 +509,86 @@ async def test_json_repair_ignores_provider_tool_call_when_tools_are_disabled(mo
     assert result.text == "{}" and result.failure_reason == "invalid_output"
     assert result.rounds == 2 and result.tokens_used == 20 and result.tool_trace == []
     assert seen[-1]["tool_choice"] == "none"
+
+async def test_single_piece_weather_tool_is_removed_after_first_success(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("get_weather", {"day": "today"})], tokens=100),
+        _reply("穿白衬衫。", tokens=120),
+    ], seen)
+    executed: list[str] = []
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 27}, "天气")
+
+    weather_once = replace(WEATHER, max_successful_calls=1)
+    result = await _llm().ask_with_tools("single-piece contract", "只推荐一件上衣",
+                                         [weather_once, SEARCH], execute)
+    assert result.text == "穿白衬衫。" and result.rounds == 2
+    assert result.tokens_used == 220 and executed == ["get_weather"]
+    assert _offered_names(seen[0]) == {"get_weather", "search_wardrobe"}
+    assert _offered_names(seen[1]) == {"search_wardrobe"}
+    assert seen[1]["tool_choice"] == "auto"
+
+
+async def test_failed_weather_does_not_consume_successful_call_budget(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+        _reply("穿衬衫。"),
+    ], seen)
+    attempts = 0
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return ToolResult({"error": "weather unavailable"}, "")
+        return ToolResult({"temperature_c": 27}, "天气")
+
+    result = await _llm().ask_with_tools(
+        "single-piece contract", "只推荐一件上衣",
+        [replace(WEATHER, max_successful_calls=1)], execute,
+    )
+    assert attempts == 2 and result.text == "穿衬衫。" and result.rounds == 3
+    assert _offered_names(seen[1]) == {"get_weather"}
+
+
+async def test_duplicate_weather_calls_in_one_provider_round_execute_only_once(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[
+            _call("get_weather", {"day": "today"}, "weather-1"),
+            _call("get_weather", {"day": "now"}, "weather-2"),
+        ]),
+        _reply("穿衬衫。"),
+    ], seen)
+    executed: list[str] = []
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 27}, "天气")
+
+    result = await _llm().ask_with_tools(
+        "single-piece contract", "只推荐一件上衣",
+        [replace(WEATHER, max_successful_calls=1)], execute,
+    )
+    assert executed == ["get_weather"] and result.rounds == 2
+    assert result.tool_trace[1].result["error"] == "tool_call_limit_reached"
+    assert result.tool_trace[1].status == "error"
+    assert json.loads(seen[1]["messages"][-1]["content"])["error"] == "tool_call_limit_reached"
+
+
+@pytest.mark.parametrize("usage,expected", [
+    ({"total_tokens": 12, "prompt_tokens": 9, "completion_tokens": 3}, (12, 9, 3)),
+    ({"prompt_tokens": 8, "completion_tokens": 2}, (10, 8, 2)),
+    ({"total_tokens": 7, "prompt_tokens": -1, "completion_tokens": 0}, (7, 0, 0)),
+    (None, (0, 0, 0)),
+])
+def test_provider_usage_is_split_without_guessing_missing_counts(usage, expected) -> None:
+    assert _extract_usage({"usage": usage}) == expected
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_tool_call_limit_must_be_a_positive_integer(limit) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        replace(WEATHER, max_successful_calls=limit)

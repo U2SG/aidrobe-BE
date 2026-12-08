@@ -59,6 +59,16 @@ class ToolSpec:
     # JSON Schema for the arguments object.
     parameters: Mapping[str, Any]
     stage: Literal["setup", "verification"] | None = None
+    # Successful calls per Ask turn. None preserves the provider's normal
+    # multi-call behavior; a bounded read tool disappears after this many
+    # successful executions. Failed reads remain retryable.
+    max_successful_calls: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_successful_calls is not None and (
+            type(self.max_successful_calls) is not int or self.max_successful_calls < 1
+        ):
+            raise ValueError("max_successful_calls must be a positive integer or None")
 
 
 @dataclass(frozen=True)

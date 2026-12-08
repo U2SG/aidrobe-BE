@@ -6,7 +6,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from itertools import product
 from typing import Annotated, Any, Literal
@@ -368,8 +368,11 @@ class AskButler:
         self._checked: dict[frozenset[int], _CheckedOutfit] = {}
         tools = [
             AskTool(
-                spec=_spec(
-                    "get_weather", "Read weather for the requested date or current conditions.", _WeatherArgs
+                spec=replace(
+                    _spec(
+                        "get_weather", "Read weather for the requested date or current conditions.", _WeatherArgs
+                    ),
+                    max_successful_calls=1 if self.single_piece_only else None,
                 ),
                 handler=self.get_weather,
             ),
@@ -425,7 +428,9 @@ class AskButler:
             details += (
                 "\nThe current request explicitly limits this turn to one piece. "
                 "Return one verified wardrobe position with item_advice, or general with no positions. "
-                "Do not propose or validate a complete outfit. Keep requested weather checks."
+                "Do not propose or validate a complete outfit. Use at most one weather lookup: "
+                "choose now only for explicitly current conditions; otherwise use the requested day/forecast. "
+                "Never query both current and daily weather for the same recommendation."
             )
         else:
             details += " Keep full-outfit validation and requested weather checks unchanged."

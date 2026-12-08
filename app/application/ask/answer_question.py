@@ -570,7 +570,7 @@ def _build_system_prompt(
             ),
             json.dumps(payload, ensure_ascii=False),
             reasoning_policy(lang),
-            ask_structured_contract(lang) if structured else None,
+            ask_structured_contract(lang, single_piece_only=single_piece_only) if structured else None,
             ask_butler_contract(lang, single_piece_only=single_piece_only) if butler else None,
         ]
     )
@@ -1277,8 +1277,20 @@ async def answer_question(
             )
         answer = LlmAnswer(response, 0)
     elif butler is not None and isinstance(llm, ToolCallingLlm):
+        composed_prompt = system_prompt + butler.prompt_context
+        prompt_state = conversation_context
+        logger.info(
+            "ask.prompt.composed",
+            system_chars=len(composed_prompt),
+            question_chars=len(prompt_question),
+            wardrobe_candidates=len(items),
+            recent_messages=len(prompt_state.get("recent_messages", [])),
+            has_summary=bool(prompt_state.get("summary")),
+            has_active_constraints=bool(prompt_state.get("active_constraints")),
+            scope="single_piece" if butler.single_piece_only else "standard",
+        )
         tool_answer = await llm.ask_with_tools(
-            system_prompt + butler.prompt_context,
+            composed_prompt,
             prompt_question,
             butler.registry.specs,
             butler.registry.execute,

@@ -189,6 +189,11 @@ class QwenLlm:
             for t in tools
         ]
         setup_tool = next((tool.name for tool in tools if tool.stage == "setup"), None)
+        max_successful_calls = {
+            tool.name: tool.max_successful_calls for tool in tools
+            if tool.max_successful_calls is not None
+        }
+        successful_calls: dict[str, int] = {}
         verification_tool = next((tool.name for tool in tools if tool.stage == "verification"), None)
         outfit_check = next((tool.name for tool in tools if tool.name == "validate_outfit"), None)
         evidence_tools = {tool.name for tool in tools if tool.stage is None} & _READ_ONLY_EVIDENCE_TOOLS
@@ -214,6 +219,10 @@ class QwenLlm:
         unavailable_only_rounds = 0
         final_repair_attempted = False
         invalid_final_count = 0
+        prompt_tokens_total = 0
+        completion_tokens_total = 0
+        provider_usage_missing = 0
+        call_limit_rejections = 0
         try:
             async with (
                 asyncio.timeout(tool_timeout) as deadline,
@@ -221,7 +230,13 @@ class QwenLlm:
             ):
                 while True:
                     rounds += 1
-                    final = rounds >= round_limit or not tool_defs or verified or final_repair_attempted
+                    available_defs = [
+                        tool for tool in tool_defs
+                        if (tool["function"]["name"] not in max_successful_calls
+                            or successful_calls.get(tool["function"]["name"], 0)
+                            < max_successful_calls[tool["function"]["name"]])
+                    ]
+                    final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
                     if verified and not final_repair_attempted:
                         deadline.reschedule(asyncio.get_running_loop().time() + self.settings.LLM_ASK_TIMEOUT_SECONDS)
                     required_tool = None
@@ -237,8 +252,8 @@ class QwenLlm:
                         **_thinking_off(self.settings.QWEN_LLM_MODEL),
                     }
                     offered = (
-                        [tool for tool in tool_defs if tool["function"]["name"] == required_tool]
-                        if required_tool is not None else tool_defs
+                        [tool for tool in available_defs if tool["function"]["name"] == required_tool]
+                        if required_tool is not None else available_defs
                     )
                     offered_names = {tool["function"]["name"] for tool in offered}
                     if tool_defs:
@@ -254,7 +269,20 @@ class QwenLlm:
                     response = await client.post(self.settings.QWEN_LLM_BASE_URL, headers=headers, json=payload)
                     response.raise_for_status()
                     data = response.json()
+                    usage_total, usage_prompt, usage_completion = _extract_usage(data)
                     tokens += _extract_total_tokens(data)
+                    prompt_tokens_total += usage_prompt
+                    completion_tokens_total += usage_completion
+                    provider_usage_missing += int(usage_total == 0 and usage_prompt == 0 and usage_completion == 0)
+                    logger.info(
+                        "ask.tool_loop.round",
+                        round=rounds,
+                        prompt_tokens=usage_prompt,
+                        completion_tokens=usage_completion,
+                        total_tokens=usage_total,
+                        tools_offered=[tool["function"]["name"] for tool in offered],
+                        final=final,
+                    )
                     message = data["choices"][0]["message"]
                     calls = message.get("tool_calls") or []
                     if final or not calls:
@@ -289,9 +317,12 @@ class QwenLlm:
                     for call in calls:
                         function = call.get("function") or {}
                         name = str(function.get("name") or "")
-                        unavailable = name not in offered_names
+                        limit = max_successful_calls.get(name)
+                        limit_reached = limit is not None and successful_calls.get(name, 0) >= limit
+                        unavailable = name not in offered_names or limit_reached
                         only_unavailable &= unavailable
                         unavailable_calls += int(unavailable)
+                        call_limit_rejections += int(limit_reached)
                         started = monotonic()
                         result = ToolResult({"error": "tool execution interrupted"}, "")
                         try:
@@ -303,6 +334,13 @@ class QwenLlm:
                         try:
                             if not isinstance(arguments, dict):
                                 result = ToolResult({"error": "tool arguments must be a JSON object"}, "")
+                            elif limit_reached:
+                                result = ToolResult(
+                                    {"error": "tool_call_limit_reached",
+                                     "message": "This evidence has already been retrieved for the current Ask. "
+                                                "Use the existing result; do not request it again."},
+                                    "",
+                                )
                             elif unavailable:
                                 result = ToolResult({"error": "tool_not_available"}, "")
                             else:
@@ -318,6 +356,8 @@ class QwenLlm:
                                 status="error" if failed else "success",
                                 duration_ms=max(0, round((monotonic() - started) * 1000)),
                             ))
+                        if not failed:
+                            successful_calls[name] = successful_calls.get(name, 0) + 1
                         if not failed and isinstance(result.content, dict):
                             if name == setup_tool and result.content.get("updated") is True:
                                 setup_done = True
@@ -391,14 +431,27 @@ class QwenLlm:
             logger.info("ask.tool_loop.evidence", rounds=rounds, read_calls=read_calls,
                         cache_hits=cache_hits, unique_evidence=len(evidence_seen),
                         stopped_for_no_progress=no_progress_stop, unavailable_calls=unavailable_calls,
-                        provider_tokens=tokens, invalid_final_count=invalid_final_count,
+                        provider_tokens=tokens, prompt_tokens=prompt_tokens_total,
+                        completion_tokens=completion_tokens_total, provider_usage_missing=provider_usage_missing,
+                        call_limit_rejections=call_limit_rejections, invalid_final_count=invalid_final_count,
                         final_repair_attempted=final_repair_attempted)
 
 
-def _extract_total_tokens(data: dict[str, Any]) -> int:
+def _extract_usage(data: dict[str, Any]) -> tuple[int, int, int]:
+    """Return provider-reported (total, prompt, completion) token counts."""
     usage = data.get("usage")
-    if isinstance(usage, dict):
-        total = usage.get("total_tokens")
-        if isinstance(total, int):
-            return total
-    return 0
+    if not isinstance(usage, dict):
+        return 0, 0, 0
+
+    def count(key: str) -> int:
+        value = usage.get(key)
+        return value if type(value) is int and value >= 0 else 0
+
+    prompt = count("prompt_tokens")
+    completion = count("completion_tokens")
+    total = count("total_tokens") or prompt + completion
+    return total, prompt, completion
+
+
+def _extract_total_tokens(data: dict[str, Any]) -> int:
+    return _extract_usage(data)[0]
