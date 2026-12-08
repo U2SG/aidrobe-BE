@@ -49,12 +49,13 @@ OpenAI 官方故障排查文档建议联系支持时提供 `x-request-id` 或 `X
 
 ## 恢复边界
 
-这轮交付的是**请求关联与故障诊断**，不是 Provider 结果查询或自动重放：
+这轮交付的是**请求关联与故障诊断**，不是自动重放：
 
-- OpenAI `X-Client-Request-Id` 是支持排障标识，不代表 API 提供按该 ID 取回原响应的接口。
-- DashScope `X-DashScope-Custom-Data` 是审计日志中的业务关联字段，不是请求检索键或幂等键；DashScope 文档也明确它不能直接用于筛选。
-- Qwen 与 OpenAI 当前适配器没有统一的 query-by-request-id / retrieve-original-response 能力。
-- 如果 Provider 已接受模型请求但响应丢失，Durable 状态仍按未知副作用处理，不自动再次发起模型调用。拿到 Provider Request ID 后，运维人员可以用它到对应 Provider 日志中核对；若没有返回 ID，则只能结合 client/business correlation、时间范围、模型和状态人工调查。
+- OpenAI Responses API 支持按 `response_id` 调用 `GET /v1/responses/{response_id}` 取回已存储的响应，但 `X-Client-Request-Id` 不是 `response_id`，不能直接用于该 API。
+- 当前 `OpenAiLlm.ask()` 没有显式设置 `store`，因此使用 Responses API 的默认值 `store=true`；官方文档说明默认至少保存 30 天（受组织数据保留例外影响）。成功响应的 `response_id` 目前只进入结构化日志，没有持久化到 Durable 执行账本，也没有自动调用 Retrieve API。
+- 当前 `OpenAiLlm.stream_text()` 显式设置 `store=false`，该叙述流不具备按 response ID 取回的前提；它不是模型决策的恢复通道。
+- DashScope `X-DashScope-Custom-Data` 是审计日志中的业务关联字段，不是请求检索键或幂等键；DashScope 文档也明确它不能直接用于筛选。当前 Qwen 集成使用 Chat Completions，没有实现按 Request ID 取回原始 Chat 响应的接口。
+- 如果 Provider 已接受模型请求但响应丢失，Durable 状态仍按未知副作用处理，不自动再次发起模型调用。OpenAI 只有在已知且仍可访问的 `response_id` 时才具备 Retrieve 的可能；如果响应体丢失导致没有 `response_id`，仍需依靠 `X-Client-Request-Id` 联系支持核查。Qwen 则结合 business correlation、时间范围、模型和状态人工调查。
 
 因此，前一阶段的 `delivery_unknown` / `manual_review` 不会因为新增关联头而被错误地改成 `completed`，也不会因相关日志存在而自动重放。
 
@@ -72,6 +73,12 @@ OpenAI 官方故障排查文档建议联系支持时提供 `x-request-id` 或 `X
 - Ruff：通过。
 - Mypy：通过。
 
-## 下一步
+## 下一阶段的决策门
 
-若要从人工诊断升级为自动恢复，需要分别验证 Provider 是否提供权威的请求状态查询或原响应取回能力，并为每个 Provider 定义可验证的终态证据、保留期限和幂等边界。在此之前继续保持未知结果不重放。
+要让 OpenAI 已知 `response_id` 的结果真正进入 Durable 恢复流程，下一步需要增加持久化 Provider request ledger，并在恢复时调用 Responses Retrieve API，再把取回内容送回现有领域校验与决策提交链路；不能绕过衣橱归属、版本和决策验证。
+
+这里有一个数据保留决策：当前 `OpenAiLlm.ask()` 没有显式设置 `store`，因此实际使用 API 默认 `store=true`，官方说明响应默认至少保存 30 天。若接受这一现有行为，可以持久化 `response_id` 并实现有期限的恢复；若要求 `store=false`，就不能依赖 Retrieve，必须保持人工审核。当前 `OpenAiLlm.stream_text()` 已明确设置 `store=false`，不会因为这项决策而改变。
+
+Qwen DashScope Chat 目前没有等价的原始响应取回路径；即使建立 request ledger，也只能增强人工调查，不应自动重放未知请求。
+
+在这个保留策略得到确认之前，不改变 Provider 存储配置、不新增自动恢复重放。
