@@ -165,11 +165,7 @@ async def test_two_durable_runs_preserve_one_designer_session_and_verified_outfi
                 "threadId": thread,
                 "runId": run_id,
                 "messages": [{"id": str(uuid4()), "role": "user", "content": question}],
-                "tools": [{
-                    "name": "ui.focus_garment_slot",
-                    "description": "Focus a verified garment",
-                    "parameters": {"type": "object"},
-                }],
+                "tools": [],
             }
             await admit(
                 session, owner, thread, run_input, preconditions,
@@ -203,11 +199,7 @@ async def test_two_durable_runs_preserve_one_designer_session_and_verified_outfi
                 "threadId": thread,
                 "runId": second_run_id,
                 "messages": [{"id": str(uuid4()), "role": "user", "content": second_question}],
-                "tools": [{
-                    "name": "ui.focus_garment_slot",
-                    "description": "Focus a verified garment",
-                    "parameters": {"type": "object"},
-                }],
+                "tools": [],
             }
             await admit(
                 session, owner, thread, second_run_input, second_preconditions,
