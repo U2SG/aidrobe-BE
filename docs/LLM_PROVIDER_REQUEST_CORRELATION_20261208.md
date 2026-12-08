@@ -47,38 +47,63 @@ OpenAI 官方故障排查文档建议联系支持时提供 `x-request-id` 或 `X
 
 不记录 Prompt、用户问题、衣橱数据、工具参数、模型输出、API Key 或其他凭据。DashScope `X-DashScope-Custom-Data` 仅传递 UUID，避免将个人信息或业务敏感值写入 Provider 审计日志。
 
-## 恢复边界
+## 恢复边界与实现状态（2026-12-08）
 
-这轮交付的是**请求关联与故障诊断**，不是自动重放：
+用户已确认 OpenAI Durable Ask 显式保留 `store=true`，用于已知 Response ID 的恢复。OpenAI Responses API 提供 `GET /v1/responses/{response_id}` 取回原响应；`X-Client-Request-Id` 与 `response_id` 是不同标识。详见 [OpenAI Retrieve a model response](https://developers.openai.com/api/reference/resources/responses/methods/retrieve)。
 
-- OpenAI Responses API 支持按 `response_id` 调用 `GET /v1/responses/{response_id}` 取回已存储的响应，但 `X-Client-Request-Id` 不是 `response_id`，不能直接用于该 API。
-- 当前 `OpenAiLlm.ask()` 没有显式设置 `store`，因此使用 Responses API 的默认值 `store=true`；官方文档说明默认至少保存 30 天（受组织数据保留例外影响）。成功响应的 `response_id` 目前只进入结构化日志，没有持久化到 Durable 执行账本，也没有自动调用 Retrieve API。
-- 当前 `OpenAiLlm.stream_text()` 显式设置 `store=false`，该叙述流不具备按 response ID 取回的前提；它不是模型决策的恢复通道。
-- DashScope `X-DashScope-Custom-Data` 是审计日志中的业务关联字段，不是请求检索键或幂等键；DashScope 文档也明确它不能直接用于筛选。当前 Qwen 集成使用 Chat Completions，没有实现按 Request ID 取回原始 Chat 响应的接口。
-- 如果 Provider 已接受模型请求但响应丢失，Durable 状态仍按未知副作用处理，不自动再次发起模型调用。OpenAI 只有在已知且仍可访问的 `response_id` 时才具备 Retrieve 的可能；如果响应体丢失导致没有 `response_id`，仍需依靠 `X-Client-Request-Id` 联系支持核查。Qwen 则结合 business correlation、时间范围、模型和状态人工调查。
+### Provider Request Ledger
 
-因此，前一阶段的 `delivery_unknown` / `manual_review` 不会因为新增关联头而被错误地改成 `completed`，也不会因相关日志存在而自动重放。
+新增 `agent_provider_requests`（迁移 `0069_provider_request_ledger`），按租户 RLS 隔离，并关联 Run 与 `tool_execution_id`。Durable Ask 决策上下文中纳入记录的每次模型 HTTP attempt 单独记录（当前覆盖 OpenAI Ask 与 Qwen Ask / tool rounds）；实时叙述流继续使用 `store=false`，只保留关联诊断日志，不进入可恢复响应账本：
+
+- Provider、请求模型、Provider 响应返回的实际模型 ID、操作阶段；
+- request attempt UUID、client request ID、Provider request ID；
+- Response ID、`stored`、HTTP 状态、Token 用量；
+- `dispatching / response_received / failed / retrieved / consumed / unavailable` 状态及时间。
+
+Ledger 使用独立短事务写入，不与 Ask 领域事务共用提交边界。因此模型响应已返回、后续领域事务回滚时，Response ID 仍可用于恢复。Ledger 不保存 Prompt、用户问题、工具参数或模型输出正文。
+
+### OpenAI Ask 恢复
+
+- `OpenAiLlm.ask()` 显式发送 `store=true`；实时叙述流继续使用 `store=false`，两者不混用。
+- 成功响应后，持久化 Response ID、Provider Request ID、模型与 Token 用量。
+- Activity 重试发现原 Tool Execution 仍为 `in_flight` 时，只查询已持久化的原始响应，不重新生成模型答案。
+- 新增应用层 `LlmResponseRetrievalPort`。Runtime 按账本记录的原 Provider 选择检索能力，不根据当前正在使用的生成 Provider 重新解释旧 Response ID。
+- 当前 OpenAI Adapter 通过 GET 取回原响应，并校验 Response ID、completed 状态、`store=true`、Provider 初次响应返回的实际模型 ID 和非空文本。请求模型别名与响应实际模型 ID 分开存储，避免把别名错误地当成快照 ID。
+- 取回文本进入一次性本地 LLM Adapter，再运行原有 Aidrobe Ask 领域逻辑、衣物归属检查、结构化结果校验、Revision 检查和领域提交。恢复不绕过领域验证，也不再次调用模型。
+- `retrieved` 在 GET 成功后独立持久化；若进程在取回后、领域提交前再次崩溃，下一次恢复可再次 GET 同一个 Response ID。只有领域提交成功后才将 Provider 请求标记为 `consumed`。
+
+### 未知结果与 Provider 差异
+
+- 请求已派发，但没有收到可持久化的 Response ID；
+- Provider 响应未存储、已过期、无法访问或状态不完整；
+- 取回内容无法通过原始模型、响应身份或领域验证；
+- 当前 Provider 没有实现只读 Response Retrieval 能力。
+
+以上情况继续保持 `effect_unknown / manual_review`，**不自动发起第二次模型请求**。
+
+Qwen DashScope Chat 暂无等价的原始响应取回能力。其 Ask 与工具循环请求仍记录 Provider Request ID 和模型信息；无法安全恢复时保持未知状态。未来其他 Provider 只需实现同一 Retrieval Port 并注册，不需要重写 Durable Run、领域校验或提交协议。
 
 ## 测试覆盖
 
-- `tests/unit/test_provider_request_context.py`：覆盖 DashScope 域名限制、OpenAI per-request ID 唯一性、嵌套上下文恢复和并发隔离。
-- `tests/unit/test_llm_provider_correlation.py`：覆盖 Qwen 多轮工具请求共用 business correlation、逐轮 Provider request ID 记录，以及 OpenAI client request ID / request ID / response ID 的区分。
-- `tests/durable/test_provider_stream.py`：覆盖 OpenAI 与 Qwen 流式请求的关联头，并验证 Durable narrative stream 使用原 Ask execution ID。
-- 所有日志字段均不包含请求正文或模型响应内容。
+- `tests/unit/test_provider_request_context.py`：DashScope 域名限制、OpenAI per-request ID、嵌套上下文恢复和并发隔离。
+- `tests/unit/test_llm_provider_correlation.py`：显式 `store=true`、Retrieve GET、Response ID / completed / store / model 身份校验、瞬时 HTTP 错误分类。
+- `tests/durable/test_provider_request_recovery.py`：PostgreSQL 故障注入，覆盖模型响应已落账但领域事务崩溃、取回后再次崩溃、重复 GET 同一 Response ID、实际响应模型快照 ID 与请求别名不同、真实 AidrobePlugin 领域校验、Qwen 不可检索时保持 unknown、并发重复 Activity 等待原执行完成，以及账户删除级联清理；断言 Provider 生成调用始终只有一次。
+- `tests/durable/test_provider_stream.py`：OpenAI 与 Qwen 流式请求关联头及 Durable narrative stream 关联。
+- 运维 inspector 增加 Provider request 记录，只展示 Provider / model / request IDs / Response ID / 状态 / Token 与时间，不展示 Prompt 或模型正文。
+- Ledger 与日志均不包含 Prompt、工具参数或模型输出正文。
 
-## 本地验证
+## 本地验证（本轮）
 
-- Provider correlation、Qwen 工具循环、OpenAI 请求、超时诊断、Durable streaming 与相关恢复测试：100 passed，4 skipped。
-- 全部 `tests/durable`：128 passed，11 skipped。
+- Provider correlation、request context、OpenAI Retrieve 与 Durable response recovery：15 passed。
+- 全部 Durable 测试：132 passed，11 skipped（分两组完整执行）。
+- 旧 Ask API、最近对话上下文、引用撤销及 Ask Tool 事务兼容回归：57 passed。
 - Ruff：通过。
 - Mypy：通过。
+- `git diff --check`：通过。
+- Alembic 唯一 head：`0069_provider_request_ledger`。
 
-## 下一阶段的决策门
+## 下一阶段
 
-要让 OpenAI 已知 `response_id` 的结果真正进入 Durable 恢复流程，下一步需要增加持久化 Provider request ledger，并在恢复时调用 Responses Retrieve API，再把取回内容送回现有领域校验与决策提交链路；不能绕过衣橱归属、版本和决策验证。
+继续验证真实 Provider 环境下的响应保存策略、Retrieve 可用性与保留期边界，并测量首个 Activity、首字、结构化结果的真实耗时。Qwen 不支持原始响应检索的路径继续保持不重放。
 
-这里有一个数据保留决策：当前 `OpenAiLlm.ask()` 没有显式设置 `store`，因此实际使用 API 默认 `store=true`，官方说明响应默认至少保存 30 天。若接受这一现有行为，可以持久化 `response_id` 并实现有期限的恢复；若要求 `store=false`，就不能依赖 Retrieve，必须保持人工审核。当前 `OpenAiLlm.stream_text()` 已明确设置 `store=false`，不会因为这项决策而改变。
-
-Qwen DashScope Chat 目前没有等价的原始响应取回路径；即使建立 request ledger，也只能增强人工调查，不应自动重放未知请求。
-
-在这个保留策略得到确认之前，不改变 Provider 存储配置、不新增自动恢复重放。
+MCP、Web 和第二个产品接入仍不在本阶段范围内。

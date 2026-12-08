@@ -25,6 +25,7 @@ KNOWN_STATES = frozenset({
     "pending_sync", "reconciling", "confirmed", "rejected", "no_effect", "unknown", "compensating", "compensated",
     "dispatched", "delivery_unknown", "provider_pending", "provider_absent", "provider_rejected",
     "invalid_receipt", "compensation_unknown", "compensation_rejected",
+    "dispatching", "response_received", "retrieved", "consumed", "unavailable",
 })
 EVENT_TYPES = frozenset(json.loads((CONTRACTS / "ag-ui/1.0/schema.json").read_text(encoding="utf-8"))
                         ["$defs"]["EventType"]["enum"])
@@ -125,6 +126,15 @@ async def inspect(
             WHERE r.tenant_id=:tenant AND r.thread_id=:thread
             ORDER BY e.started_at DESC NULLS LAST,e.tool_execution_id LIMIT :limit
         """), args)).mappings().all()
+        provider_requests = (await db.execute(text("""
+            SELECT p.run_id,p.request_attempt_id,p.provider,p.model,p.response_model,p.operation,p.status,
+                p.client_request_id,p.provider_request_id,p.response_id,p.stored,p.http_status,p.tokens_used,
+                p.created_at,p.response_received_at,p.retrieved_at
+            FROM agent_provider_requests p JOIN agent_runs r
+              ON (p.tenant_id,p.run_id)=(r.tenant_id,r.run_id)
+            WHERE r.tenant_id=:tenant AND r.thread_id=:thread
+            ORDER BY p.created_at DESC,p.request_attempt_id LIMIT :limit
+        """), args)).mappings().all()
         commits = (await db.execute(text("""
             SELECT run_id,domain_commit_id,status,jsonb_array_length(domain_revisions) AS aggregate_count
             FROM agent_domain_commits WHERE tenant_id=:tenant AND thread_id=:thread
@@ -152,6 +162,23 @@ async def inspect(
                        "tool": t["tool_name"] if t["tool_name"] == "aidrobe.ask" else "other",
                        "status": _status(t["status"]), "reconciliation": _status(t["reconciliation_status"]),
                        "attempt": t["attempt"]} for t in tools],
+            "provider_requests": [{
+                "run": _alias(p["run_id"]), "attempt": str(p["request_attempt_id"]),
+                "provider": p["provider"] if p["provider"] in {"openai", "qwen"} else "other",
+                "model": p["model"][:128], "response_model": p["response_model"][:128]
+                    if p["response_model"] else None,
+                "operation": p["operation"] if p["operation"] in {"ask", "tool_round", "polish_reason", "retrieve"}
+                    else "other",
+                "status": _status(p["status"]),
+                "client_request_id": p["client_request_id"][:256] if p["client_request_id"] else None,
+                "provider_request_id": p["provider_request_id"][:256] if p["provider_request_id"] else None,
+                "response_id": p["response_id"][:256] if p["response_id"] else None,
+                "stored": bool(p["stored"]), "http_status": p["http_status"], "tokens_used": p["tokens_used"],
+                "created_at": p["created_at"].isoformat(),
+                "response_received_at": p["response_received_at"].isoformat()
+                    if p["response_received_at"] else None,
+                "retrieved_at": p["retrieved_at"].isoformat() if p["retrieved_at"] else None,
+            } for p in provider_requests],
             "domain_commits": [{"run": _alias(c["run_id"]), "id": str(c["domain_commit_id"]),
                                 "status": _status(c["status"]), "aggregate_count": c["aggregate_count"]}
                                for c in commits],

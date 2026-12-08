@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.application.ports.llm_context import current_provider_correlation_id
 
@@ -12,6 +12,7 @@ class ProviderRequestIdentity:
     execution_id: str | None
     client_request_id: str | None
     headers: dict[str, str]
+    request_attempt_id: UUID | None = None
 
 
 def provider_request_identity(
@@ -27,10 +28,11 @@ def provider_request_identity(
     if execution_id is None:
         return ProviderRequestIdentity(None, None, {})
 
+    request_attempt_id = uuid4()
     if provider == "openai":
         client_request_id = str(uuid4())
         return ProviderRequestIdentity(
-            execution_id, client_request_id, {"X-Client-Request-Id": client_request_id},
+            execution_id, client_request_id, {"X-Client-Request-Id": client_request_id}, request_attempt_id,
         )
 
     host = (urlsplit(endpoint).hostname or "").lower()
@@ -40,4 +42,4 @@ def provider_request_identity(
         or host.endswith(".maas.aliyuncs.com")
     )
     headers = {"X-DashScope-Custom-Data": execution_id} if is_dashscope else {}
-    return ProviderRequestIdentity(execution_id, None, headers)
+    return ProviderRequestIdentity(execution_id, None, headers, request_attempt_id)

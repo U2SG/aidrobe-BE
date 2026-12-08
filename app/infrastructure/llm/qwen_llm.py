@@ -19,9 +19,15 @@ from app.application.ports.llm import (
     ToolTrace,
     ToolUse,
 )
-from app.application.ports.llm_context import current_provider_correlation_id
+from app.application.ports.llm_context import (
+    ProviderRequestLedgerError,
+    current_provider_correlation_id,
+    record_provider_request_failed,
+    record_provider_request_started,
+    record_provider_response_received,
+)
 from app.config.settings import Settings
-from app.infrastructure.llm.request_context import provider_request_identity
+from app.infrastructure.llm.request_context import ProviderRequestIdentity, provider_request_identity
 from app.infrastructure.llm.text_stream import http_text_stream
 
 logger = structlog.get_logger(__name__)
@@ -131,17 +137,29 @@ class QwenLlm:
         started = monotonic()
         response: httpx.Response | None = None
         try:
+            await record_provider_request_started(
+                identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                operation="polish_reason", client_request_id=identity.client_request_id,
+            )
             async with httpx.AsyncClient(timeout=self.settings.LLM_TIMEOUT_SECONDS) as client:
                 response = await client.post(self.settings.QWEN_LLM_BASE_URL, headers=headers, json=payload)
                 response.raise_for_status()
             data = response.json()
+            await record_provider_response_received(
+                identity.request_attempt_id, provider_request_id=_provider_request_id(response, data),
+                response_id=None, stored=False, http_status=response.status_code,
+                tokens_used=_extract_total_tokens(data),
+            )
             logger.info(
                 "llm.provider_request_completed", provider="qwen", phase="polish_reason",
                 execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
                 model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
             )
             return str(data["choices"][0]["message"]["content"])
+        except ProviderRequestLedgerError:
+            raise
         except Exception as exc:
+            await record_provider_request_failed(identity.request_attempt_id, error_type=type(exc).__name__)
             logger.warning(
                 "qwen_llm_polish_failed", execution_id=identity.execution_id,
                 provider_request_id=_provider_request_id(response), error_type=type(exc).__name__,
@@ -176,6 +194,10 @@ class QwenLlm:
         response: httpx.Response | None = None
         data: dict[str, Any] = {}
         try:
+            await record_provider_request_started(
+                identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                operation="ask", client_request_id=identity.client_request_id,
+            )
             async with httpx.AsyncClient(
                 timeout=self.settings.LLM_ASK_TIMEOUT_SECONDS
             ) as client:
@@ -187,6 +209,10 @@ class QwenLlm:
                 response.raise_for_status()
             data = response.json()
             tokens_used = _extract_total_tokens(data)
+            await record_provider_response_received(
+                identity.request_attempt_id, provider_request_id=_provider_request_id(response, data),
+                response_id=None, stored=False, http_status=response.status_code, tokens_used=tokens_used,
+            )
             logger.info(
                 "llm.provider_request_completed", provider="qwen", phase="ask",
                 execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
@@ -195,7 +221,10 @@ class QwenLlm:
             )
             text = str(data["choices"][0]["message"]["content"])
             return LlmAnswer(text=text, tokens_used=tokens_used)
+        except ProviderRequestLedgerError:
+            raise
         except Exception as exc:
+            await record_provider_request_failed(identity.request_attempt_id, error_type=type(exc).__name__)
             logger.warning(
                 "qwen_llm_ask_failed", execution_id=identity.execution_id,
                 provider_request_id=_provider_request_id(response, data), error_type=type(exc).__name__,
@@ -268,6 +297,7 @@ class QwenLlm:
         provider_usage_missing = 0
         call_limit_rejections = 0
         response: httpx.Response | None = None
+        identity: ProviderRequestIdentity | None = None
         try:
             async with (
                 asyncio.timeout(tool_timeout) as deadline,
@@ -313,12 +343,20 @@ class QwenLlm:
                         payload["response_format"] = {"type": "json_object"}
                     identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
                     request_started = monotonic()
+                    await record_provider_request_started(
+                        identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                        operation="tool_round", client_request_id=identity.client_request_id,
+                    )
                     response = await client.post(
                         self.settings.QWEN_LLM_BASE_URL, headers={**auth_headers, **identity.headers}, json=payload,
                     )
                     response.raise_for_status()
                     data = response.json()
                     usage_total, usage_prompt, usage_completion = _extract_usage(data)
+                    await record_provider_response_received(
+                        identity.request_attempt_id, provider_request_id=_provider_request_id(response, data),
+                        response_id=None, stored=False, http_status=response.status_code, tokens_used=usage_total,
+                    )
                     tokens += _extract_total_tokens(data)
                     prompt_tokens_total += usage_prompt
                     completion_tokens_total += usage_completion
@@ -467,7 +505,11 @@ class QwenLlm:
                             round_limit = min(round_limit, rounds + 2)
                         else:
                             round_limit = min(round_limit, rounds + 1)
+        except ProviderRequestLedgerError:
+            raise
         except Exception as exc:
+            if phase == "provider" and identity is not None:
+                await record_provider_request_failed(identity.request_attempt_id, error_type=type(exc).__name__)
             logger.warning(
                 "qwen_llm_ask_with_tools_failed", error_type=type(exc).__name__, rounds=rounds,
                 execution_id=current_provider_correlation_id(),

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.ask.answer_question import answer_question, build_item_ref_snapshots
 from app.application.durable.answer_delivery import AnswerSource
 from app.application.durable.runtime import RunRef
-from app.application.ports.llm import LlmPort
+from app.application.ports.llm import LlmAnswer, LlmPort
 from app.application.ports.llm_context import provider_correlation
 from app.application.ports.weather import WeatherPort
 from app.common.item_labels import localized_item_name
@@ -86,6 +86,25 @@ class AgentDomainPlugin(Protocol):
     ) -> VerifiedDecision: ...
 
 
+class _RecoveredResponseLlm:
+    """One-shot local adapter: reuse a retrieved response without another provider call."""
+
+    def __init__(self, answer: LlmAnswer) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    async def ask(
+        self, system_prompt: str, question: str, *, json_mode: bool = False,
+    ) -> LlmAnswer:
+        self.calls += 1
+        if self.calls != 1:
+            raise DomainRejected("provider_response_replay_mismatch")
+        return self.answer
+
+    async def polish_reason(self, prompt: str) -> str:
+        return ""
+
+
 class AidrobePlugin:
     product_code = "aidrobe"
 
@@ -97,8 +116,27 @@ class AidrobePlugin:
         self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
         preconditions: list[dict[str, Any]], execution_id: UUID,
     ) -> VerifiedDecision:
+        return await self._decide(
+            session, ref, principal_id, question, preconditions, execution_id,
+            llm=self.llm(), require_provider=True,
+        )
+
+    async def decide_from_recovered_response(
+        self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+        preconditions: list[dict[str, Any]], execution_id: UUID, answer: LlmAnswer,
+    ) -> VerifiedDecision:
+        return await self._decide(
+            session, ref, principal_id, question, preconditions, execution_id,
+            llm=_RecoveredResponseLlm(answer), require_provider=False,
+        )
+
+    async def _decide(
+        self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+        preconditions: list[dict[str, Any]], execution_id: UUID, *, llm: LlmPort,
+        require_provider: bool,
+    ) -> VerifiedDecision:
         settings = get_settings()
-        if not settings.ENABLE_ASK_AIDROBE or settings.LLM_PROVIDER == "none":
+        if not settings.ENABLE_ASK_AIDROBE or (require_provider and settings.LLM_PROVIDER == "none"):
             raise DomainRejected("capability_unavailable")
         # Serialize context mutation without blocking the user's event subscription
         # or independently locking the platform Run row across a model call.
@@ -123,7 +161,7 @@ class AidrobePlugin:
         # adapters attach it to outbound requests without sending user content.
         with provider_correlation(str(execution_id)):
             result = await answer_question(
-                session, principal_id, question=question, context=None, llm=self.llm(),
+                session, principal_id, question=question, context=None, llm=llm,
                 weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
                 conversation_id=conversation, request_id=execution_id, expected_revision=expected,
             )

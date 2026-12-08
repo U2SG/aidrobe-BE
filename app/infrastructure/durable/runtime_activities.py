@@ -32,13 +32,20 @@ from app.application.durable.plugin import (
 )
 from app.application.durable.runtime import TERMINAL, RunRef
 from app.application.durable.runtime_stream import coalesced
-from app.application.ports.llm import ProviderStreamError, StreamingLlm
-from app.application.ports.llm_context import provider_correlation
-from app.bootstrap.container import llm_service, weather_service
+from app.application.ports.llm import (
+    LlmAnswer,
+    ProviderResponseRetryable,
+    ProviderResponseUnavailable,
+    ProviderStreamError,
+    StreamingLlm,
+)
+from app.application.ports.llm_context import provider_correlation, provider_request_recording
+from app.bootstrap.container import llm_response_retriever, llm_service, weather_service
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable.answer_delivery import load_committed_answer
 from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent, append_batch, set_tenant
+from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.region import require_home
 from app.infrastructure.durable.runtime_effects import reserve_ask_execution
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
@@ -302,7 +309,40 @@ class RuntimeActivities:
                 # call; their HTTP status alone cannot prove that no effect occurred.
                 return "effect_unknown"
 
+    async def _retrieve_provider_response(
+        self, execution_id: UUID, request: RowMapping, recorder: DurableProviderRequestRecorder,
+    ) -> LlmAnswer | None:
+        request_attempt_id = request["request_attempt_id"]
+        response_id = request["response_id"]
+        response_model = request["response_model"]
+        if not request["stored"] or not isinstance(response_id, str) or not response_id:
+            await recorder.mark_unavailable(request_attempt_id, error_type="response_not_stored")
+            return None
+        if not isinstance(response_model, str) or not response_model:
+            await recorder.mark_unavailable(request_attempt_id, error_type="response_model_missing")
+            return None
+        retriever = llm_response_retriever(str(request["provider"]))
+        if retriever is None:
+            await recorder.mark_unavailable(request_attempt_id, error_type="provider_retrieval_unsupported")
+            return None
+        with provider_correlation(str(execution_id)):
+            try:
+                answer = await retriever.retrieve_response(
+                    response_id, expected_model=response_model,
+                )
+                await recorder.mark_retrieved(request_attempt_id)
+                return answer
+            except ProviderResponseRetryable:
+                # GET is read-only; Temporal may retry this exact retrieval safely.
+                raise
+            except ProviderResponseUnavailable as exc:
+                await recorder.mark_unavailable(request_attempt_id, error_type=type(exc).__name__)
+                return None
+
     async def _decide(self, ref: RunRef) -> str:
+        recovery_request: RowMapping | None = None
+        recovered_answer: LlmAnswer | None = None
+        execution: UUID
         async with self.transaction(ref) as session:
             run = await _run(session, ref)
             if run["status"] in TERMINAL or run["status"] == "cancel_requested":
@@ -314,37 +354,62 @@ class RuntimeActivities:
             # An existing v1 prepare checkpoint may predate persisted reservations.
             existing = await reserve_ask_execution(session, run, question=question,
                                                    key=ref.workflow_id, args_hash=args_hash)
-            if existing["status"] != "reserved":
-                # Dispatch was already authorized. Missing provider results
-                # are ambiguous even for a model call (provider billing).
-                return "committed" if existing["status"] == "completed" else "effect_unknown"
-            current = await _run(session, ref, lock=True)
-            if current["status"] != "running":
-                return "cancelled"
-            if current["deactivated_at"] or current["purged_at"]:
-                return "principal_inactive"
             execution = existing["tool_execution_id"]
             params = {**_params(ref), "exec": execution}
-            node = await read_ask_node(session, ref)
-            if node is None:
-                raise DomainRejected("node_transition_conflict")
-            attempt = activity.info().attempt
-            if node.status == "scheduled" and attempt > 1:
-                # Temporal retried before any dispatch intent committed. Only
-                # a still-reserved effect can enter this safe retry path.
-                node = await transition_ask_node(session, ref, node, "retry_wait")
-            claim = await transition_ask_node(session, ref, node, "running", attempt=attempt)
-            await session.execute(text("""
-                UPDATE agent_tool_executions SET status='in_flight',attempt=attempt+1,started_at=now()
-                WHERE tenant_id=:tenant AND tool_execution_id=:exec
-            """), params)
-            await _emit(session, ref, [_stage(ref.run_id, "consulting_wardrobe")])
+            if existing["status"] == "completed":
+                return "committed"
+            if existing["status"] != "reserved":
+                # Recovery is capability-based: only a provider with a
+                # read-only response retrieval adapter can replay this exact result.
+                if existing["status"] != "in_flight":
+                    return "effect_unknown"
+                current = await _run(session, ref, lock=True)
+                if current["status"] != "running":
+                    return "cancelled"
+                if current["deactivated_at"] or current["purged_at"]:
+                    return "principal_inactive"
+                recovery_request = (await session.execute(text("""
+                    SELECT request_attempt_id,provider,model,response_model,response_id,stored
+                    FROM agent_provider_requests
+                    WHERE tenant_id=:tenant AND tool_execution_id=:exec
+                      AND operation='ask' AND status IN ('response_received','retrieved')
+                    ORDER BY response_received_at DESC LIMIT 1
+                """), params)).mappings().one_or_none()
+                if recovery_request is None:
+                    return "effect_unknown"
+            else:
+                current = await _run(session, ref, lock=True)
+                if current["status"] != "running":
+                    return "cancelled"
+                if current["deactivated_at"] or current["purged_at"]:
+                    return "principal_inactive"
+                node = await read_ask_node(session, ref)
+                if node is None:
+                    raise DomainRejected("node_transition_conflict")
+                attempt = activity.info().attempt
+                if node.status == "scheduled" and attempt > 1:
+                    # Temporal retried before any dispatch intent committed. Only
+                    # a still-reserved effect can enter this safe retry path.
+                    node = await transition_ask_node(session, ref, node, "retry_wait")
+                await transition_ask_node(session, ref, node, "running", attempt=attempt)
+                await session.execute(text("""
+                    UPDATE agent_tool_executions SET status='in_flight',attempt=attempt+1,started_at=now()
+                    WHERE tenant_id=:tenant AND tool_execution_id=:exec
+                """), params)
+                await _emit(session, ref, [_stage(ref.run_id, "consulting_wardrobe")])
+        recorder = DurableProviderRequestRecorder(self.factory, ref, execution)
+        if recovery_request is not None:
+            recovered_answer = await self._retrieve_provider_response(execution, recovery_request, recorder)
+            if recovered_answer is None:
+                return "effect_unknown"
         # Lock the effect row during domain execution. A duplicate delivery
         # waits for the original commit before it decides whether the result is unknown.
         async with self.transaction(ref) as session:
             effect_status = await session.scalar(text("""
                 SELECT status FROM agent_tool_executions WHERE tenant_id=:tenant AND tool_execution_id=:exec FOR UPDATE
             """), params)
+            if effect_status == "completed":
+                return "committed"
             if effect_status != "in_flight":
                 return "effect_unknown"
             current = await _run(session, ref)
@@ -352,17 +417,33 @@ class RuntimeActivities:
                 return "cancelled"
             if current["deactivated_at"] or current["purged_at"]:
                 return "principal_inactive"
+            claim = await read_ask_node(session, ref)
+            if claim is None or claim.status != "running":
+                return "effect_unknown"
+            recorder = DurableProviderRequestRecorder(self.factory, ref, execution)
             with tracer.start_as_current_span(
                 "durable.activity.aidrobe.ask", record_exception=False, set_status_on_exception=False,
                 attributes={"durable.workflow_id": ref.workflow_id, "durable.tool_execution_id": str(execution),
                             "durable.product": self.plugin.product_code},
-            ):
+            ), provider_correlation(str(execution)), provider_request_recording(recorder):
                 try:
                     async with session.begin_nested():
-                        decision = await self.plugin.decide(
-                            session, ref, run["principal_id"], question, preconditions, execution,
-                        )
+                        if recovered_answer is not None:
+                            recovered_decider = getattr(self.plugin, "decide_from_recovered_response", None)
+                            if not callable(recovered_decider):
+                                return "effect_unknown"
+                            decision = await recovered_decider(
+                                session, ref, run["principal_id"], question, preconditions, execution, recovered_answer,
+                            )
+                        else:
+                            with provider_request_recording(recorder):
+                                decision = await self.plugin.decide(
+                                    session, ref, run["principal_id"], question, preconditions, execution,
+                                )
                 except RevisionConflict as conflict:
+                    # A recovered answer cannot be rebound to a newer conversation revision.
+                    if recovered_answer is not None:
+                        return "effect_unknown"
                     # Roll back any tentative domain work and publish the
                     # interruption under the same effect lock and node claim.
                     return await self._interrupt(session, ref, claim, conflict)
@@ -371,6 +452,11 @@ class RuntimeActivities:
             current = await _run(session, ref, lock=True)
             if current["status"] != "running" or current["purged_at"] or current["deactivated_at"]:
                 raise DomainRejected("effect_unknown")
+            await session.execute(text("""
+                UPDATE agent_provider_requests SET status='consumed'
+                WHERE tenant_id=:tenant AND tool_execution_id=:exec
+                  AND status IN ('response_received','retrieved')
+            """), params)
             await self._commit_decision(session, ref, claim, execution, decision)
         decision_tokens.add(decision.tokens_used, {"source": "legacy_provider_or_estimate"})
         return "committed"

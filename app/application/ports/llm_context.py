@@ -1,10 +1,37 @@
-"""Async request context shared by Durable Ask and provider adapters."""
+"""Async context for Durable Ask provider correlation and request journaling."""
+
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from typing import Protocol
+from uuid import UUID
+
+
+class ProviderRequestRecorder(Protocol):
+    async def started(
+        self, request_attempt_id: UUID, *, provider: str, model: str, operation: str,
+        client_request_id: str | None,
+    ) -> None: ...
+
+    async def response_received(
+        self, request_attempt_id: UUID, *, provider_request_id: str | None, response_id: str | None,
+        response_model: str | None = None, stored: bool, http_status: int, tokens_used: int,
+    ) -> None: ...
+
+    async def failed(self, request_attempt_id: UUID, *, error_type: str) -> None: ...
+
+    async def mark_retrieved(self, request_attempt_id: UUID) -> None: ...
+
+
+class ProviderRequestLedgerError(RuntimeError):
+    """A durable provider request could not be journaled safely."""
+
 
 _provider_correlation_id: ContextVar[str | None] = ContextVar(
     "aidrobe_provider_correlation_id", default=None,
+)
+_provider_request_recorder: ContextVar[ProviderRequestRecorder | None] = ContextVar(
+    "aidrobe_provider_request_recorder", default=None,
 )
 
 
@@ -18,5 +45,58 @@ def provider_correlation(execution_id: str | None) -> Iterator[None]:
         _provider_correlation_id.reset(token)
 
 
+@contextmanager
+def provider_request_recording(recorder: ProviderRequestRecorder | None) -> Iterator[None]:
+    token: Token[ProviderRequestRecorder | None] = _provider_request_recorder.set(recorder)
+    try:
+        yield
+    finally:
+        _provider_request_recorder.reset(token)
+
+
 def current_provider_correlation_id() -> str | None:
     return _provider_correlation_id.get()
+
+
+async def record_provider_request_started(
+    request_attempt_id: UUID | None, *, provider: str, model: str, operation: str,
+    client_request_id: str | None,
+) -> None:
+    recorder = _provider_request_recorder.get()
+    if recorder is None or request_attempt_id is None:
+        return
+    try:
+        await recorder.started(
+            request_attempt_id, provider=provider, model=model, operation=operation,
+            client_request_id=client_request_id,
+        )
+    except Exception as exc:
+        raise ProviderRequestLedgerError("provider request intent could not be persisted") from exc
+
+
+async def record_provider_response_received(
+    request_attempt_id: UUID | None, *, provider_request_id: str | None, response_id: str | None,
+    response_model: str | None = None, stored: bool, http_status: int, tokens_used: int,
+) -> None:
+    recorder = _provider_request_recorder.get()
+    if recorder is None or request_attempt_id is None:
+        return
+    try:
+        await recorder.response_received(
+            request_attempt_id, provider_request_id=provider_request_id, response_id=response_id,
+            response_model=response_model, stored=stored, http_status=http_status, tokens_used=tokens_used,
+        )
+    except Exception as exc:
+        raise ProviderRequestLedgerError("provider response receipt could not be persisted") from exc
+
+
+async def record_provider_request_failed(request_attempt_id: UUID | None, *, error_type: str) -> None:
+    recorder = _provider_request_recorder.get()
+    if recorder is None or request_attempt_id is None:
+        return
+    try:
+        await recorder.failed(request_attempt_id, error_type=error_type)
+    except Exception:
+        # The original provider error remains authoritative. A still-dispatching
+        # ledger row is deliberately treated as ambiguous during recovery.
+        return

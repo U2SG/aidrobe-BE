@@ -25,6 +25,23 @@ class ProviderStreamError(Exception):
     """Incomplete or invalid provider stream. Never expose provider payloads."""
 
 
+class ProviderResponseUnavailable(RuntimeError):
+    """A provider cannot return the previously completed response."""
+
+
+class ProviderResponseRetryable(RuntimeError):
+    """A read-only provider response retrieval failed transiently."""
+
+
+@runtime_checkable
+class LlmResponseRetrievalPort(Protocol):
+    async def retrieve_response(
+        self, response_id: str, *, expected_model: str | None = None,
+    ) -> LlmAnswer:
+        """Retrieve one exact completed response without issuing a new model call."""
+        ...
+
+
 @runtime_checkable
 class StreamingLlm(Protocol):
     @property

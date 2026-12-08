@@ -133,3 +133,99 @@ async def test_openai_connection_failure_retains_per_request_support_id(monkeypa
     assert warnings[0]["execution_id"] == "durable-ask-timeout"
     assert warnings[0]["provider_request_id"] is None
     assert warnings[0]["error_type"] == "ConnectTimeout"
+
+
+async def test_openai_ask_explicitly_requests_stored_response(monkeypatch):
+    payloads: list[dict] = []
+    original_client = httpx.AsyncClient
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        import json
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200, request=request, headers={"x-request-id": "req-stored"},
+            json={"id": "resp_stored", "status": "completed", "store": True,
+                  "output_text": "ok", "usage": {"total_tokens": 2}},
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+        transport=httpx.MockTransport(handler), **kwargs,
+    ))
+    llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
+
+    with provider_correlation("durable-store-ask"):
+        answer = await llm.ask("sys", "question", json_mode=True)
+
+    assert answer.text == "ok"
+    assert payloads[0]["store"] is True
+
+
+async def test_openai_retrieve_response_requires_exact_stored_completed_response(monkeypatch):
+    seen: list[httpx.Request] = []
+    original_client = httpx.AsyncClient
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, request=request, headers={"x-request-id": "req-retrieve"},
+            json={"id": "resp_exact", "status": "completed", "store": True,
+                  "model": "gpt-5.2-2026-12-01",
+                  "output_text": "recovered answer", "usage": {"total_tokens": 17}},
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+        transport=httpx.MockTransport(handler), **kwargs,
+    ))
+    llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
+
+    with provider_correlation("durable-retrieve"):
+        answer = await llm.retrieve_response("resp_exact", expected_model="gpt-5.2-2026-12-01")
+
+    assert answer.text == "recovered answer"
+    assert answer.tokens_used == 17
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/v1/responses/resp_exact"
+    assert seen[0].headers.get("x-client-request-id")
+
+
+async def test_openai_retrieve_rejects_unstored_or_noncompleted_response(monkeypatch):
+    import pytest
+
+    from app.application.ports.llm import ProviderResponseUnavailable
+
+    original_client = httpx.AsyncClient
+    payloads = [
+        {"id": "resp_exact", "status": "completed", "store": False, "output_text": "not retrievable"},
+        {"id": "resp_exact", "status": "in_progress", "store": True, "output_text": ""},
+        {"id": "resp_other", "status": "completed", "store": True, "output_text": "wrong id"},
+        {"id": "resp_exact", "status": "completed", "store": True, "model": "gpt-5.1",
+         "output_text": "wrong model"},
+    ]
+    for payload in payloads:
+        async def handler(request: httpx.Request, current=payload) -> httpx.Response:
+            return httpx.Response(200, request=request, json=current)
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+            transport=httpx.MockTransport(handler), **kwargs,
+        ))
+        llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
+        with pytest.raises(ProviderResponseUnavailable):
+            await llm.retrieve_response("resp_exact", expected_model="gpt-5.2-2026-12-01")
+
+
+async def test_openai_retrieve_retries_transient_http_failures(monkeypatch):
+    import pytest
+
+    from app.application.ports.llm import ProviderResponseRetryable
+
+    original_client = httpx.AsyncClient
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, request=request, json={"error": {"message": "temporary"}})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+        transport=httpx.MockTransport(handler), **kwargs,
+    ))
+    llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
+    with pytest.raises(ProviderResponseRetryable):
+        await llm.retrieve_response("resp_exact")
