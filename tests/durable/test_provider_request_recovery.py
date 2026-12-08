@@ -1,9 +1,10 @@
 import asyncio
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from temporalio.testing import ActivityEnvironment
 
 from app.application.durable.plugin import AidrobePlugin, DomainCommitStatus, VerifiedDecision
@@ -320,8 +321,8 @@ async def test_qwen_dispatch_without_response_receipt_is_not_replayed(postgres_u
             self.provider_calls = 0
 
         async def decide(
-            self, session, ref: RunRef, principal_id: UUID, question: str,
-            preconditions: list[dict], execution_id: UUID,
+            self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+            preconditions: list[dict[str, Any]], execution_id: UUID,
         ) -> VerifiedDecision:
             self.provider_calls += 1
             identity = provider_request_identity(
@@ -487,7 +488,7 @@ async def test_concurrent_duplicate_activity_waits_for_original_decision(
         # decision is still executing inside its transaction.
         await asyncio.sleep(0.05)
         release.set()
-        results = await asyncio.gather(first, second)
+        results = list(await asyncio.gather(first, second))
         assert results == ["committed", "committed"]
         assert plugin.calls == 1
     finally:

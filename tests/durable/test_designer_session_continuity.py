@@ -45,6 +45,7 @@ class DesignerContinuationLlm:
         assert "Design session:" in system_prompt
 
         turn_tools: list[str] = []
+        brief_args: dict[str, Any]
         if not self.turns:
             brief_args = {"evidence_text": question, "goal": question}
         else:
