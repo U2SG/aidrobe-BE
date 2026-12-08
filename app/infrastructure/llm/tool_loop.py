@@ -9,7 +9,7 @@ import hashlib
 import json
 from collections.abc import Callable, Sequence
 from time import monotonic
-from typing import Any, NoReturn, Protocol
+from typing import Any, Literal, NoReturn, Protocol
 
 import httpx
 
@@ -90,7 +90,7 @@ async def run_ask_tool_loop(
     execute: ToolExecutor,
     *,
     settings: Settings,
-    provider: str,
+    provider: Literal["qwen", "openai"],
     model: str,
     url: str,
     api_key: str,
