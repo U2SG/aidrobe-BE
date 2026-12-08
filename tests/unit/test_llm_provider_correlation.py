@@ -154,10 +154,18 @@ async def test_openai_ask_explicitly_requests_stored_response(monkeypatch):
     llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
 
     with provider_correlation("durable-store-ask"):
-        answer = await llm.ask("sys", "question", json_mode=True)
+        answer = await llm.ask("sys", "衣橱换季整理的第一步是什么？", json_mode=True)
+        explicit = await llm.ask("sys", "Return JSON.", json_mode=True)
+        plain = await llm.ask("sys", "question", json_mode=False)
 
-    assert answer.text == "ok"
-    assert payloads[0]["store"] is True
+    assert answer.text == explicit.text == plain.text == "ok"
+    assert all(payload["store"] is True for payload in payloads)
+    assert payloads[0]["text"] == {"format": {"type": "json_object"}}
+    assert "json" in payloads[0]["input"].lower()
+    assert payloads[0]["input"].endswith("衣橱换季整理的第一步是什么？")
+    assert payloads[1]["input"] == "Return JSON."
+    assert payloads[2]["input"] == "question"
+    assert "text" not in payloads[2]
 
 
 async def test_openai_retrieve_response_requires_exact_stored_completed_response(monkeypatch):

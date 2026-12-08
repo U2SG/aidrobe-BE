@@ -172,10 +172,6 @@ async def test_two_durable_runs_preserve_one_designer_session_and_verified_outfi
                 session, owner, thread, run_input, preconditions,
                 "designer-continuation-test", register_thread=True,
             )
-            await session.execute(text("""
-                INSERT INTO agent_thread_domains (tenant_id,thread_id,conversation_id)
-                VALUES (:tenant,:thread,:conversation)
-            """), {"tenant": owner, "thread": thread, "conversation": conversation_id})
             workflow_id = await session.scalar(text("""
                 SELECT workflow_id FROM agent_runs
                 WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:run
@@ -251,7 +247,12 @@ async def test_two_durable_runs_preserve_one_designer_session_and_verified_outfi
             conversation_count = await session.scalar(text("""
                 SELECT count(*) FROM ask_conversations WHERE user_id=:owner
             """), {"owner": owner})
+            thread_binding = await session.scalar(text("""
+                SELECT conversation_id FROM agent_thread_domains
+                WHERE tenant_id=:owner AND thread_id=:thread
+            """), {"owner": owner, "thread": thread})
 
+        assert thread_binding == conversation_id
         assert conversation["styling_revision"] == 3
         assert conversation["design_constraints"]["goal"] == question
         assert conversation["design_constraints"]["notes"] == ["雨天出门时优先考虑防滑和易打理。"]
@@ -279,5 +280,39 @@ async def test_two_durable_runs_preserve_one_designer_session_and_verified_outfi
         )
         assert {row["run_id"] for row in commits} == {run_id, second_run_id}
         assert all(row["product_code"] == "aidrobe" and row["status"] == "confirmed" for row in commits)
+
+        # A different Thread cannot adopt the same conversation even when it
+        # supplies the current, correct revision. Refuse before the model call.
+        other_thread, other_run = str(uuid4()), str(uuid4())
+        async with factory.begin() as session:
+            await admit(session, owner, other_thread, {
+                "threadId": other_thread,
+                "runId": other_run,
+                "messages": [{"id": str(uuid4()), "role": "user", "content": question}],
+                "tools": [],
+            }, [{
+                "aggregate_type": "ask_conversation",
+                "aggregate_id": str(conversation_id),
+                "expected_revision": 3,
+            }], "designer-continuation-test-other-thread", register_thread=True)
+            other_workflow_id = await session.scalar(text("""
+                SELECT workflow_id FROM agent_runs
+                WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:run
+            """), {"tenant": owner, "thread": other_thread, "run": other_run})
+        other_ref = RunRef(str(owner), other_thread, other_run, other_workflow_id, 0)
+        assert await activity_env.run(runtime.prepare, other_ref) == "ready"
+        assert await activity_env.run(runtime.decide, other_ref) == "unsupported_domain_precondition"
+        assert await activity_env.run(runtime.settle, other_ref, "unsupported_domain_precondition") == "failed"
+        assert llm.turns == [expected_tools, expected_tools]
+        async with runtime.transaction(other_ref) as session:
+            assert await session.scalar(text("""
+                SELECT count(*) FROM agent_thread_domains WHERE conversation_id=:conversation
+            """), {"conversation": conversation_id}) == 1
+            assert await session.scalar(text("""
+                SELECT styling_revision FROM ask_conversations WHERE id=:conversation
+            """), {"conversation": conversation_id}) == 3
+            assert await session.scalar(text("""
+                SELECT count(*) FROM ask_messages WHERE conversation_id=:conversation
+            """), {"conversation": conversation_id}) == 4
     finally:
         await engine.dispose()

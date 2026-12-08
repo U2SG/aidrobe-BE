@@ -106,10 +106,16 @@ class OpenAiLlm:
         if not self.api_key:
             return LlmAnswer(text="", tokens_used=0)
 
+        input_text = question
+        if json_mode and "json" not in question.lower():
+            # The Responses API rejects json_object mode unless the input
+            # itself contains the literal word "json" (instructions alone
+            # do not satisfy this validation).
+            input_text = f"Please answer the following request in json format:\n{question}"
         payload: dict[str, Any] = {
             "model": self.model,
             "instructions": system_prompt,
-            "input": question,
+            "input": input_text,
         }
         if json_mode:
             # Responses API JSON mode — hard-constrain the output to an object

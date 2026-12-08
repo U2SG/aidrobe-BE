@@ -148,6 +148,30 @@ class AidrobePlugin:
             JOIN ask_conversations c ON c.id=d.conversation_id AND c.user_id=:user
             WHERE d.tenant_id=:tenant AND d.thread_id=:thread FOR UPDATE OF c
         """), {"tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "user": principal_id})).mappings().one_or_none()
+        needs_binding = binding is None
+        if binding is None and len(preconditions) == 1:
+            condition = preconditions[0]
+            if condition.get("aggregate_type") == "ask_conversation":
+                try:
+                    requested_conversation_id = UUID(str(condition["aggregate_id"]))
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DomainRejected("unsupported_domain_precondition") from exc
+                # A legacy /v1/ask Designer Session can be adopted by its first
+                # Durable Thread only with an explicit revision precondition.
+                binding = (await session.execute(text("""
+                    SELECT c.id,c.styling_revision FROM ask_conversations c
+                    WHERE c.id=:conversation AND c.user_id=:user
+                    FOR UPDATE OF c
+                """), {"conversation": requested_conversation_id, "user": principal_id})).mappings().one_or_none()
+                # Check the unique binding after acquiring the conversation lock,
+                # using a fresh statement snapshot. Concurrent first adoptions
+                # must not both dispatch a billable provider request.
+                if binding is not None and await session.scalar(text("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM agent_thread_domains WHERE conversation_id=:conversation
+                    )
+                """), {"conversation": requested_conversation_id}):
+                    raise DomainRejected("unsupported_domain_precondition")
         expected: int | None = None
         conversation = None if binding is None else binding["id"]
         if preconditions:
@@ -165,7 +189,7 @@ class AidrobePlugin:
                 weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
                 conversation_id=conversation, request_id=execution_id, expected_revision=expected,
             )
-        if binding is None:
+        if needs_binding:
             await session.execute(text("""
                 INSERT INTO agent_thread_domains (tenant_id,thread_id,conversation_id) VALUES (:tenant,:thread,:conv)
             """), {"tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "conv": result.conversation_id})
