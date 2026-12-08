@@ -137,8 +137,33 @@ Qwen 的三轮请求均进入 Provider Ledger，成功 Run 后状态为 `consume
 - 本轮单件识别、工具循环、天气与 Ask API 回归：129 passed。
 - Ruff、Mypy、`git diff --check`：通过。
 
+## 真实 iOS UI 实时流验收（2026-12-08）
+
+在同一隔离数据库和 Qwen / QWeather 环境中，临时只对本地 API 与 Durable Worker 启用 `DURABLE_CANONICAL_ANSWER_STREAM_ENABLED=true`，验证真实 post-commit canonical answer stream。验收后已撤销临时 Compose override，默认 writer flag 恢复关闭；reader capability 保留。
+
+- Simulator：iPhone 17 / iOS 27.2。
+- XCTest：`RealDataSimulatorUITests.testLDurableCanonicalLiveStreamAndStructuredHydration`，1 passed。
+- 题目使用新规则覆盖的自然表达“请只从我的衣橱里推荐一件……”，真实 Qwen Run 为 `B358D130-F448-4E1A-A6C4-98836C300567`，最终 `committed`。
+- Provider：2 轮 / 4,363 tokens；Ledger 两条记录均 `consumed`。模型只获得 `get_weather`、`search_wardrobe` 两个只读工具，没有 `validate_outfit`；最终仅保存一条经验证的衣物引用。
+- XCTest 成功捕获 `L02-live-message-before-structured-hydration`，证明正文流先于结构化 Ask Conversation hydration 到达界面；最终天气和衣物组件均通过断言。
+
+**iOS AskTiming（从提交时的同一个 ContinuousClock 起算）**
+
+| Milestone | 实测 |
+|---|---:|
+| 首个 Activity | 612 ms |
+| 首个结构化组件 | 4,282 ms |
+| 首字（canonical stream） | 4,549 ms |
+| Run terminal | 4,775 ms |
+| canonical hydration | 4,986 ms |
+| canonical components presented | 5,001 ms |
+
+首个结构化组件比首字早 267 ms；terminal 后 211 ms 完成 canonical hydration，再过 15 ms 完成 canonical components presented。没有使用固定等待来制造正文可见窗口。这里的“首字”是 iOS 实际观察到的首个归属当前 Run 的正文增量，不是 Provider TTFT 或首个像素。
+
+Result Bundle 留存在 iOS 本机工作树：`aidrobe-ios-durable-agent/.build/ios-p1-scope-fix-live-stream-20261208.xcresult`。本次只使用临时 scheme / test plan，没有修改或提交 iOS 工作树中的既有代码与验收材料。
+
 ## 下一阶段
 
-继续测量 iOS 端首个 Activity、首字、结构化组件真正呈现的耗时；补齐真实 Provider 保留策略与 Retrieve 可用性验证。Qwen 不支持原始响应检索的路径继续保持不重放。
+继续验证 OpenAI 真实账号下的 `store=true`、Response Retrieve 和保留期边界；Qwen 不支持原始响应检索的路径继续保持不重放。iOS 端本次已测得真实首 Activity、首字和结构化组件呈现时间，后续扩大到普通多轮与 Designer Session 场景。
 
 MCP、Web 和第二个产品接入仍不在本阶段范围内。
