@@ -138,6 +138,7 @@ async def test_durable_run_continues_existing_designer_session_and_validates_out
     try:
         async with factory.begin() as session:
             session.add(User(id=owner))
+            await session.flush()
             session.add(UserSettings(user_id=owner, timezone="Asia/Shanghai", location="深圳", locale="zh-CN"))
             session.add(AskConversation(
                 id=conversation_id,
