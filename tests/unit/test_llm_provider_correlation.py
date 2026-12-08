@@ -229,3 +229,23 @@ async def test_openai_retrieve_retries_transient_http_failures(monkeypatch):
     llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
     with pytest.raises(ProviderResponseRetryable):
         await llm.retrieve_response("resp_exact")
+
+
+async def test_openai_retrieve_treats_expired_or_policy_blocked_response_as_unavailable(monkeypatch):
+    import pytest
+
+    from app.application.ports.llm import ProviderResponseUnavailable
+
+    original_client = httpx.AsyncClient
+    for status in (403, 404):
+        async def handler(request: httpx.Request, current=status) -> httpx.Response:
+            return httpx.Response(
+                current, request=request, json={"error": {"message": "response is unavailable"}},
+            )
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+            transport=httpx.MockTransport(handler), **kwargs,
+        ))
+        llm = OpenAiLlm(Settings(OPENAI_API_KEY="test-key", OPENAI_LLM_MODEL="gpt-5.2"))
+        with pytest.raises(ProviderResponseUnavailable):
+            await llm.retrieve_response("resp_expired")

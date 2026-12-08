@@ -311,6 +311,69 @@ async def test_qwen_response_without_retrieval_capability_is_never_regenerated(
         await engine.dispose()
 
 
+async def test_expired_openai_response_is_manual_review_without_regeneration(
+    postgres_url: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.application.ports.llm import ProviderResponseUnavailable
+
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    plugin = CrashAfterStoredResponsePlugin()
+    runtime = RuntimeActivities(factory, plugin)
+    activity_env = ActivityEnvironment()
+    ref = await _admit(factory)
+    retrieval_calls = 0
+
+    async def retrieve(
+        self, response_id: str, *, expected_model: str | None = None,
+    ) -> LlmAnswer:
+        nonlocal retrieval_calls
+        retrieval_calls += 1
+        assert response_id == "resp_durable_123"
+        assert expected_model == "gpt-5.2-2026-12-01"
+        raise ProviderResponseUnavailable("http_404")
+
+    monkeypatch.setattr(openai_llm.OpenAiLlm, "retrieve_response", retrieve)
+    try:
+        assert await activity_env.run(runtime.prepare, ref) == "ready"
+        with pytest.raises(RuntimeError, match="simulated crash after provider response receipt"):
+            await activity_env.run(runtime.decide, ref)
+        assert plugin.provider_calls == 1
+
+        assert await activity_env.run(runtime.decide, ref) == "effect_unknown"
+        assert retrieval_calls == 1
+        assert plugin.provider_calls == 1
+        assert plugin.recovery_calls == 0
+
+        async with runtime.transaction(ref) as session:
+            request = (await session.execute(text("""
+                SELECT status,error_type,response_id,stored FROM agent_provider_requests
+                WHERE tenant_id=:tenant AND tool_execution_id=(
+                    SELECT tool_execution_id FROM agent_tool_executions
+                    WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask'
+                )
+            """), {"tenant": UUID(ref.tenant_id), "run": ref.run_id})).mappings().one()
+        assert dict(request) == {
+            "status": "unavailable", "error_type": "ProviderResponseUnavailable",
+            "response_id": "resp_durable_123", "stored": True,
+        }
+
+        assert await activity_env.run(runtime.settle, ref, "effect_unknown") == "failed"
+        async with runtime.transaction(ref) as session:
+            effect = (await session.execute(text("""
+                SELECT status,reconciliation_status,last_error FROM agent_tool_executions
+                WHERE tenant_id=:tenant AND run_id=:run AND tool_name='aidrobe.ask'
+            """), {"tenant": UUID(ref.tenant_id), "run": ref.run_id})).mappings().one()
+        assert dict(effect) == {
+            "status": "manual_review", "reconciliation_status": "unknown",
+            "last_error": "effect_unknown",
+        }
+        assert retrieval_calls == 1
+        assert plugin.provider_calls == 1
+    finally:
+        await engine.dispose()
+
+
 async def test_concurrent_duplicate_activity_waits_for_original_decision(
     postgres_url: str,
 ) -> None:

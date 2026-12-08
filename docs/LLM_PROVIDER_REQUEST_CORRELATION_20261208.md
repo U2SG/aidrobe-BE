@@ -86,8 +86,8 @@ Qwen DashScope Chat 暂无等价的原始响应取回能力。其 Ask 与工具�
 ## 测试覆盖
 
 - `tests/unit/test_provider_request_context.py`：DashScope 域名限制、OpenAI per-request ID、嵌套上下文恢复和并发隔离。
-- `tests/unit/test_llm_provider_correlation.py`：显式 `store=true`、Retrieve GET、Response ID / completed / store / model 身份校验、瞬时 HTTP 错误分类。
-- `tests/durable/test_provider_request_recovery.py`：PostgreSQL 故障注入，覆盖模型响应已落账但领域事务崩溃、取回后再次崩溃、重复 GET 同一 Response ID、实际响应模型快照 ID 与请求别名不同、真实 AidrobePlugin 领域校验、Qwen 不可检索时保持 unknown、并发重复 Activity 等待原执行完成，以及账户删除级联清理；断言 Provider 生成调用始终只有一次。
+- `tests/unit/test_llm_provider_correlation.py`：显式 `store=true`、Retrieve GET、Response ID / completed / store / model 身份校验、瞬时 HTTP 错误分类，以及 403 / 404 不可用分类。
+- `tests/durable/test_provider_request_recovery.py`：PostgreSQL 故障注入，覆盖模型响应已落账但领域事务崩溃、取回后再次崩溃、重复 GET 同一 Response ID、实际响应模型快照 ID 与请求别名不同、真实 AidrobePlugin 领域校验、Qwen 不可检索时保持 unknown、OpenAI 响应 404 后转入 manual_review 且绝不重新生成、并发重复 Activity 等待原执行完成，以及账户删除级联清理；断言 Provider 生成调用始终只有一次。
 - `tests/durable/test_provider_stream.py`：OpenAI 与 Qwen 流式请求关联头及 Durable narrative stream 关联。
 - 运维 inspector 增加 Provider request 记录，只展示 Provider / model / request IDs / Response ID / 状态 / Token 与时间，不展示 Prompt 或模型正文。
 - Ledger 与日志均不包含 Prompt、工具参数或模型输出正文。
@@ -132,7 +132,9 @@ Qwen DashScope Chat 暂无等价的原始响应取回能力。其 Ask 与工具�
 
 这些是本机客户端接收服务端事件的耗时，不等于 iOS 原生组件完成绘制的耗时。仍需在 iOS Simulator / 真机验收中单独测量组件呈现时间。
 
-Qwen 的三轮请求均进入 Provider Ledger，成功 Run 后状态为 `consumed`，`stored=false` 且无 Response ID，符合当前 Qwen Chat 不支持原始响应 Retrieve 的能力边界。OpenAI 的真实账号 Retrieve 尚未在本隔离环境执行；目前由 adapter mock 与 Durable 故障注入覆盖。
+Qwen 的三轮请求均进入 Provider Ledger，成功 Run 后状态为 `consumed`，`stored=false` 且无 Response ID，符合当前 Qwen Chat 不支持原始响应 Retrieve 的能力边界。OpenAI 的真实账号 Retrieve 尚未在本隔离环境执行；当前隔离 Provider 配置没有 `OPENAI_API_KEY`，因此本阶段不伪造真实账号验收，继续由 adapter mock 与 Durable 故障注入覆盖。
+
+**OpenAI 响应保留边界：** 根据 [OpenAI Data Controls](https://developers.openai.com/api/docs/guides/your-data)，Responses API 在标准配置下，`store=true` 的 application state 保留至少 30 天；组织级 Zero Data Retention 会强制把 `store` 当作 `false`，即使请求显式发送 `true`。因此不在本地根据创建时间硬编码一个“可取回截止时间”，而以首次响应的 `store` 字段和后续 Retrieve 的真实结果为准。Retrieve 返回 403 / 404 时按不可用处理，Run 进入 `effect_unknown / manual_review`，不重新生成；429 / 5xx 与网络超时仍可对同一 Response ID 安全重试 GET。对应的 adapter 与 Durable 故障路径已补充回归测试。
 
 - 本轮单件识别、工具循环、天气与 Ask API 回归：129 passed。
 - Ruff、Mypy、`git diff --check`：通过。
