@@ -140,7 +140,7 @@ async def test_plan_receipt_reconciliation_concurrent_retry_and_compensation(pla
         assert result.status == ("cancelled" if later == "untouched" else "planned")
         assert (result.compensated_at is not None) == (later == "untouched")
         assert result.effect_status == expected and result.attempt == 1
-        assert result.reconciliation_status == ("compensated" if later == "untouched" else "compensation_unknown")
+        assert result.reconciliation_status == ("compensated" if later == "untouched" else "compensation_rejected")
         if later == "worn":
             assert await db.scalar(text("""
                 SELECT count(*) FROM wear_history WHERE user_id=:owner AND outfit_id=:outfit AND worn_date=:day

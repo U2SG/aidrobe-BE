@@ -29,7 +29,10 @@ class EffectIdentity:
 @dataclass(frozen=True)
 class ProviderEvidence:
     # "rejected" is a definitive terminal provider receipt for this key.
-    # An empty lookup ("absent") can race a stalled dispatch and is weaker.
+    # "absent" is only actionable after the original dispatch window expires;
+    # an empty lookup can otherwise race a stalled request.
+    # "unknown" is not failure: keep the effect in delivery_unknown and query
+    # again later. Never translate it directly into another provider apply.
     state: Literal["applied", "absent", "rejected", "pending", "compensated", "unknown"]
     result_ref: UUID | None = None
     output: dict[str, Any] | None = None
@@ -103,7 +106,12 @@ class ToolGateway:
                    "key": key})).mappings().one_or_none()
             if row is None:
                 return None
-            state = "in_flight" if row["reconciliation_status"] == "compensating" else row["status"]
+            audit = row["reconciliation_status"]
+            state = (
+                "in_flight" if audit == "compensating" else
+                "delivery_unknown" if audit in {"delivery_unknown", "compensation_unknown"} else
+                row["status"]
+            )
             return ToolReceipt(row["tool_execution_id"], state,
                                UUID(row["result_ref"]) if row["result_ref"] else None, row["result_sha256"])
 
@@ -146,6 +154,8 @@ class ToolGateway:
             if row["run_id"] != ref.run_id:
                 # The secondary Run owns an alias, not permission to drive the original provider operation.
                 return "in_flight" if audit == "compensating" else state
+            if undo and state == "manual_review" and audit == "compensation_rejected":
+                return "manual_review"
             if undo and state not in {"completed", "compensated"} and not recovering_undo:
                 raise DomainRejected("effect_not_confirmed")
             if state in {"failed", "compensated"} or (state == "completed" and not undo and not recovering_undo):
@@ -189,18 +199,23 @@ class ToolGateway:
                 pass
         return await self._record(
             ref, effect, attempt, evidence, undoing=undoing, manifest=manifest,
-            safe_retry=binding.provider.supports_idempotency, polling=action == "query",
+            safe_retry=binding.provider.supports_idempotency,
         )
 
     async def _record(
         self, ref: RunRef, effect: EffectIdentity, attempt: int, evidence: ProviderEvidence, *,
-        undoing: bool, manifest: dict[str, Any], safe_retry: bool, polling: bool,
+        undoing: bool, manifest: dict[str, Any], safe_retry: bool,
     ) -> str:
         result_hash = None
         if undoing:
-            status, audit = ("compensated", "compensated") if evidence.state == "compensated" else (
-                "manual_review", "compensation_unknown",
-            )
+            if evidence.state == "compensated":
+                status, audit = "compensated", "compensated"
+            elif evidence.state == "pending":
+                status, audit = "in_flight", "compensating"
+            elif evidence.state == "unknown":
+                status, audit = "in_flight", "compensation_unknown"
+            else:
+                status, audit = "manual_review", "compensation_rejected"
         elif evidence.state == "applied" and isinstance(evidence.result_ref, UUID):
             try:
                 check_payload(manifest["output_schema"], evidence.output, "tool_output_invalid")
@@ -215,6 +230,8 @@ class ToolGateway:
             status, audit = "failed", "provider_rejected"
         elif evidence.state == "pending":
             status, audit = "in_flight", "provider_pending"
+        elif evidence.state == "unknown":
+            status, audit = "in_flight", "delivery_unknown"
         else:
             status, audit = "manual_review", "unknown"
         async with self.factory.begin() as db:
@@ -235,17 +252,32 @@ class ToolGateway:
                 (row["status"] == "reserved" and status == "completed")
             )
             if row["attempt"] != attempt or not mutable:
+                if row["status"] == "in_flight" and row["reconciliation_status"] in {
+                    "delivery_unknown", "compensation_unknown",
+                }:
+                    return "delivery_unknown"
                 return str(row["status"])
-            if (polling and row["dispatch_live"] and row["reconciliation_status"] in {"dispatched", "compensating"}
-                    and audit not in {"confirmed", "compensated", "provider_rejected"}):
-                # An early absent/pending lookup cannot revoke a still-valid dispatch.
+            if (row["dispatch_live"] and row["reconciliation_status"] in {
+                "delivery_unknown", "compensation_unknown",
+            } and audit in {"provider_absent", "provider_pending", "delivery_unknown", "compensation_unknown"}):
+                # Keep an unknown delivery unresolved while its original provider
+                # request may still be running; an empty lookup is not a negative receipt.
+                return "delivery_unknown"
+            if (row["dispatch_live"] and row["reconciliation_status"] in {"dispatched", "compensating"}
+                    and audit in {"provider_absent", "provider_pending"}):
+                # An early absent/pending lookup cannot revoke a still-valid dispatch,
+                # regardless of whether it came from apply() or query().
                 return "in_flight"
             await db.execute(text("""
                 UPDATE agent_tool_executions SET status=:status,reconciliation_status=:audit,
                     completed_at=CASE WHEN :status IN ('failed','completed','compensated') THEN now()
                                       ELSE completed_at END,
+                    last_error=CASE
+                        WHEN :status='manual_review'
+                          OR :audit IN ('delivery_unknown','compensation_unknown') THEN :audit
+                        ELSE NULL END,
                     result_ref=coalesce(:result,result_ref),result_sha256=coalesce(:hash,result_sha256)
                 WHERE tenant_id=:tenant AND tool_execution_id=:id
             """), {**args, "status": status, "audit": audit,
                    "result": str(evidence.result_ref) if result_hash else None, "hash": result_hash})
-            return status
+            return "delivery_unknown" if audit in {"delivery_unknown", "compensation_unknown"} else status

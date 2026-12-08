@@ -527,8 +527,20 @@ async def test_thread_inspector_keeps_payloads_private_and_checks_reads(postgres
             await append(session, owner, ref.thread_id, PendingEvent(ref.run_id, {
                 "type": "TEXT_MESSAGE_START", "messageId": "private-sentinel-543", "role": "assistant",
             }))
+            run = await runtime_activities._run(session, ref)
+            effect = await reserve_tool_execution(
+                session, run, ASK_TOOL, call_id="inspect", key="inspect-key",
+                args_hash=digest({"question": "What can I wear?"}),
+            )
+            await session.execute(text("""
+                UPDATE agent_tool_executions SET status='in_flight',attempt=1,
+                    reconciliation_status='delivery_unknown',last_error='delivery_unknown'
+                WHERE tenant_id=:owner AND tool_execution_id=:execution
+            """), {"owner": owner, "execution": effect["tool_execution_id"]})
         report = await inspect(factory, owner, ref.thread_id, 1, 1, True)
         assert report["events"][0]["verified"] is True
+        assert report["tools"][0]["status"] == "in_flight"
+        assert report["tools"][0]["reconciliation"] == "delivery_unknown"
         assert "private-sentinel-543" not in json.dumps(report)
         assert report["events"][0]["run"] != ref.run_id
         assert report["runs"][0]["recorded_cost_microunits"] is None

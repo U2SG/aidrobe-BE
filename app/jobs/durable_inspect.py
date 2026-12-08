@@ -23,6 +23,8 @@ KNOWN_STATES = frozenset({
     "accepted", "scheduled", "pending", "running", "waiting_external", "cancel_requested", "cancelled",
     "retry_wait", "completed", "failed", "manual_review", "interrupted", "in_flight", "reserved",
     "pending_sync", "reconciling", "confirmed", "rejected", "no_effect", "unknown", "compensating", "compensated",
+    "dispatched", "delivery_unknown", "provider_pending", "provider_absent", "provider_rejected",
+    "invalid_receipt", "compensation_unknown", "compensation_rejected",
 })
 EVENT_TYPES = frozenset(json.loads((CONTRACTS / "ag-ui/1.0/schema.json").read_text(encoding="utf-8"))
                         ["$defs"]["EventType"]["enum"])

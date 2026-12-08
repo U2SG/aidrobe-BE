@@ -159,14 +159,19 @@ class OutfitPlanProvider:
             execution = await self._execution(db, effect)
             receipt = await self._receipt(db, effect)
             evidence = self._evidence(receipt)
+            if evidence.state == "unknown":
+                # The receipt is authoritative, but the plan no longer matches the
+                # exact version created by this execution. Compensation is rejected,
+                # not a delivery whose acknowledgement was lost.
+                return ProviderEvidence("rejected")
             if evidence.state != "applied" or receipt is None:
                 return evidence
             if not get_settings().ENABLE_OUTFIT_CALENDAR or execution["reconciliation_status"] != "compensating":
-                return ProviderEvidence("unknown")
+                return ProviderEvidence("rejected")
             # WearOutfit holds this same outfit lock before inserting WearHistory.
             repo = SqlAlchemyRecommendationRepository(db)
             if await repo.get_outfit_for_user(receipt["outfit_id"], effect.principal_id, for_update=True) is None:
-                return ProviderEvidence("unknown")
+                return ProviderEvidence("rejected")
             changed = await db.scalar(text("""
                 UPDATE outfit_plan p SET status='cancelled',updated_at=clock_timestamp()
                 WHERE p.id=:plan AND p.user_id=:owner AND p.outfit_id=:outfit AND p.planned_date=:planned
@@ -178,7 +183,7 @@ class OutfitPlanProvider:
                    "planned": receipt["planned_date"], "stamp": receipt["plan_updated_at"],
                    "version": receipt["plan_xmin"]})
             if changed is None:
-                return ProviderEvidence("unknown")
+                return ProviderEvidence("rejected")
             await db.execute(text("""
                 UPDATE agent_outfit_plan_receipts SET compensated_at=clock_timestamp()
                 WHERE tenant_id=:owner AND tool_execution_id=:exec
