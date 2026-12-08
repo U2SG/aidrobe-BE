@@ -38,6 +38,10 @@ with the explicit item-only request.
 - Run lint, mypy and all backend tests through GitHub CI per AGENTS.md.
 - Real same-fixture A/B must report actual provider tokens, number of provider
   rounds, tool calls/errors, evidence quality and the iOS milestone metrics.
-  The existing isolated account exhausted its 50,000-token daily guard in the
-  previous stage. Do not reset the guard or change its allowance for this test.
+  The isolated loopback Compose stack uses the explicit
+  `LLM_ASK_UNLIMITED_DEV=true` override under `APP_ENV=dev` so Ask acceptance
+  can continue after the previous 50,000-token daily cap was reached. This
+  bypasses only the `llm_ask` admission limit: usage remains recorded, OCR /
+  try-on / other buckets retain their limits, and test/production environments
+  remain capped. Do not reset usage or change production quota settings.
 - No migration, protocol change, production deployment, Web or MCP work.

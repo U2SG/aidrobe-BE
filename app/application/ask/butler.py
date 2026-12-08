@@ -44,7 +44,10 @@ _VIVID_STYLES = frozenset({"vivid", "bright", "colorful", "鲜艳", "亮色", "�
 # Unqualified what-to-wear questions, mixed instructions and active design sessions
 # keep the full tool set. Only an explicit one-piece limit can remove validation.
 _SINGLE_PIECE_ZH = re.compile(
-    r"(?:只|仅)(?:给我|帮我|为我)?(?:推荐|挑选|选择|挑|选|找|要|需要|想要)\s*[一1]\s*[件条双顶]"
+    r"(?:只|仅)"
+    r"(?:从(?:我的)?(?:衣橱|衣柜|衣物|衣服)(?:里|中)?|从我现有的(?:衣物|衣服)里)?"
+    r"(?:给我|帮我|为我)?"
+    r"(?:推荐|挑选|选择|挑|选|找|要|需要|想要)\s*[一1]\s*[件条双顶]"
 )
 _SINGLE_PIECE_EN = re.compile(
     r"\b(?:(?:only|just)\s+(?:recommend|suggest|pick|choose|show me|give me)|"

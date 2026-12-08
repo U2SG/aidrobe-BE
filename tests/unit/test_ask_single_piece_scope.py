@@ -9,6 +9,8 @@ from app.application.llm_prompts.response_contracts import ask_butler_contract
 @pytest.mark.parametrize("question", [
     "结合深圳今天的真实天气，从我的衣橱中只推荐一件适合今天出门穿的上衣。"
     "请引用衣橱中真实存在的那件衣物，说明它适合今天天气的原因；不要推荐整套搭配，也不要虚构衣物。",
+    "请只从我的衣橱里推荐一件适合日常通勤的上衣，简要说明理由，不要搭配整套。",
+    "只从衣橱中挑选一件上衣，不要搭配整套。",
     "只选一双鞋",
     "仅推荐一条裤子",
     "只给我推荐一件外套",
