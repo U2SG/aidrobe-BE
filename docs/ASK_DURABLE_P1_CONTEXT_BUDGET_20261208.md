@@ -60,6 +60,21 @@ the development-only uncapped Ask override.
   The ordinary follow-up did not create a Designer Session. Screenshots and
   the full acceptance report are in the iOS repository under
   docs/integration/ios-p1-durable-multiturn-20261208/.
+- Real Durable Run interruption/relaunch acceptance: 1 passed. The app was
+  terminated before Domain Commit, then relaunched and recovered the original
+  question under the same Run ID. It committed one Ask Session and restored the
+  canonical answer/weather/garment. The separate receipt Run only acknowledged
+  the frontend garment-focus tool; it did not repeat aidrobe.ask or create a
+  second business Ask Session. Report and screenshot are in the iOS repository
+  under docs/integration/ios-p1-durable-relaunch-20261208/.
+- Real Qwen Designer Session acceptance also passed with a separate synthetic
+  three-piece wardrobe. The first design turn created revision 1, retrieved the
+  exact Shenzhen daily forecast, and validated top/bottom/shoes as one complete
+  casual outfit. A second turn with expected_revision=1 kept the same three
+  item IDs, added only the user's rain-day notes, and produced revision 2 with
+  needs_outfit_update=false. The continuation did not create a new conversation
+  or replace the outfit. Provider usage: 13,780 tokens for the first design
+  turn and 10,385 for the continuation.
 - Ruff: passed.
 - Mypy on six changed source modules: passed.
 - Real Provider UI acceptance: passed, with L01/L02/L03 screenshots, exact
@@ -114,8 +129,7 @@ do not attribute the full wall-clock difference to prompt compression.
 
 ## Next acceptance
 
-- GitHub CI for the updated PR #236.
-- Real full-outfit and Designer Session regressions on the provider stack.
-- Durable Run interruption/resume acceptance: confirm recovery does not create
-  a duplicate Run or repeat a committed business effect.
+- GitHub CI for the updated PR #236 and iOS PR #49.
 - Collect a broader same-fixture sample before making any average token/latency claim.
+- Continue Durable Run recovery tests for interruption after dispatch but before
+  provider acknowledgement, including the delivery_unknown reconciliation path.
