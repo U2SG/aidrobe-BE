@@ -127,7 +127,7 @@ def _checkpoint_assistant_message(
         elif name == "update_design_brief":
             evidence = arguments.get("evidence_text")
             start = question.find(evidence) if isinstance(evidence, str) and evidence else -1
-            if start < 0:
+            if not isinstance(evidence, str) or not evidence or start < 0:
                 stored_call["replay_error"] = "evidence_quote_unrecoverable"
             else:
                 arguments.pop("evidence_text", None)
@@ -154,32 +154,32 @@ def _checkpoint_assistant_message(
 def _restore_tool_call(call: dict[str, Any], question: str) -> tuple[str, dict[str, Any] | None, str | None]:
     function = call.get("function")
     if not isinstance(function, dict):
-        raise ProviderRequestLedgerError("checkpointed tool function is invalid")
+        raise ToolReplayUnsafe("checkpointed tool function is invalid")
     name = function.get("name")
     raw_arguments = function.get("arguments")
     if not isinstance(name, str) or not isinstance(raw_arguments, str):
-        raise ProviderRequestLedgerError("checkpointed tool call is invalid")
+        raise ToolReplayUnsafe("checkpointed tool call is invalid")
     replay_error = call.get("replay_error")
     if replay_error is not None:
         if replay_error not in {"invalid_arguments", "evidence_quote_unrecoverable"}:
-            raise ProviderRequestLedgerError("checkpointed tool replay error is invalid")
+            raise ToolReplayUnsafe("checkpointed tool replay error is invalid")
         return name, None, replay_error
     try:
         arguments = json.loads(raw_arguments, parse_constant=_reject_json_constant)
     except (TypeError, ValueError) as exc:
-        raise ProviderRequestLedgerError("checkpointed tool arguments are invalid") from exc
+        raise ToolReplayUnsafe("checkpointed tool arguments are invalid") from exc
     if not isinstance(arguments, dict):
-        raise ProviderRequestLedgerError("checkpointed tool arguments are not an object")
+        raise ToolReplayUnsafe("checkpointed tool arguments are not an object")
     span = call.get("evidence_span")
     if name == "update_design_brief" and span is None:
-        raise ProviderRequestLedgerError("checkpointed design brief is missing its evidence span")
+        raise ToolReplayUnsafe("checkpointed design brief is missing its evidence span")
     if span is not None:
         if name != "update_design_brief" or (
             not isinstance(span, list) or len(span) != 2 or type(span[0]) is not int
             or type(span[1]) is not int or span[0] < 0 or span[1] <= span[0]
             or span[1] > len(question) or "evidence_text" in arguments
         ):
-            raise ProviderRequestLedgerError("checkpointed evidence span is invalid")
+            raise ToolReplayUnsafe("checkpointed evidence span is invalid")
         arguments["evidence_text"] = question[span[0]:span[1]]
     return name, arguments, None
 
@@ -297,7 +297,7 @@ async def run_ask_tool_loop(
                 final_checkpoint = False
                 for row_index, checkpoint in enumerate(checkpoint_rounds):
                     if checkpoint.get("round_number") != row_index + 1:
-                        raise ProviderRequestLedgerError("provider tool round sequence is incomplete")
+                        raise ToolReplayUnsafe("provider tool round sequence is incomplete")
                     if checkpoint.get("provider") != provider or checkpoint.get("model") != model:
                         raise ToolReplayUnsafe("checkpointed provider/model differs from the pinned Run")
                     tokens += max(0, int(checkpoint.get("tokens_used") or 0))
@@ -312,73 +312,73 @@ async def run_ask_tool_loop(
                         try:
                             stored_message = json.loads(stored_message)
                         except json.JSONDecodeError as exc:
-                            raise ProviderRequestLedgerError("checkpointed assistant message is invalid") from exc
+                            raise ToolReplayUnsafe("checkpointed assistant message is invalid") from exc
                     if (
                         not isinstance(stored_message, dict)
                         or stored_message.get("role") != "assistant"
                         or stored_message.get("content") != ""
                     ):
-                        raise ProviderRequestLedgerError("checkpointed assistant message is missing or contains prose")
+                        raise ToolReplayUnsafe("checkpointed assistant message is missing or contains prose")
                     stored_calls = stored_message.get("tool_calls") or []
                     if status == "budget_exhausted":
                         if row_index != len(checkpoint_rounds) - 1 or stored_calls:
-                            raise ProviderRequestLedgerError("budget checkpoint is not terminal")
+                            raise ToolReplayUnsafe("budget checkpoint is not terminal")
                         return ToolAskAnswer(
                             text="", tokens_used=tokens, used=used, rounds=row_index + 1,
                             tool_trace=trace, failure_reason="budget_exhausted",
                         )
                     if status == "final":
                         if stored_calls:
-                            raise ProviderRequestLedgerError("final checkpoint unexpectedly contains tool calls")
+                            raise ToolReplayUnsafe("final checkpoint unexpectedly contains tool calls")
                         final_checkpoint = True
                         last_row = checkpoint
                         rounds = row_index + 1
                         continue
                     if final_checkpoint:
-                        raise ProviderRequestLedgerError("tool calls followed a final response checkpoint")
+                        raise ToolReplayUnsafe("tool calls followed a final response checkpoint")
                     if status not in {"tool_calls_pending", "tools_completed"}:
-                        raise ProviderRequestLedgerError("provider tool round has no safe recovery state")
+                        raise ToolReplayUnsafe("provider tool round has no safe recovery state")
                     if (
                         not isinstance(stored_calls, list) or not stored_calls
                         or len(stored_calls) > _MAX_TOOL_CALLS_PER_ROUND
                     ):
-                        raise ProviderRequestLedgerError("checkpointed tool call list is invalid")
+                        raise ToolReplayUnsafe("checkpointed tool call list is invalid")
                     offered_tools = stored_message.get("offered_tools")
                     if (not isinstance(offered_tools, list)
                             or any(not isinstance(name, str) for name in offered_tools)):
-                        raise ProviderRequestLedgerError("checkpointed offered-tool set is invalid")
+                        raise ToolReplayUnsafe("checkpointed offered-tool set is invalid")
                     offered_names = set(offered_tools)
                     receipts = checkpoint.get("tool_receipts")
                     if isinstance(receipts, str):
                         try:
                             receipts = json.loads(receipts)
                         except json.JSONDecodeError as exc:
-                            raise ProviderRequestLedgerError("checkpointed tool receipts are invalid") from exc
+                            raise ToolReplayUnsafe("checkpointed tool receipts are invalid") from exc
                     if not isinstance(receipts, dict):
-                        raise ProviderRequestLedgerError("checkpointed tool receipts are missing")
+                        raise ToolReplayUnsafe("checkpointed tool receipts are missing")
                     call_ids = [
                         call.get("id") if isinstance(call, dict) else None for call in stored_calls
                     ]
                     if any(not isinstance(call_id, str) or not call_id for call_id in call_ids):
-                        raise ProviderRequestLedgerError("checkpointed tool call ID is invalid")
+                        raise ToolReplayUnsafe("checkpointed tool call ID is invalid")
                     call_id_set = set(call_ids)
                     if set(receipts).difference(call_id_set):
-                        raise ProviderRequestLedgerError("checkpointed tool receipts contain unknown calls")
+                        raise ToolReplayUnsafe("checkpointed tool receipts contain unknown calls")
                     if status == "tools_completed" and any(
                         not isinstance(receipts.get(call_id), dict) for call_id in call_id_set
                     ):
-                        raise ProviderRequestLedgerError("completed tool round is missing a receipt")
+                        raise ToolReplayUnsafe("completed tool round is missing a receipt")
                     provider_calls: list[dict[str, Any]] = []
                     replay_calls: list[tuple[str, str, dict[str, Any] | None, str | None, ToolSpec | None]] = []
                     for call in stored_calls:
                         if not isinstance(call, dict):
-                            raise ProviderRequestLedgerError("checkpointed tool call is invalid")
+                            raise ToolReplayUnsafe("checkpointed tool call is invalid")
                         name, arguments, replay_error = _restore_tool_call(call, question)
                         call_id = call.get("id")
                         spec = tool_specs.get(name)
                         if (not isinstance(call_id, str) or not call_id or call_id in seen_call_ids
                                 or (spec is None and name in offered_names)):
-                            raise ProviderRequestLedgerError("checkpointed tool identity is invalid")
+                            raise ToolReplayUnsafe("checkpointed tool identity is invalid")
                         receipt = receipts.get(call_id)
                         expected_replay_policy = spec.replay_policy if spec is not None else "fail_closed"
                         if receipt is not None and (
@@ -390,7 +390,7 @@ async def run_ask_tool_loop(
                             or len(receipt["result_sha256"]) != 64
                             or any(char not in "0123456789abcdef" for char in receipt["result_sha256"])
                         ):
-                            raise ProviderRequestLedgerError("checkpointed tool receipt does not match its tool")
+                            raise ToolReplayUnsafe("checkpointed tool receipt does not match its tool")
                         seen_call_ids.add(call_id)
                         provider_arguments = arguments if arguments is not None else {}
                         provider_calls.append({
@@ -478,7 +478,7 @@ async def run_ask_tool_loop(
                     rounds = row_index + 1
                     last_row = checkpoint
                 if last_row is None:
-                    raise ProviderRequestLedgerError("provider tool recovery has no final checkpoint")
+                    raise ToolReplayUnsafe("provider tool recovery has no final checkpoint")
                 if final_checkpoint:
                     final_repair_attempted = True
                     round_limit = max(round_limit, rounds + 1)

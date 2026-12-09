@@ -11,7 +11,10 @@ import pytest
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
-    ProviderRequestLedgerError, provider_request_recording,
+    ProviderRequestLedgerError,
+    ToolReplayUnsafe,
+    provider_correlation,
+    provider_request_recording,
 )
 from app.config.settings import Settings
 from app.infrastructure.llm.qwen_llm import QwenLlm
@@ -727,7 +730,7 @@ async def test_tool_round_recovery_reexecutes_read_tools_and_rebuilds_chat_trans
         return ToolResult({"items": [{"position": 2}]}, "找到了鞋子")
 
     llm = _llm()
-    with provider_request_recording(recorder):
+    with provider_correlation("test-execution"), provider_request_recording(recorder):
         with pytest.raises(ProviderRequestLedgerError):
             await llm.ask_with_tools("sys", quote, [tool], execute)
         stored = next(iter(recorder.rows.values()))
@@ -765,7 +768,7 @@ async def test_tool_round_recovery_reconstructs_brief_evidence_without_persistin
         captured.append(args)
         return ToolResult({"updated": True}, "已更新设计目标")
 
-    with provider_request_recording(recorder):
+    with provider_correlation("test-execution"), provider_request_recording(recorder):
         with pytest.raises(ProviderRequestLedgerError):
             await _llm().ask_with_tools("sys", quote, [tool], execute)
         stored = next(iter(recorder.rows.values()))["assistant_message"]
@@ -796,10 +799,10 @@ async def test_tool_round_recovery_fails_closed_for_non_replayable_tools(
         executions += 1
         return ToolResult({"saved": True}, "saved")
 
-    with provider_request_recording(recorder):
+    with provider_correlation("test-execution"), provider_request_recording(recorder):
         with pytest.raises(ProviderRequestLedgerError):
             await _llm().ask_with_tools("sys", "remember this", [side_effecting], execute)
-        with pytest.raises(ProviderRequestLedgerError, match="not safe to replay"):
+        with pytest.raises(ToolReplayUnsafe, match="not safe to replay"):
             await _llm().ask_with_tools("sys", "remember this", [side_effecting], execute)
 
     assert executions == 1
@@ -819,7 +822,7 @@ async def test_final_response_checkpoint_regenerates_one_bounded_answer_after_cr
     async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         raise AssertionError("no tools are offered in this final-only turn")
 
-    with provider_request_recording(recorder):
+    with provider_correlation("test-execution"), provider_request_recording(recorder):
         with pytest.raises(ProviderRequestLedgerError):
             await _llm().ask_with_tools("sys", "question", [], execute)
         recorder.crash_after_response_round = None

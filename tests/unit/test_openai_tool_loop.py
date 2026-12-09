@@ -7,6 +7,11 @@ import httpx
 import pytest
 
 from app.application.ports.llm import ToolCallingLlm, ToolResult, ToolSpec
+from app.application.ports.llm_context import (
+    ProviderRequestLedgerError,
+    provider_correlation,
+    provider_request_recording,
+)
 from app.config.settings import Settings
 from app.infrastructure.llm.openai_llm import OpenAiLlm
 
@@ -171,3 +176,103 @@ async def test_provider_refusal_is_not_repaired_or_replayed(monkeypatch: pytest.
     assert result.text == "{}"
     assert result.failure_reason == "provider_error"
     assert result.tokens_used == 15 and len(seen) == 1
+
+
+class _MemoryResponsesRoundRecorder:
+    def __init__(self) -> None:
+        self.start_count = 0
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    async def started(
+        self, request_attempt_id, *, provider, model, operation, client_request_id,
+    ) -> None:
+        self.start_count += 1
+        if self.start_count == 2:
+            raise RuntimeError("simulated worker interruption before next Responses request")
+        self.rows[str(request_attempt_id)] = {
+            "request_attempt_id": request_attempt_id,
+            "provider": provider,
+            "model": model,
+            "operation": operation,
+            "status": "dispatching",
+            "stored": False,
+            "tool_receipts": {},
+        }
+
+    async def response_received(
+        self, request_attempt_id, *, provider_request_id, response_id, response_model=None,
+        stored, http_status, tokens_used, round_number=None, assistant_message=None,
+        round_status=None, prompt_tokens=None, completion_tokens=None,
+    ) -> None:
+        self.rows[str(request_attempt_id)].update({
+            "status": "response_received",
+            "response_id": response_id,
+            "stored": stored,
+            "tokens_used": tokens_used,
+            "round_number": round_number,
+            "assistant_message": assistant_message,
+            "round_status": round_status,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+        })
+
+    async def record_tool_receipt(self, request_attempt_id, *, call_id, receipt) -> None:
+        self.rows[str(request_attempt_id)]["tool_receipts"][call_id] = receipt
+
+    async def complete_tool_round(self, request_attempt_id) -> None:
+        self.rows[str(request_attempt_id)]["round_status"] = "tools_completed"
+
+    async def load_tool_rounds(self) -> list[dict[str, Any]]:
+        rows = [
+            row for row in self.rows.values()
+            if row["operation"] == "tool_round" and row["status"] == "response_received"
+            and row.get("assistant_message") is not None
+        ]
+        return sorted(rows, key=lambda row: row["round_number"])
+
+    async def failed(self, request_attempt_id, *, error_type) -> None:
+        self.rows[str(request_attempt_id)]["status"] = "failed"
+
+    async def mark_retrieved(self, request_attempt_id) -> None:
+        self.rows[str(request_attempt_id)]["status"] = "retrieved"
+
+
+async def test_responses_round_recovers_from_durable_tool_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _response("resp_1", _call(SEARCH.name, "call_1", '{"category":"shoes"}')),
+        _response("resp_2", _message(FINAL)),
+    ], seen)
+    recorder = _MemoryResponsesRoundRecorder()
+    search = ToolSpec(
+        SEARCH.name, SEARCH.description, SEARCH.parameters, replay_policy="reexecute",
+    )
+    executed: list[dict[str, Any]] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        assert name == SEARCH.name
+        executed.append(args)
+        return ToolResult({"items": [{"position": 2}]}, "searched")
+
+    llm = _llm()
+    with provider_correlation("test-execution"), provider_request_recording(recorder):
+        with pytest.raises(ProviderRequestLedgerError):
+            await llm.ask_with_tools("sys", "换一双鞋", [search], execute, json_mode=True)
+        assert len(recorder.rows) == 1
+        first_row = next(iter(recorder.rows.values()))
+        assert first_row["round_status"] == "tools_completed"
+        assert first_row["response_id"] == "resp_1"
+
+        answer = await llm.ask_with_tools("sys", "换一双鞋", [search], execute, json_mode=True)
+
+    assert answer.text == FINAL
+    assert answer.rounds == 2 and answer.tokens_used == 30
+    assert executed == [{"category": "shoes"}, {"category": "shoes"}]
+    assert len(seen) == 2
+    assert seen[1]["previous_response_id"] == "resp_1"
+    assert seen[1]["input"][0]["type"] == "function_call_output"
+    assert seen[1]["input"][0]["call_id"] == "call_1"
+    assert json.loads(seen[1]["input"][0]["output"]) == {"items": [{"position": 2}]}
+    assert seen[1]["input"][1]["role"] == "developer"

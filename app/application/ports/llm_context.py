@@ -164,11 +164,8 @@ async def record_provider_tool_receipt(
     recorder = _provider_request_recorder.get()
     if recorder is None or request_attempt_id is None:
         return
-    method = getattr(recorder, "record_tool_receipt", None)
-    if not callable(method):
-        return
     try:
-        await method(request_attempt_id, call_id=call_id, receipt=receipt)
+        await recorder.record_tool_receipt(request_attempt_id, call_id=call_id, receipt=receipt)
     except Exception as exc:
         raise ProviderRequestLedgerError("provider tool receipt could not be checkpointed") from exc
 
@@ -177,11 +174,8 @@ async def complete_provider_tool_round(request_attempt_id: UUID | None) -> None:
     recorder = _provider_request_recorder.get()
     if recorder is None or request_attempt_id is None:
         return
-    method = getattr(recorder, "complete_tool_round", None)
-    if not callable(method):
-        return
     try:
-        await method(request_attempt_id)
+        await recorder.complete_tool_round(request_attempt_id)
     except Exception as exc:
         raise ProviderRequestLedgerError("provider tool round could not be checkpointed") from exc
 
@@ -190,11 +184,8 @@ async def load_provider_tool_rounds() -> list[dict[str, Any]]:
     recorder = _provider_request_recorder.get()
     if recorder is None:
         return []
-    method = getattr(recorder, "load_tool_rounds", None)
-    if not callable(method):
-        return []
     try:
-        return await method()
+        return await recorder.load_tool_rounds()
     except Exception as exc:
         raise ProviderRequestLedgerError("provider tool rounds could not be loaded safely") from exc
 

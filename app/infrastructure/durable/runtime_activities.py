@@ -54,7 +54,9 @@ from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent
 from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.region import require_home
 from app.infrastructure.durable.runtime_effects import (
-    load_ask_execution_policy, pin_ask_execution_policy, reserve_ask_execution,
+    load_ask_execution_policy,
+    pin_ask_execution_policy,
+    reserve_ask_execution,
 )
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
 from app.infrastructure.persistence.models.async_job import AsyncJob

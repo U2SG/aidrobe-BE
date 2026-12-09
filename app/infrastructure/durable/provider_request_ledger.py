@@ -72,8 +72,10 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
                     stored=:stored,http_status=:http_status,tokens_used=:tokens,
                     prompt_tokens=:prompt_tokens,completion_tokens=:completion_tokens,
                     round_number=coalesce(:round_number,round_number),
-                    assistant_message=CASE WHEN :assistant_message IS NULL THEN assistant_message
-                                           ELSE CAST(:assistant_message AS jsonb) END,
+                    assistant_message=CASE
+                        WHEN CAST(:assistant_message AS jsonb) IS NULL THEN assistant_message
+                        ELSE CAST(:assistant_message AS jsonb)
+                    END,
                     round_status=coalesce(:round_status,round_status),
                     response_received_at=now()
                 WHERE tenant_id=:tenant AND request_attempt_id=:attempt
