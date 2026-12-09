@@ -89,3 +89,38 @@ OpenAI 适配器目前实现普通 `LlmPort.ask`，不是 `ToolCallingLlm`。因
 5. 再决定 OpenAI 是否具备接管完整 Designer Session / tool-calling 工作流的能力；当前适配器尚未实现 `ToolCallingLlm`。
 
 没有 push、merge、deploy 到生产，也没有删除测试 ledger 证据。
+
+## 2026-12-09 · 原生 ToolCalling 与 CI 更新
+
+本节更新优先于上文 2026-12-08 的“下一步验收”计划。后续代码已推送到 PR #236：
+
+- `bde2792`：新增共享 `tool_loop.py`，Qwen 与 OpenAI 共用轮次限制、工具执行、预算、验证与最终 JSON 校验；Qwen adapter 委托共享循环。
+- `bde2792`：新增 `ResponsesRoundCodec`，将内部工具回合映射为 Responses API 的 `function_call` / `function_call_output`，通过 `previous_response_id` 续接同一 Ask turn；关闭并行工具调用，校验 call ID 唯一、pending call 完整回传及 `store=true`。
+- `bde2792`：新增 Responses 原生工具循环测试，覆盖多轮 brief/search/verify、重复 call ID、未提供工具、JSON repair 与未存储响应拒绝。
+- `bde2792`：Durable Recovery 不再把存在 `tool_round` 记录的 provider chain 当作单次 Ask 文本恢复，避免只恢复最终文字却重放或遗漏此前的本地设计副作用。
+- `0e76c65`：新增 opt-in 真实 Provider 验收测试：
+  - `test_live_openai_plain_chinese_recovers_actual_stored_response`：在 provider 已返回 stored response、但本地丢失确认的场景下，强制实际 GET 原始 response ID 并恢复同一 Run。
+  - `test_live_designer_provider_comparison[qwen/openai]`：使用同样的合成衣橱和两轮设计约束，对照两种 Provider 的完整穿搭引用、revision、工具调用轮次、Token 与耗时。
+- 默认 pytest 只会 skip 真实付费 Provider 测试；必须显式设置 `AIDROBE_LIVE_PROVIDER_ACCEPTANCE=1`，并显式注入 `OPENAI_API_KEY` / `QWEN_API_KEY`。测试不读取项目 `.env` 作为密钥回退来源。
+
+### GitHub CI
+
+PR #236 最新提交 `0e76c65`：
+
+| 检查 | 结果 |
+| --- | --- |
+| PostgreSQL / Testcontainers | 通过，2,562 passed / 14 skipped |
+| Ruff / Mypy | 通过 |
+| Durable Recovery | 通过 |
+| Alembic round-trip | 通过 |
+| OpenAPI contract | 通过 |
+| Import pipeline | 通过 |
+| Recommendation eval | 通过 |
+
+PR #49 最新提交 `f2886bb` 的 iOS CI 也已通过；本地 AidrobeKit 149/149、App-hosted tests 24/24，真实 Qwen Designer Session UI 1/1 通过。
+
+### 当前真实 Provider 验收阻塞
+
+本次会话再次检查时，`/private/tmp/aidrobe-durable-v21-openai.env` **不存在**。隔离 API 当前保持 `LLM_PROVIDER=qwen` 且健康；没有注入 OpenAI 凭据，也没有启动 OpenAI provider 对照或 live recovery 测试。不要将上述 opt-in tests 的代码合并状态误认为真实 OpenAI 工具调用 / crash recovery 已通过。
+
+待用户在本机安全创建 mode-0600 临时 env 文件后，再用 `docker-compose.durable-isolated.yml` 与不含密钥的 `/private/tmp/aidrobe-durable-v21-openai-overlay.yml` 仅重建隔离 API / Durable Worker。完成后恢复 Qwen overlay 并删除临时密钥文件。
