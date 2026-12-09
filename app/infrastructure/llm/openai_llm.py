@@ -49,10 +49,10 @@ class OpenAiLlm:
 
     RESPONSES_URL = "https://api.openai.com/v1/responses"
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, model: str | None = None) -> None:
         self.settings = settings
         self.api_key = settings.OPENAI_API_KEY
-        self.model = settings.OPENAI_LLM_MODEL
+        self.model = model or settings.OPENAI_LLM_MODEL
         self.timeout_seconds = settings.LLM_TIMEOUT_SECONDS
         # Ask carries a much larger prompt than polish_reason — give it room.
         self.ask_timeout_seconds = settings.LLM_ASK_TIMEOUT_SECONDS

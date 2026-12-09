@@ -3,8 +3,44 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import Protocol
+from dataclasses import asdict, dataclass
+from typing import Any, Protocol
 from uuid import UUID
+
+
+@dataclass(frozen=True)
+class AskExecutionPolicy:
+    provider: str
+    model: str
+    route_mode: str
+    route_reason: str
+    complexity_score: int
+    max_rounds: int
+    max_total_tokens: int
+    max_output_tokens_per_round: int
+    timeout_seconds: float
+    policy_version: str = "designer-agent-runtime/1"
+
+    def to_payload(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+_ask_execution_policy: ContextVar[AskExecutionPolicy | None] = ContextVar(
+    "aidrobe_ask_execution_policy", default=None,
+)
+
+
+@contextmanager
+def ask_execution_policy(policy: AskExecutionPolicy | None) -> Iterator[None]:
+    token: Token[AskExecutionPolicy | None] = _ask_execution_policy.set(policy)
+    try:
+        yield
+    finally:
+        _ask_execution_policy.reset(token)
+
+
+def current_ask_execution_policy() -> AskExecutionPolicy | None:
+    return _ask_execution_policy.get()
 
 
 class ProviderRequestRecorder(Protocol):

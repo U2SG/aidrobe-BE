@@ -16,6 +16,7 @@ import httpx
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     ProviderRequestLedgerError,
+    current_ask_execution_policy,
     current_provider_correlation_id,
     record_provider_request_failed,
     record_provider_request_started,
@@ -124,9 +125,19 @@ async def run_ask_tool_loop(
     verification_tool = next((tool.name for tool in tools if tool.stage == "verification"), None)
     outfit_check = next((tool.name for tool in tools if tool.name == "validate_outfit"), None)
     evidence_tools = {tool.name for tool in tools if tool.stage is None} & _READ_ONLY_EVIDENCE_TOOLS
-    tool_timeout = settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
-    if verification_tool is not None:
-        tool_timeout += settings.LLM_ASK_TIMEOUT_SECONDS
+    execution_policy = current_ask_execution_policy()
+    tool_timeout = (
+        execution_policy.timeout_seconds if execution_policy is not None
+        else settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
+    )
+    max_total_tokens = (
+        execution_policy.max_total_tokens if execution_policy is not None
+        else settings.ASK_TOOL_MAX_TOTAL_TOKENS
+    )
+    max_output_tokens = (
+        execution_policy.max_output_tokens_per_round if execution_policy is not None
+        else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
+    )
     setup_done = setup_tool is None
     verified = False
     auth_headers = {"Authorization": f"Bearer {api_key}"}
@@ -134,7 +145,7 @@ async def run_ask_tool_loop(
     trace: list[ToolTrace] = []
     tokens = 0
     rounds = 0
-    round_limit = max_rounds
+    round_limit = min(max_rounds, execution_policy.max_rounds) if execution_policy is not None else max_rounds
     phase = "provider"
     evidence_seen: set[tuple[str, bytes]] = set()
     read_calls = 0
@@ -167,17 +178,29 @@ async def run_ask_tool_loop(
                 ]
                 final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
                 if verified and not final_repair_attempted:
-                    deadline.reschedule(asyncio.get_running_loop().time() + settings.LLM_ASK_TIMEOUT_SECONDS)
+                    final_answer_deadline = asyncio.get_running_loop().time() + settings.LLM_ASK_TIMEOUT_SECONDS
+                    original_deadline = deadline.when()
+                    deadline.reschedule(
+                        min(original_deadline, final_answer_deadline)
+                        if original_deadline is not None else final_answer_deadline
+                    )
                 required_tool = None
                 if not final:
                     if not setup_done:
                         required_tool = setup_tool
                     elif rounds == round_limit - 1:
                         required_tool = verification_tool or (outfit_check if last_check_only else None)
+                remaining_tokens = max_total_tokens - tokens
+                if remaining_tokens <= 0:
+                    return ToolAskAnswer(
+                        text="", tokens_used=tokens, used=used, rounds=rounds,
+                        tool_trace=trace, failure_reason="budget_exhausted",
+                    )
                 payload: dict[str, Any] = {
                     "model": model,
                     "messages": messages,
                     "temperature": 0.0 if final_repair_attempted else (0.2 if verified else 0.8),
+                    "max_tokens": min(max_output_tokens, remaining_tokens),
                     **extra_payload,
                 }
                 offered = (
@@ -220,6 +243,7 @@ async def run_ask_tool_loop(
                     http_status=response.status_code, tokens_used=usage_total,
                 )
                 tokens += usage_total
+                over_budget = tokens > max_total_tokens
                 prompt_tokens_total += usage_prompt
                 completion_tokens_total += usage_completion
                 provider_usage_missing += int(usage_total == 0 and usage_prompt == 0 and usage_completion == 0)
@@ -238,6 +262,17 @@ async def run_ask_tool_loop(
                 data = codec.decode(raw_data) if codec is not None else raw_data
                 message = data["choices"][0]["message"]
                 calls = message.get("tool_calls") or []
+                if over_budget and calls:
+                    logger.warning(
+                        "ask.tool_loop.budget_exhausted",
+                        budget_tokens=max_total_tokens,
+                        actual_tokens=tokens,
+                        rounds=rounds,
+                    )
+                    return ToolAskAnswer(
+                        text="", tokens_used=tokens, used=used, rounds=rounds,
+                        tool_trace=trace, failure_reason="budget_exhausted",
+                    )
                 if final or not calls:
                     raw = str(message.get("content") or "")
                     if not json_mode:
@@ -245,10 +280,17 @@ async def run_ask_tool_loop(
                                              rounds=rounds, tool_trace=trace)
                     envelope = _valid_ask_envelope(raw) if not calls else None
                     if envelope is not None:
+                        if over_budget:
+                            logger.warning(
+                                "ask.tool_loop.final_over_budget",
+                                budget_tokens=max_total_tokens,
+                                actual_tokens=tokens,
+                                rounds=rounds,
+                            )
                         return ToolAskAnswer(text=envelope, tokens_used=tokens, used=used,
                                              rounds=rounds, tool_trace=trace)
                     invalid_final_count += 1
-                    if not final_repair_attempted and setup_done and rounds < round_limit:
+                    if not over_budget and not final_repair_attempted and setup_done and rounds < round_limit:
                         # Reuse the original question and evidence. This is a single
                         # bounded formatting repair within the same Run/deadline,
                         # never a tool replay or a new business admission.

@@ -57,6 +57,8 @@ class ResponsesRoundCodec:
         }
         if self.response_id is not None:
             native["previous_response_id"] = self.response_id
+        if type(payload.get("max_tokens")) is int:
+            native["max_output_tokens"] = payload["max_tokens"]
         choice = payload.get("tool_choice", "none")
         offered = payload.get("tools", [])
         self.tools_enabled = bool(offered) and choice != "none"

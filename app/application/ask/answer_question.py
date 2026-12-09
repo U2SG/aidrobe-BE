@@ -1117,7 +1117,10 @@ async def answer_question(
     # reservation honest as the prompt grows. DB-aggregate path (no
     # redis_client) so tests are deterministic; no-op when ENABLE_COST_GUARD off.
     if packing_answer is None and not inspiration_only:
-        await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=_project_tokens(len(items)))
+        projected_tokens = _project_tokens(len(items))
+        if tooling:
+            projected_tokens = max(projected_tokens, settings.ASK_TOOL_MAX_TOTAL_TOKENS)
+        await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=projected_tokens)
 
     structured = settings.ENABLE_ASK_STRUCTURED_OUTPUT
     # BE#46 — durable preference memory, read only when the flag is on. Rows are
@@ -1321,7 +1324,7 @@ async def answer_question(
             # Keep the fallback inside the same verification boundary.
             failure_reason = failure_reason or "empty_response"
             loop_tokens = tool_answer.tokens_used
-            if tool_trace or failure_reason in {"deadline_exceeded", "provider_timeout"}:
+            if tool_trace or failure_reason in {"deadline_exceeded", "provider_timeout", "budget_exhausted"}:
                 answer = LlmAnswer(json.dumps({
                     "answer": _butler_failure_copy(ctx.locale, conditions_saved=butler.brief_updated),
                     "reply_kind": "general", "referenced_items": [],
