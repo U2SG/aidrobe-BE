@@ -41,6 +41,7 @@ from app.application.ports.llm import (
 )
 from app.application.ports.llm_context import (
     AskExecutionPolicy,
+    ToolReplayUnsafe,
     ask_execution_policy,
     provider_correlation,
     provider_request_recording,
@@ -52,7 +53,9 @@ from app.infrastructure.durable.answer_delivery import load_committed_answer
 from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent, append_batch, set_tenant
 from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.region import require_home
-from app.infrastructure.durable.runtime_effects import pin_ask_execution_policy, reserve_ask_execution
+from app.infrastructure.durable.runtime_effects import (
+    load_ask_execution_policy, pin_ask_execution_policy, reserve_ask_execution,
+)
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
 from app.infrastructure.persistence.models.async_job import AsyncJob
 
@@ -365,8 +368,6 @@ class RuntimeActivities:
             if existing["status"] == "completed":
                 return "committed"
             if existing["status"] != "reserved":
-                # Recovery is capability-based: only a provider with a
-                # read-only response retrieval adapter can replay this exact result.
                 if existing["status"] != "in_flight":
                     return "effect_unknown"
                 current = await _run(session, ref, lock=True)
@@ -374,22 +375,37 @@ class RuntimeActivities:
                     return "cancelled"
                 if current["deactivated_at"] or current["purged_at"]:
                     return "principal_inactive"
-                # Stored text from a later plain Ask cannot reconstruct an
-                # earlier tool round's local brief, approvals or context.
-                recovery_request = (await session.execute(text("""
-                    SELECT p.request_attempt_id,p.provider,p.model,p.response_model,p.response_id,p.stored
-                    FROM agent_provider_requests p
-                    WHERE p.tenant_id=:tenant AND p.tool_execution_id=:exec
-                      AND p.operation='ask' AND p.status IN ('response_received','retrieved')
-                      AND NOT EXISTS (
-                          SELECT 1 FROM agent_provider_requests t
-                          WHERE t.tenant_id=p.tenant_id AND t.tool_execution_id=p.tool_execution_id
-                            AND t.operation='tool_round'
-                      )
-                    ORDER BY p.response_received_at DESC LIMIT 1
-                """), params)).mappings().one_or_none()
-                if recovery_request is None:
-                    return "effect_unknown"
+                tool_rounds = (await session.execute(text("""
+                    SELECT count(*) AS total,
+                           count(*) FILTER (
+                               WHERE status IN ('response_received','retrieved')
+                                 AND assistant_message IS NOT NULL AND round_number IS NOT NULL
+                                 AND round_status IN (
+                                     'tool_calls_pending','tools_completed','final','budget_exhausted'
+                                 )
+                           ) AS checkpointed
+                    FROM agent_provider_requests
+                    WHERE tenant_id=:tenant AND tool_execution_id=:exec AND operation='tool_round'
+                """), params)).mappings().one()
+                if tool_rounds["total"] > 0:
+                    if tool_rounds["checkpointed"] != tool_rounds["total"]:
+                        return "effect_unknown"
+                    execution_policy = await load_ask_execution_policy(
+                        session, run["tenant_id"], execution,
+                    )
+                    if execution_policy is None:
+                        return "effect_unknown"
+                else:
+                    # A plain Ask can recover only the exact stored provider response.
+                    recovery_request = (await session.execute(text("""
+                        SELECT p.request_attempt_id,p.provider,p.model,p.response_model,p.response_id,p.stored
+                        FROM agent_provider_requests p
+                        WHERE p.tenant_id=:tenant AND p.tool_execution_id=:exec
+                          AND p.operation='ask' AND p.status IN ('response_received','retrieved')
+                        ORDER BY p.response_received_at DESC LIMIT 1
+                    """), params)).mappings().one_or_none()
+                    if recovery_request is None:
+                        return "effect_unknown"
             else:
                 current = await _run(session, ref, lock=True)
                 if current["status"] != "running":
@@ -481,6 +497,10 @@ class RuntimeActivities:
                     # Roll back any tentative domain work and publish the
                     # interruption under the same effect lock and node claim.
                     return await self._interrupt(session, ref, claim, conflict)
+                except ToolReplayUnsafe:
+                    # A future side-effecting tool must supply an idempotent receipt
+                    # before it can be replayed. Settle this Run as unknown/manual review.
+                    return "effect_unknown"
             # Fencing checks immediately before commit. A cooperative cancel
             # or deactivation rolls back domain rows in this same transaction.
             current = await _run(session, ref, lock=True)

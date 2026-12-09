@@ -22,8 +22,11 @@ Existing local-slot edits, locked-item preservation, outfit validation and singl
    - Do not execute a returned tool call if its response crosses the run token ceiling.
    - Use the run ceiling as the conservative daily-quota admission estimate for tool-enabled Designer turns.
 3. **Tool-round recovery**
-   - Journal each normalized assistant tool call and each tool result under the existing tenant-scoped provider request ledger.
-   - Resume from completed tool results without re-executing successful tools.
+   - Journal normalized assistant function calls, round usage and bounded replay receipts under the tenant-scoped provider request ledger.
+   - Re-execute only explicitly replay-safe reads and deterministic in-memory rebuilds to reconstruct the Designer session; side-effecting tools fail closed until they provide idempotent receipts.
+   - Restore the OpenAI Responses chain from the last stored response ID; reconstruct Qwen chat transcripts from the normalized tool-call journal.
+   - Do not persist provider prose or tool outputs. Persist only bounded function arguments, a span into the original user message for the exact brief quote, and result hashes.
+   - Regenerate the final answer if a crash happens after its response is received but before the domain commit; never replay an uncheckpointed or ambiguous tool effect.
    - Preserve the existing `effect_unknown` safety boundary when provider receipt or tool outcome cannot be proven.
 4. **Designer planning**
    - Make local adjustment / additive refinement / full redesign plans explicit and auditable.
@@ -67,4 +70,23 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 
 - Slice 2: durable per-round assistant/tool-result journal and replay of incomplete tool calls.
 - Slice 3: explicit Designer task plan and stronger plan-to-slot/verification contracts.
+- Slice 4: scenario evaluation matrix, regression gates and provider-quality/cost reporting.
+
+
+## Implementation status · Slice 2
+
+**Implemented on the stacked recovery branch; GitHub CI is the verification gate.**
+
+- Added migration `0071_durable_tool_round_journal` with per-round response IDs, usage, normalized assistant calls, bounded tool receipts and round status.
+- Provider responses are checkpointed before any tool is executed. Each completed tool receives an independent receipt; a round becomes `tools_completed` only after all receipts are durable.
+- The journal deliberately stores no provider prose or tool outputs. Exact `update_design_brief.evidence_text` is represented as a character span into the already-persisted user question.
+- Current Butler tools (wardrobe search, weather lookup, brief update and outfit verification) explicitly opt into re-execution because they are reads or deterministic in-memory state reconstruction. `ToolSpec` defaults to `fail_closed`.
+- Recovery rebuilds tool transcripts and local Designer state, includes prior provider usage in the remaining token budget, and restores OpenAI's `previous_response_id` / pending function-call IDs.
+- A final answer checkpoint stores no answer text; after a crash it regenerates one bounded final response. This recovery finalization may use one additional model round, still subject to the remaining token and time budgets.
+- A side-effecting or unknown tool causes `effect_unknown` and manual review rather than a duplicate execution.
+- Added unit coverage for Qwen recovery, evidence-span restoration, fail-closed side effects and Responses chain restoration, plus PostgreSQL coverage for the Durable activity's pinned-policy recovery path.
+
+### Remaining slices
+
+- Slice 3: explicit Designer task plan and stronger plan-to-slot/verification contract.
 - Slice 4: scenario evaluation matrix, regression gates and provider-quality/cost reporting.

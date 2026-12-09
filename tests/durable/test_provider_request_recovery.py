@@ -7,17 +7,26 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from temporalio.testing import ActivityEnvironment
 
-from app.application.durable.plugin import AidrobePlugin, DomainCommitStatus, VerifiedDecision
+from app.application.durable.plugin import AidrobePlugin, DomainCommitStatus, VerifiedDecision, digest
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmAnswer
 from app.application.ports.llm_context import (
+    AskExecutionPolicy,
+    complete_provider_tool_round,
+    current_ask_execution_policy,
+    load_provider_tool_rounds,
+    provider_request_recording,
     record_provider_request_failed,
     record_provider_request_started,
     record_provider_response_received,
+    record_provider_tool_receipt,
 )
 from app.application.users.durable_data import erase_durable_data
-from app.config.settings import get_settings
+from app.config.settings import Settings, get_settings
+from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
+from app.infrastructure.durable.runtime_effects import pin_ask_execution_policy, reserve_ask_execution
+from app.infrastructure.durable.runtime_nodes import read_ask_node, transition_ask_node
 from app.infrastructure.llm import openai_llm
 from app.infrastructure.llm.request_context import provider_request_identity
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -538,5 +547,114 @@ async def test_tool_round_receipt_cannot_be_replayed_as_single_ask(
         assert await activity_env.run(runtime.decide, ref) == "effect_unknown"
         assert await activity_env.run(runtime.settle, ref, "effect_unknown") == "failed"
         assert plugin.provider_calls == 1 and plugin.recovery_calls == 0
+    finally:
+        await engine.dispose()
+
+
+async def test_durable_activity_reenters_pinned_provider_for_complete_tool_rounds(
+    postgres_url: str,
+) -> None:
+    class RecoveringToolRoundPlugin:
+        product_code = "aidrobe"
+
+        def __init__(self) -> None:
+            self.policy: AskExecutionPolicy | None = None
+            self.rounds: list[dict[str, Any]] = []
+
+        async def decide(
+            self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+            preconditions: list[dict[str, Any]], execution_id: UUID,
+        ) -> VerifiedDecision:
+            self.policy = current_ask_execution_policy()
+            self.rounds = await load_provider_tool_rounds()
+            assert self.policy is not None
+            assert self.rounds and self.rounds[0]["round_status"] == "tools_completed"
+            answer_id = str(uuid4())
+            return VerifiedDecision(
+                answer_id, [str(uuid4())],
+                [{"aggregate_type": "ask_session", "aggregate_id": answer_id, "revision": 1}],
+                "en", 11, uuid4(), DomainCommitStatus.CONFIRMED,
+            )
+
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    plugin = RecoveringToolRoundPlugin()
+    runtime = RuntimeActivities(factory, plugin)
+    activity_env = ActivityEnvironment()
+    ref = await _admit(factory)
+    try:
+        assert await activity_env.run(runtime.prepare, ref) == "ready"
+        async with runtime.transaction(ref) as session:
+            run = (await session.execute(text("""
+                SELECT r.*,t.product_code,t.owner_id,u.deactivated_at,u.purged_at
+                FROM agent_runs r
+                JOIN agent_threads t ON (r.tenant_id,r.thread_id)=(t.tenant_id,t.thread_id)
+                JOIN users u ON r.principal_id=u.id AND t.owner_id=u.id
+                WHERE r.tenant_id=:tenant AND r.thread_id=:thread AND r.run_id=:run
+            """), {
+                "tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "run": ref.run_id,
+            })).mappings().one()
+            question, preconditions = await runtime._inputs(session, run, ref)
+            effect = await reserve_ask_execution(
+                session, run, question=question, key=ref.workflow_id,
+                args_hash=digest([str(run["principal_id"]), question, preconditions]),
+            )
+            policy = await pin_ask_execution_policy(
+                session, run["tenant_id"], effect["tool_execution_id"], question, preconditions,
+                Settings(
+                    LLM_PROVIDER="qwen", LLM_ROUTING_MODE="static", QWEN_API_KEY="qwen-test",
+                    OPENAI_API_KEY="openai-test",
+                ),
+            )
+            assert policy is not None and policy.provider == "qwen"
+            node = await read_ask_node(session, ref)
+            assert node is not None and node.status == "scheduled"
+            await transition_ask_node(session, ref, node, "running", attempt=1)
+            await session.execute(text("""
+                UPDATE agent_tool_executions SET status='in_flight',attempt=1,started_at=now()
+                WHERE tenant_id=:tenant AND tool_execution_id=:execution
+            """), {"tenant": UUID(ref.tenant_id), "execution": effect["tool_execution_id"]})
+            attempt_id = uuid4()
+            assistant = {
+                "role": "assistant",
+                "content": "",
+                "offered_tools": ["search_wardrobe"],
+                "tool_calls": [{
+                    "id": "call-search-1", "type": "function",
+                    "function": {"name": "search_wardrobe", "arguments": '{"category":"shoes"}'},
+                }],
+            }
+        recorder = DurableProviderRequestRecorder(factory, ref, effect["tool_execution_id"])
+        with provider_request_recording(recorder):
+            await record_provider_request_started(
+                attempt_id, provider="qwen", model=policy.model, operation="tool_round",
+                client_request_id="test-request",
+            )
+            await record_provider_response_received(
+                attempt_id, provider_request_id="test-provider-request", response_id=None,
+                stored=False, http_status=200, tokens_used=10,
+                round_number=1, assistant_message=assistant, round_status="tool_calls_pending",
+                prompt_tokens=7, completion_tokens=3,
+            )
+            await record_provider_tool_receipt(
+                attempt_id, call_id="call-search-1",
+                receipt={
+                    "tool": "search_wardrobe", "status": "completed",
+                    "replay_policy": "reexecute", "result_sha256": "a" * 64,
+                },
+            )
+            await complete_provider_tool_round(attempt_id)
+
+        assert await activity_env.run(runtime.decide, ref) == "committed"
+        assert plugin.policy == policy
+        assert len(plugin.rounds) == 1
+        assert plugin.rounds[0]["round_number"] == 1
+        assert plugin.rounds[0]["assistant_message"]["tool_calls"][0]["id"] == "call-search-1"
+        async with runtime.transaction(ref) as session:
+            status = await session.scalar(text("""
+                SELECT status FROM agent_provider_requests
+                WHERE tenant_id=:tenant AND request_attempt_id=:attempt
+            """), {"tenant": UUID(ref.tenant_id), "attempt": attempt_id})
+        assert status == "consumed"
     finally:
         await engine.dispose()

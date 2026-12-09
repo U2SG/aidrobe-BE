@@ -1,8 +1,8 @@
 """Native Responses API round codec for the shared bounded stylist loop.
 
 Response chains are scoped to one Ask turn. No provider conversation ID is
-accepted from clients or reused across turns. The request ledger records every
-round; a stored final message alone cannot replay the local design mutations.
+accepted from clients or reused across turns. Durable recovery restores the
+last stored response ID and replays only explicitly replay-safe local tools.
 """
 
 from typing import Any
@@ -19,6 +19,33 @@ class ResponsesRoundCodec:
         self.seen_response_ids: set[str] = set()
         self.tools_enabled = False
         self.chain_stored = True
+
+    def restore(
+        self,
+        *,
+        response_id: str,
+        pending_call_ids: list[str],
+        seen_call_ids: list[str],
+        seen_response_ids: list[str],
+        cursor: int,
+        stored: bool,
+    ) -> None:
+        if (
+            not response_id or not stored or cursor < 2
+            or not seen_response_ids or seen_response_ids[-1] != response_id
+            or len(set(seen_response_ids)) != len(seen_response_ids)
+            or len(set(seen_call_ids)) != len(seen_call_ids)
+            or len(set(pending_call_ids)) != len(pending_call_ids)
+            or not set(pending_call_ids).issubset(seen_call_ids)
+        ):
+            raise ValueError("Cannot restore an invalid Responses API chain")
+        self.response_id = response_id
+        self.pending_call_ids = set(pending_call_ids)
+        self.seen_call_ids = set(seen_call_ids)
+        self.seen_response_ids = set(seen_response_ids)
+        self.cursor = cursor
+        self.chain_stored = stored
+        self.tools_enabled = bool(pending_call_ids)
 
     def encode(self, payload: dict[str, Any]) -> dict[str, Any]:
         messages = payload["messages"]

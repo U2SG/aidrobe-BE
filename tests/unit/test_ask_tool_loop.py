@@ -10,6 +10,9 @@ import pytest
 
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
+from app.application.ports.llm_context import (
+    ProviderRequestLedgerError, provider_request_recording,
+)
 from app.config.settings import Settings
 from app.infrastructure.llm.qwen_llm import QwenLlm
 from app.infrastructure.llm.tool_loop import _extract_usage
@@ -636,3 +639,192 @@ def test_provider_usage_is_split_without_guessing_missing_counts(usage, expected
 def test_tool_call_limit_must_be_a_positive_integer(limit) -> None:
     with pytest.raises(ValueError, match="positive integer"):
         replace(WEATHER, max_successful_calls=limit)
+
+
+class _MemoryToolRoundRecorder:
+    def __init__(
+        self, *, crash_on_start: int | None = None, crash_after_response_round: int | None = None,
+    ) -> None:
+        self.crash_on_start = crash_on_start
+        self.crash_after_response_round = crash_after_response_round
+        self.start_count = 0
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    async def started(
+        self, request_attempt_id, *, provider, model, operation, client_request_id,
+    ) -> None:
+        self.start_count += 1
+        if self.start_count == self.crash_on_start:
+            raise RuntimeError("simulated process interruption")
+        self.rows[str(request_attempt_id)] = {
+            "request_attempt_id": request_attempt_id,
+            "provider": provider,
+            "model": model,
+            "operation": operation,
+            "status": "dispatching",
+            "stored": False,
+            "tool_receipts": {},
+        }
+
+    async def response_received(
+        self, request_attempt_id, *, provider_request_id, response_id, response_model=None,
+        stored, http_status, tokens_used, round_number=None, assistant_message=None,
+        round_status=None, prompt_tokens=None, completion_tokens=None,
+    ) -> None:
+        row = self.rows[str(request_attempt_id)]
+        row.update({
+            "status": "response_received",
+            "response_id": response_id,
+            "stored": stored,
+            "tokens_used": tokens_used,
+            "round_number": round_number,
+            "assistant_message": assistant_message,
+            "round_status": round_status,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+        })
+        if round_number == self.crash_after_response_round:
+            raise RuntimeError("simulated crash after durable response checkpoint")
+
+    async def record_tool_receipt(self, request_attempt_id, *, call_id, receipt) -> None:
+        self.rows[str(request_attempt_id)]["tool_receipts"][call_id] = receipt
+
+    async def complete_tool_round(self, request_attempt_id) -> None:
+        self.rows[str(request_attempt_id)]["round_status"] = "tools_completed"
+
+    async def load_tool_rounds(self) -> list[dict[str, Any]]:
+        rows = [
+            row for row in self.rows.values()
+            if row["operation"] == "tool_round" and row["status"] == "response_received"
+            and row.get("assistant_message") is not None
+        ]
+        return sorted(rows, key=lambda row: row["round_number"])
+
+    async def failed(self, request_attempt_id, *, error_type) -> None:
+        self.rows[str(request_attempt_id)]["status"] = "failed"
+
+    async def mark_retrieved(self, request_attempt_id) -> None:
+        self.rows[str(request_attempt_id)]["status"] = "retrieved"
+
+
+async def test_tool_round_recovery_reexecutes_read_tools_and_rebuilds_chat_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quote = "明天只换鞋，其他保持不变"
+    seen: list[dict[str, Any]] = []
+    replies = [
+        _reply(calls=[_call("search_wardrobe", {"category": "shoes"})], tokens=40),
+        _reply("已找到合适的鞋。", tokens=60),
+    ]
+    _route(monkeypatch, replies, seen)
+    recorder = _MemoryToolRoundRecorder(crash_on_start=2)
+    tool = replace(SEARCH, replay_policy="reexecute")
+    executed: list[dict[str, Any]] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        assert name == "search_wardrobe"
+        executed.append(args)
+        return ToolResult({"items": [{"position": 2}]}, "找到了鞋子")
+
+    llm = _llm()
+    with provider_request_recording(recorder):
+        with pytest.raises(ProviderRequestLedgerError):
+            await llm.ask_with_tools("sys", quote, [tool], execute)
+        stored = next(iter(recorder.rows.values()))
+        assert stored["round_status"] == "tools_completed"
+        assert stored["assistant_message"]["content"] == ""
+        assert "position" not in json.dumps(stored["tool_receipts"], ensure_ascii=False)
+        recorder.crash_on_start = None
+        answer = await llm.ask_with_tools("sys", quote, [tool], execute)
+
+    assert answer.text == "已找到合适的鞋。"
+    assert answer.tokens_used == 100 and answer.rounds == 2
+    assert executed == [{"category": "shoes"}, {"category": "shoes"}]
+    assert seen[1]["messages"][-2]["role"] == "assistant"
+    assert seen[1]["messages"][-2]["content"] == ""
+    assert seen[1]["messages"][-2]["tool_calls"][0]["function"]["name"] == "search_wardrobe"
+    assert json.loads(seen[1]["messages"][-1]["content"]) == {"items": [{"position": 2}]}
+
+
+async def test_tool_round_recovery_reconstructs_brief_evidence_without_persisting_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quote = "把上衣换成白色，保留鞋子"
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("update_design_brief", {
+            "evidence_text": quote, "goal": "白色上衣", "change_positions": [1],
+        })], tokens=20),
+        _reply("已保留鞋子并更换上衣。", tokens=30),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_on_start=2)
+    tool = replace(BRIEF, replay_policy="reexecute")
+    captured: list[dict[str, Any]] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        captured.append(args)
+        return ToolResult({"updated": True}, "已更新设计目标")
+
+    with provider_request_recording(recorder):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys", quote, [tool], execute)
+        stored = next(iter(recorder.rows.values()))["assistant_message"]
+        assert "evidence_text" not in json.dumps(stored, ensure_ascii=False)
+        assert quote not in json.dumps(stored, ensure_ascii=False)
+        recorder.crash_on_start = None
+        await _llm().ask_with_tools("sys", quote, [tool], execute)
+
+    assert captured[0]["evidence_text"] == quote
+    assert captured[1]["evidence_text"] == quote
+    assert captured[1]["goal"] == "白色上衣"
+
+
+async def test_tool_round_recovery_fails_closed_for_non_replayable_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("write_memory", {"value": "remember this"})], tokens=10),
+        _reply("done", tokens=10),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_on_start=2)
+    side_effecting = ToolSpec("write_memory", "Persist a memory", {"type": "object"})
+    executions = 0
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        nonlocal executions
+        executions += 1
+        return ToolResult({"saved": True}, "saved")
+
+    with provider_request_recording(recorder):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys", "remember this", [side_effecting], execute)
+        with pytest.raises(ProviderRequestLedgerError, match="not safe to replay"):
+            await _llm().ask_with_tools("sys", "remember this", [side_effecting], execute)
+
+    assert executions == 1
+    assert len(seen) == 1
+
+
+async def test_final_response_checkpoint_regenerates_one_bounded_answer_after_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply("answer before crash", tokens=40),
+        _reply("recovered final answer", tokens=30),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_after_response_round=1)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("no tools are offered in this final-only turn")
+
+    with provider_request_recording(recorder):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys", "question", [], execute)
+        recorder.crash_after_response_round = None
+        answer = await _llm().ask_with_tools("sys", "question", [], execute)
+
+    assert answer.text == "recovered final answer"
+    assert answer.tokens_used == 70 and answer.rounds == 2
+    assert "Finish the answer using the existing evidence" in seen[1]["messages"][0]["content"]

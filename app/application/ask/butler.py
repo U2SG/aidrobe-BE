@@ -164,9 +164,14 @@ class _CheckedOutfit:
 
 
 def _spec(
-    name: str, description: str, args: type[_ToolArgs], *, stage: Literal["setup", "verification"] | None = None,
+    name: str, description: str, args: type[_ToolArgs], *,
+    stage: Literal["setup", "verification"] | None = None,
+    replay_policy: Literal["reexecute", "fail_closed"] = "fail_closed",
 ) -> ToolSpec:
-    return ToolSpec(name=name, description=description, parameters=args.model_json_schema(), stage=stage)
+    return ToolSpec(
+        name=name, description=description, parameters=args.model_json_schema(),
+        stage=stage, replay_policy=replay_policy,
+    )
 
 
 def _positions(raw: object, size: int, *, limit: int = 20) -> list[int] | None:
@@ -373,7 +378,8 @@ class AskButler:
             AskTool(
                 spec=replace(
                     _spec(
-                        "get_weather", "Read weather for the requested date or current conditions.", _WeatherArgs
+                        "get_weather", "Read weather for the requested date or current conditions.", _WeatherArgs,
+                        replay_policy="reexecute",
                     ),
                     max_successful_calls=1 if self.single_piece_only else None,
                 ),
@@ -390,6 +396,7 @@ class AskButler:
                         "do not search each known piece or repeat filters that already returned results. "
                         "Search by title only when identifying an ambiguous piece or checking wearability.",
                         _SearchArgs,
+                        replay_policy="reexecute",
                     ),
                     max_successful_calls=1 if self.single_piece_only else None,
                 ),
@@ -406,6 +413,7 @@ class AskButler:
                     "Use the target date, requested city and occasion (formal for an interview or meeting).",
                     _OutfitArgs,
                     stage="verification" if design_constraints is not None else None,
+                    replay_policy="reexecute",
                 ),
                 handler=self.validate_outfit,
             ))
@@ -414,7 +422,7 @@ class AskButler:
                 spec=_spec("update_design_brief", "Apply this turn's explicit goal and temporary exceptions first. "
                            "When changing only certain pieces, list change_positions; all other current pieces stay. "
                            "This never writes long-term memory. Quote only the CURRENT user message.", _BriefArgs,
-                           stage="setup"),
+                           stage="setup", replay_policy="reexecute"),
                 handler=self.update_design_brief,
             ))
         self.registry = ToolRegistry(

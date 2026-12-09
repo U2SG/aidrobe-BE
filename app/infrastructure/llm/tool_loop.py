@@ -16,11 +16,15 @@ import httpx
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     ProviderRequestLedgerError,
+    ToolReplayUnsafe,
+    complete_provider_tool_round,
     current_ask_execution_policy,
     current_provider_correlation_id,
+    load_provider_tool_rounds,
     record_provider_request_failed,
     record_provider_request_started,
     record_provider_response_received,
+    record_provider_tool_receipt,
 )
 from app.config.settings import Settings
 from app.infrastructure.llm.request_context import ProviderRequestIdentity, provider_request_identity
@@ -83,6 +87,114 @@ class RoundCodec(Protocol):
 
     def decode(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
+    def restore(
+        self, *, response_id: str, pending_call_ids: list[str], seen_call_ids: list[str],
+        seen_response_ids: list[str], cursor: int, stored: bool,
+    ) -> None: ...
+
+
+def _checkpoint_assistant_message(
+    message: dict[str, Any], question: str, offered_tools: set[str],
+) -> dict[str, Any]:
+    """Persist only normalized tool calls and offered names, never provider prose or outputs."""
+    calls = message.get("tool_calls") or []
+    normalized: list[dict[str, Any]] = []
+    for call in calls[:_MAX_TOOL_CALLS_PER_ROUND]:
+        if not isinstance(call, dict):
+            raise ProviderRequestLedgerError("provider tool call is not an object")
+        call_id = call.get("id")
+        function = call.get("function")
+        if (not isinstance(call_id, str) or not call_id or len(call_id) > 256
+                or not isinstance(function, dict)):
+            raise ProviderRequestLedgerError("provider tool call identity is invalid")
+        name = function.get("name")
+        raw_arguments = function.get("arguments")
+        if not isinstance(name, str) or not name or len(name) > 80:
+            raise ProviderRequestLedgerError("provider tool name is invalid")
+        if not isinstance(raw_arguments, str) or len(raw_arguments) > 12_000:
+            raise ProviderRequestLedgerError("provider tool arguments exceed checkpoint limits")
+        stored_call: dict[str, Any] = {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": "{}"},
+        }
+        try:
+            arguments = json.loads(raw_arguments, parse_constant=_reject_json_constant)
+        except (TypeError, ValueError):
+            arguments = None
+        if not isinstance(arguments, dict):
+            stored_call["replay_error"] = "invalid_arguments"
+        elif name == "update_design_brief":
+            evidence = arguments.get("evidence_text")
+            start = question.find(evidence) if isinstance(evidence, str) and evidence else -1
+            if start < 0:
+                stored_call["replay_error"] = "evidence_quote_unrecoverable"
+            else:
+                arguments.pop("evidence_text", None)
+                stored_call["evidence_span"] = [start, start + len(evidence)]
+                stored_call["function"]["arguments"] = json.dumps(
+                    arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+                )
+        else:
+            stored_call["function"]["arguments"] = json.dumps(
+                arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+            )
+        normalized.append(stored_call)
+    checkpoint = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": normalized,
+        "offered_tools": sorted(offered_tools),
+    }
+    if len(json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":")).encode()) > 16_384:
+        raise ProviderRequestLedgerError("provider tool call checkpoint exceeds storage limits")
+    return checkpoint
+
+
+def _restore_tool_call(call: dict[str, Any], question: str) -> tuple[str, dict[str, Any] | None, str | None]:
+    function = call.get("function")
+    if not isinstance(function, dict):
+        raise ProviderRequestLedgerError("checkpointed tool function is invalid")
+    name = function.get("name")
+    raw_arguments = function.get("arguments")
+    if not isinstance(name, str) or not isinstance(raw_arguments, str):
+        raise ProviderRequestLedgerError("checkpointed tool call is invalid")
+    replay_error = call.get("replay_error")
+    if replay_error is not None:
+        if replay_error not in {"invalid_arguments", "evidence_quote_unrecoverable"}:
+            raise ProviderRequestLedgerError("checkpointed tool replay error is invalid")
+        return name, None, replay_error
+    try:
+        arguments = json.loads(raw_arguments, parse_constant=_reject_json_constant)
+    except (TypeError, ValueError) as exc:
+        raise ProviderRequestLedgerError("checkpointed tool arguments are invalid") from exc
+    if not isinstance(arguments, dict):
+        raise ProviderRequestLedgerError("checkpointed tool arguments are not an object")
+    span = call.get("evidence_span")
+    if name == "update_design_brief" and span is None:
+        raise ProviderRequestLedgerError("checkpointed design brief is missing its evidence span")
+    if span is not None:
+        if name != "update_design_brief" or (
+            not isinstance(span, list) or len(span) != 2 or type(span[0]) is not int
+            or type(span[1]) is not int or span[0] < 0 or span[1] <= span[0]
+            or span[1] > len(question) or "evidence_text" in arguments
+        ):
+            raise ProviderRequestLedgerError("checkpointed evidence span is invalid")
+        arguments["evidence_text"] = question[span[0]:span[1]]
+    return name, arguments, None
+
+
+def _tool_receipt(name: str, result: ToolResult, replay_policy: str) -> dict[str, Any]:
+    payload = json.dumps(
+        result.content, ensure_ascii=False, default=str, allow_nan=False, sort_keys=True, separators=(",", ":"),
+    )
+    return {
+        "tool": name[:80],
+        "status": "completed",
+        "replay_policy": replay_policy,
+        "result_sha256": hashlib.sha256(payload.encode()).hexdigest(),
+    }
+
 
 async def run_ask_tool_loop(
     system_prompt: str,
@@ -126,6 +238,10 @@ async def run_ask_tool_loop(
     outfit_check = next((tool.name for tool in tools if tool.name == "validate_outfit"), None)
     evidence_tools = {tool.name for tool in tools if tool.stage is None} & _READ_ONLY_EVIDENCE_TOOLS
     execution_policy = current_ask_execution_policy()
+    if execution_policy is not None and (
+        execution_policy.provider != provider or execution_policy.model != model
+    ):
+        raise ToolReplayUnsafe("active provider does not match the pinned Durable Ask policy")
     tool_timeout = (
         execution_policy.timeout_seconds if execution_policy is not None
         else settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
@@ -168,6 +284,231 @@ async def run_ask_tool_loop(
             asyncio.timeout(tool_timeout) as deadline,
             httpx.AsyncClient(timeout=settings.LLM_ASK_TIMEOUT_SECONDS) as client,
         ):
+            checkpoint_rounds = await load_provider_tool_rounds()
+            if checkpoint_rounds:
+                if codec is not None and not callable(getattr(codec, "restore", None)):
+                    raise ToolReplayUnsafe("provider codec cannot restore a tool round")
+                tool_specs = {tool.name: tool for tool in tools}
+                seen_call_ids: set[str] = set()
+                seen_response_ids: list[str] = []
+                last_row: dict[str, Any] | None = None
+                last_tool_call_ids: list[str] = []
+                last_tool_message_count = 0
+                final_checkpoint = False
+                for row_index, checkpoint in enumerate(checkpoint_rounds):
+                    if checkpoint.get("round_number") != row_index + 1:
+                        raise ProviderRequestLedgerError("provider tool round sequence is incomplete")
+                    if checkpoint.get("provider") != provider or checkpoint.get("model") != model:
+                        raise ToolReplayUnsafe("checkpointed provider/model differs from the pinned Run")
+                    tokens += max(0, int(checkpoint.get("tokens_used") or 0))
+                    prompt_tokens_total += max(0, int(checkpoint.get("prompt_tokens") or 0))
+                    completion_tokens_total += max(0, int(checkpoint.get("completion_tokens") or 0))
+                    response_id = checkpoint.get("response_id")
+                    if isinstance(response_id, str) and response_id:
+                        seen_response_ids.append(response_id)
+                    status = checkpoint.get("round_status")
+                    stored_message = checkpoint.get("assistant_message")
+                    if isinstance(stored_message, str):
+                        try:
+                            stored_message = json.loads(stored_message)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderRequestLedgerError("checkpointed assistant message is invalid") from exc
+                    if (
+                        not isinstance(stored_message, dict)
+                        or stored_message.get("role") != "assistant"
+                        or stored_message.get("content") != ""
+                    ):
+                        raise ProviderRequestLedgerError("checkpointed assistant message is missing or contains prose")
+                    stored_calls = stored_message.get("tool_calls") or []
+                    if status == "budget_exhausted":
+                        if row_index != len(checkpoint_rounds) - 1 or stored_calls:
+                            raise ProviderRequestLedgerError("budget checkpoint is not terminal")
+                        return ToolAskAnswer(
+                            text="", tokens_used=tokens, used=used, rounds=row_index + 1,
+                            tool_trace=trace, failure_reason="budget_exhausted",
+                        )
+                    if status == "final":
+                        if stored_calls:
+                            raise ProviderRequestLedgerError("final checkpoint unexpectedly contains tool calls")
+                        final_checkpoint = True
+                        last_row = checkpoint
+                        rounds = row_index + 1
+                        continue
+                    if final_checkpoint:
+                        raise ProviderRequestLedgerError("tool calls followed a final response checkpoint")
+                    if status not in {"tool_calls_pending", "tools_completed"}:
+                        raise ProviderRequestLedgerError("provider tool round has no safe recovery state")
+                    if (
+                        not isinstance(stored_calls, list) or not stored_calls
+                        or len(stored_calls) > _MAX_TOOL_CALLS_PER_ROUND
+                    ):
+                        raise ProviderRequestLedgerError("checkpointed tool call list is invalid")
+                    offered_tools = stored_message.get("offered_tools")
+                    if (not isinstance(offered_tools, list)
+                            or any(not isinstance(name, str) for name in offered_tools)):
+                        raise ProviderRequestLedgerError("checkpointed offered-tool set is invalid")
+                    offered_names = set(offered_tools)
+                    receipts = checkpoint.get("tool_receipts")
+                    if isinstance(receipts, str):
+                        try:
+                            receipts = json.loads(receipts)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderRequestLedgerError("checkpointed tool receipts are invalid") from exc
+                    if not isinstance(receipts, dict):
+                        raise ProviderRequestLedgerError("checkpointed tool receipts are missing")
+                    call_ids = [
+                        call.get("id") if isinstance(call, dict) else None for call in stored_calls
+                    ]
+                    if any(not isinstance(call_id, str) or not call_id for call_id in call_ids):
+                        raise ProviderRequestLedgerError("checkpointed tool call ID is invalid")
+                    call_id_set = set(call_ids)
+                    if set(receipts).difference(call_id_set):
+                        raise ProviderRequestLedgerError("checkpointed tool receipts contain unknown calls")
+                    if status == "tools_completed" and any(
+                        not isinstance(receipts.get(call_id), dict) for call_id in call_id_set
+                    ):
+                        raise ProviderRequestLedgerError("completed tool round is missing a receipt")
+                    provider_calls: list[dict[str, Any]] = []
+                    replay_calls: list[tuple[str, str, dict[str, Any] | None, str | None, ToolSpec | None]] = []
+                    for call in stored_calls:
+                        if not isinstance(call, dict):
+                            raise ProviderRequestLedgerError("checkpointed tool call is invalid")
+                        name, arguments, replay_error = _restore_tool_call(call, question)
+                        call_id = call.get("id")
+                        spec = tool_specs.get(name)
+                        if (not isinstance(call_id, str) or not call_id or call_id in seen_call_ids
+                                or (spec is None and name in offered_names)):
+                            raise ProviderRequestLedgerError("checkpointed tool identity is invalid")
+                        receipt = receipts.get(call_id)
+                        expected_replay_policy = spec.replay_policy if spec is not None else "fail_closed"
+                        if receipt is not None and (
+                            not isinstance(receipt, dict)
+                            or receipt.get("tool") != name
+                            or receipt.get("status") != "completed"
+                            or receipt.get("replay_policy") != expected_replay_policy
+                            or not isinstance(receipt.get("result_sha256"), str)
+                            or len(receipt["result_sha256"]) != 64
+                            or any(char not in "0123456789abcdef" for char in receipt["result_sha256"])
+                        ):
+                            raise ProviderRequestLedgerError("checkpointed tool receipt does not match its tool")
+                        seen_call_ids.add(call_id)
+                        provider_arguments = arguments if arguments is not None else {}
+                        provider_calls.append({
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(
+                                    provider_arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+                                ),
+                            },
+                        })
+                        replay_calls.append((call_id, name, arguments, replay_error, spec))
+                    messages.append({"role": "assistant", "content": "", "tool_calls": provider_calls})
+                    last_tool_call_ids = [entry[0] for entry in replay_calls]
+                    last_tool_message_count = len(replay_calls)
+                    for call_id, name, arguments, replay_error, spec in replay_calls:
+                        started = monotonic()
+                        limit = max_successful_calls.get(name)
+                        limit_reached = limit is not None and successful_calls.get(name, 0) >= limit
+                        if limit_reached:
+                            result = ToolResult({
+                                "error": "tool_call_limit_reached",
+                                "message": "This evidence has already been retrieved for the current Ask. "
+                                           "Use the existing result; do not request it again.",
+                            }, "")
+                        elif name not in offered_names:
+                            result = ToolResult({"error": "tool_not_available"}, "")
+                        elif spec is None:
+                            result = ToolResult({"error": "tool_not_available"}, "")
+                        elif replay_error is not None:
+                            result = ToolResult({"error": replay_error}, "")
+                        elif spec.replay_policy != "reexecute":
+                            raise ToolReplayUnsafe("checkpointed tool is not safe to replay")
+                        else:
+                            phase = "tool"
+                            result = await execute(name, arguments or {})
+                        content = _trace_payload(result.content)
+                        failed = bool(content.get("error")) or (
+                            isinstance(result.content, dict) and result.content.get("valid") is False
+                        )
+                        trace.append(ToolTrace(
+                            tool=name, arguments=_trace_payload(arguments or {}), result=content,
+                            status="error" if failed else "success",
+                            duration_ms=max(0, round((monotonic() - started) * 1000)),
+                        ))
+                        if not failed:
+                            successful_calls[name] = successful_calls.get(name, 0) + 1
+                        if not failed and isinstance(result.content, dict):
+                            if name == setup_tool and result.content.get("updated") is True:
+                                setup_done = True
+                                verified = False
+                                evidence_seen.clear()
+                            elif name == verification_tool and result.content.get("valid") is True:
+                                verified = True
+                        if name in evidence_tools:
+                            read_calls += 1
+                            cache_hits += int(result.cache_hit)
+                        if name in evidence_tools and not failed:
+                            evidence = json.dumps(
+                                result.content, ensure_ascii=False, default=str, allow_nan=False,
+                                sort_keys=True, separators=(",", ":"),
+                            )
+                            evidence_seen.add((name, hashlib.sha256(evidence.encode()).digest()))
+                        if result.summary and not failed:
+                            use = ToolUse(tool=name, summary=result.summary)
+                            if not result.cache_hit or use not in used:
+                                used.append(use)
+                        await record_provider_tool_receipt(
+                            checkpoint["request_attempt_id"],
+                            call_id=call_id,
+                            receipt=_tool_receipt(
+                                name, result, spec.replay_policy if spec is not None else "fail_closed",
+                            ),
+                        )
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(
+                                result.content, ensure_ascii=False, default=str, allow_nan=False,
+                            ),
+                        })
+                        phase = "provider"
+                    await complete_provider_tool_round(checkpoint["request_attempt_id"])
+                    rounds = row_index + 1
+                    last_row = checkpoint
+                if last_row is None:
+                    raise ProviderRequestLedgerError("provider tool recovery has no final checkpoint")
+                if final_checkpoint:
+                    final_repair_attempted = True
+                    round_limit = max(round_limit, rounds + 1)
+                    recovery_instruction = (
+                        _FINAL_JSON_REPAIR if json_mode
+                        else "\nFinish the answer using the existing evidence. Do not call tools."
+                    )
+                    messages[0] = {"role": "system", "content": system_prompt + recovery_instruction}
+                    last_tool_call_ids = []
+                    last_tool_message_count = 0
+                if codec is not None:
+                    if (
+                        len(seen_response_ids) != len(checkpoint_rounds)
+                        or not seen_response_ids
+                        or not isinstance(last_row.get("response_id"), str)
+                    ):
+                        raise ToolReplayUnsafe("Responses API recovery is missing its response chain")
+                    if not last_row.get("stored"):
+                        raise ToolReplayUnsafe("Responses API recovery requires a stored response chain")
+                    try:
+                        codec.restore(
+                            response_id=last_row["response_id"],
+                            pending_call_ids=last_tool_call_ids,
+                            seen_call_ids=sorted(seen_call_ids),
+                            seen_response_ids=seen_response_ids,
+                            cursor=len(messages) - last_tool_message_count,
+                            stored=True,
+                        )
+                    except ValueError as exc:
+                        raise ToolReplayUnsafe("Responses API response chain cannot be restored") from exc
             while True:
                 rounds += 1
                 available_defs = [
@@ -235,13 +576,6 @@ async def run_ask_tool_loop(
                 usage_total, usage_prompt, usage_completion = _extract_usage(raw_data)
                 response_id = raw_data.get("id")
                 response_model = raw_data.get("model")
-                await record_provider_response_received(
-                    identity.request_attempt_id, provider_request_id=provider_request_id(response, raw_data),
-                    response_id=response_id if provider == "openai" and isinstance(response_id, str) else None,
-                    response_model=response_model if provider == "openai" and isinstance(response_model, str) else None,
-                    stored=provider == "openai" and raw_data.get("store") is True,
-                    http_status=response.status_code, tokens_used=usage_total,
-                )
                 tokens += usage_total
                 over_budget = tokens > max_total_tokens
                 prompt_tokens_total += usage_prompt
@@ -262,6 +596,26 @@ async def run_ask_tool_loop(
                 data = codec.decode(raw_data) if codec is not None else raw_data
                 message = data["choices"][0]["message"]
                 calls = message.get("tool_calls") or []
+                if over_budget:
+                    checkpoint_message = {"role": "assistant", "content": ""}
+                    checkpoint_status = "budget_exhausted"
+                elif final or not calls:
+                    checkpoint_message = {"role": "assistant", "content": ""}
+                    checkpoint_status = "final"
+                else:
+                    checkpoint_message = _checkpoint_assistant_message(message, question, offered_names)
+                    checkpoint_status = "tool_calls_pending"
+                await record_provider_response_received(
+                    identity.request_attempt_id,
+                    provider_request_id=provider_request_id(response, raw_data),
+                    response_id=response_id if provider == "openai" and isinstance(response_id, str) else None,
+                    response_model=response_model if provider == "openai" and isinstance(response_model, str) else None,
+                    stored=provider == "openai" and raw_data.get("store") is True,
+                    http_status=response.status_code, tokens_used=usage_total,
+                    round_number=rounds, assistant_message=checkpoint_message,
+                    round_status=checkpoint_status, prompt_tokens=usage_prompt,
+                    completion_tokens=usage_completion,
+                )
                 if over_budget and calls:
                     logger.warning(
                         "ask.tool_loop.budget_exhausted",
@@ -379,14 +733,25 @@ async def run_ask_tool_loop(
                         use = ToolUse(tool=name, summary=result.summary)
                         if not result.cache_hit or use not in used:
                             used.append(use)
+                    call_id = call.get("id")
+                    if not isinstance(call_id, str) or not call_id:
+                        raise ProviderRequestLedgerError("provider tool call ID is missing")
+                    tool_spec = next((tool for tool in tools if tool.name == name), None)
+                    replay_policy = tool_spec.replay_policy if tool_spec is not None else "fail_closed"
+                    await record_provider_tool_receipt(
+                        identity.request_attempt_id,
+                        call_id=call_id,
+                        receipt=_tool_receipt(name, result, replay_policy),
+                    )
                     messages.append(
                         {
                             "role": "tool",
-                            "tool_call_id": call.get("id", ""),
+                            "tool_call_id": call_id,
                             "content": json.dumps(result.content, ensure_ascii=False, default=str, allow_nan=False),
                         }
                     )
                     phase = "provider"
+                await complete_provider_tool_round(identity.request_attempt_id)
                 unavailable_only_rounds = unavailable_only_rounds + 1 if only_unavailable else 0
                 if (unavailable_only_rounds >= 2 and setup_done
                         and verification_tool is None and outfit_check is None):
