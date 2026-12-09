@@ -39,7 +39,9 @@ from app.application.ports.llm import (
     ProviderStreamError,
     StreamingLlm,
 )
-from app.application.ports.llm_context import provider_correlation, provider_request_recording
+from app.application.ports.llm_context import (
+    AskExecutionPolicy, ask_execution_policy, provider_correlation, provider_request_recording,
+)
 from app.bootstrap.container import llm_response_retriever, llm_service, weather_service
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
@@ -47,7 +49,7 @@ from app.infrastructure.durable.answer_delivery import load_committed_answer
 from app.infrastructure.durable.ledger import LedgerIntegrityError, PendingEvent, append_batch, set_tenant
 from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.region import require_home
-from app.infrastructure.durable.runtime_effects import reserve_ask_execution
+from app.infrastructure.durable.runtime_effects import pin_ask_execution_policy, reserve_ask_execution
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
 from app.infrastructure.persistence.models.async_job import AsyncJob
 
@@ -343,6 +345,7 @@ class RuntimeActivities:
         recovery_request: RowMapping | None = None
         recovered_answer: LlmAnswer | None = None
         execution: UUID
+        execution_policy: AskExecutionPolicy | None = None
         async with self.transaction(ref) as session:
             run = await _run(session, ref)
             if run["status"] in TERMINAL or run["status"] == "cancel_requested":
@@ -390,6 +393,9 @@ class RuntimeActivities:
                     return "cancelled"
                 if current["deactivated_at"] or current["purged_at"]:
                     return "principal_inactive"
+                execution_policy = await pin_ask_execution_policy(
+                    session, run["tenant_id"], execution, question, preconditions, get_settings(),
+                )
                 node = await read_ask_node(session, ref)
                 if node is None:
                     raise DomainRejected("node_transition_conflict")
@@ -428,11 +434,28 @@ class RuntimeActivities:
             if claim is None or claim.status != "running":
                 return "effect_unknown"
             recorder = DurableProviderRequestRecorder(self.factory, ref, execution)
-            with tracer.start_as_current_span(
-                "durable.activity.aidrobe.ask", record_exception=False, set_status_on_exception=False,
-                attributes={"durable.workflow_id": ref.workflow_id, "durable.tool_execution_id": str(execution),
-                            "durable.product": self.plugin.product_code},
-            ), provider_correlation(str(execution)), provider_request_recording(recorder):
+            with (
+                tracer.start_as_current_span(
+                    "durable.activity.aidrobe.ask", record_exception=False, set_status_on_exception=False,
+                    attributes={"durable.workflow_id": ref.workflow_id, "durable.tool_execution_id": str(execution),
+                                "durable.product": self.plugin.product_code},
+                ),
+                provider_correlation(str(execution)),
+                provider_request_recording(recorder),
+                ask_execution_policy(execution_policy),
+            ):
+                if execution_policy is not None:
+                    logger.info(
+                        "durable.ask.execution_policy",
+                        provider=execution_policy.provider,
+                        model=execution_policy.model,
+                        route_mode=execution_policy.route_mode,
+                        route_reason=execution_policy.route_reason,
+                        complexity_score=execution_policy.complexity_score,
+                        max_rounds=execution_policy.max_rounds,
+                        max_total_tokens=execution_policy.max_total_tokens,
+                        timeout_seconds=execution_policy.timeout_seconds,
+                    )
                 try:
                     async with session.begin_nested():
                         if recovered_answer is not None:

@@ -50,16 +50,17 @@ def _provider_request_id(response: httpx.Response | None, data: Any = None) -> s
 class QwenLlm:
     stream_available = True
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, model: str | None = None) -> None:
         if not settings.QWEN_API_KEY:
             raise ValueError("QWEN_API_KEY is required when LLM_PROVIDER=qwen")
         self.settings = settings
+        self.model = model or settings.QWEN_LLM_MODEL
 
     def stream_text(self, instructions: str, text: str) -> AsyncGenerator[TextChunk, None]:
         key = self.settings.QWEN_API_KEY
         if not key:
             raise ProviderStreamError
-        model = self.settings.QWEN_LLM_MODEL
+        model = self.model
         identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
         return http_text_stream("chat", self.settings.QWEN_LLM_BASE_URL, key, {
             "model": model, "temperature": 0, "stream_options": {"include_usage": True},
@@ -70,10 +71,10 @@ class QwenLlm:
 
     async def polish_reason(self, prompt: str) -> str:
         payload = {
-            "model": self.settings.QWEN_LLM_MODEL,
+            "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.4,
-            **_thinking_off(self.settings.QWEN_LLM_MODEL),
+            **_thinking_off(self.model),
         }
         identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
         headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}", **identity.headers}
@@ -81,7 +82,7 @@ class QwenLlm:
         response: httpx.Response | None = None
         try:
             await record_provider_request_started(
-                identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                identity.request_attempt_id, provider="qwen", model=self.model,
                 operation="polish_reason", client_request_id=identity.client_request_id,
             )
             async with httpx.AsyncClient(timeout=self.settings.LLM_TIMEOUT_SECONDS) as client:
@@ -96,7 +97,7 @@ class QwenLlm:
             logger.info(
                 "llm.provider_request_completed", provider="qwen", phase="polish_reason",
                 execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
-                model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
+                model=self.model, duration_ms=round((monotonic() - started) * 1000),
             )
             return str(data["choices"][0]["message"]["content"])
         except ProviderRequestLedgerError:
@@ -117,7 +118,7 @@ class QwenLlm:
             return LlmAnswer(text="", tokens_used=0)
 
         payload: dict[str, Any] = {
-            "model": self.settings.QWEN_LLM_MODEL,
+            "model": self.model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": question},
@@ -126,7 +127,7 @@ class QwenLlm:
             # (user report 2026-07-24); ask is a creative surface, so sample
             # warmer. polish_reason stays at 0.4 — it rewrites fixed facts.
             "temperature": 0.8,
-            **_thinking_off(self.settings.QWEN_LLM_MODEL),
+            **_thinking_off(self.model),
         }
         if json_mode:
             # OpenAI-compatible JSON mode — constrain output to a JSON object.
@@ -138,7 +139,7 @@ class QwenLlm:
         data: dict[str, Any] = {}
         try:
             await record_provider_request_started(
-                identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                identity.request_attempt_id, provider="qwen", model=self.model,
                 operation="ask", client_request_id=identity.client_request_id,
             )
             async with httpx.AsyncClient(
@@ -159,7 +160,7 @@ class QwenLlm:
             logger.info(
                 "llm.provider_request_completed", provider="qwen", phase="ask",
                 execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
-                model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
+                model=self.model, duration_ms=round((monotonic() - started) * 1000),
                 tokens_used=tokens_used,
             )
             text = str(data["choices"][0]["message"]["content"])
@@ -188,9 +189,9 @@ class QwenLlm:
     ) -> ToolAskAnswer:
         return await run_ask_tool_loop(
             system_prompt, question, tools, execute,
-            settings=self.settings, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+            settings=self.settings, provider="qwen", model=self.model,
             url=self.settings.QWEN_LLM_BASE_URL, api_key=self.settings.QWEN_API_KEY or "",
             logger=logger, provider_request_id=_provider_request_id,
-            extra_payload=_thinking_off(self.settings.QWEN_LLM_MODEL),
+            extra_payload=_thinking_off(self.model),
             json_mode=json_mode, max_rounds=max_rounds,
         )

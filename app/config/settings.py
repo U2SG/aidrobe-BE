@@ -101,8 +101,14 @@ class Settings(BaseSettings):
     # Ask butler tools are available on the structured Qwen path.
     ENABLE_ASK_TOOLS: bool = False
     ASK_TOOL_MAX_ROUNDS: int = 5
+    # One Designer Run is bounded independently of the user's daily quota.
+    ASK_TOOL_MAX_TOTAL_TOKENS: int = Field(default=16_000, ge=1_000, le=100_000)
+    ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND: int = Field(default=2_048, ge=128, le=8_192)
     # Tool loop deadline, including model rounds and tool execution.
-    ASK_TOOL_TOTAL_TIMEOUT_SECONDS: float = 12.0
+    ASK_TOOL_TOTAL_TIMEOUT_SECONDS: float = 30.0
+    # Dynamic routing is opt-in. Static preserves LLM_PROVIDER exactly.
+    LLM_ROUTING_MODE: Literal["static", "cost_first", "quality_first"] = "static"
+    LLM_ROUTING_COMPLEXITY_THRESHOLD: int = Field(default=3, ge=1, le=8)
     EMBEDDING_PROVIDER: str = "fake"
     CLIP_EMBEDDING_API_KEY: str | None = None
     CLIP_EMBEDDING_BASE_URL: str = "https://api.openai.com/v1/embeddings"

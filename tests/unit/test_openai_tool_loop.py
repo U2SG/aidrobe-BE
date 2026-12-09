@@ -83,6 +83,7 @@ async def test_native_responses_designer_rounds_keep_verified_outfit(monkeypatch
     assert seen[0]["parallel_tool_calls"] is False
     assert "json" in seen[0]["input"][0]["content"].lower()
     assert "把下装换成牛仔裤" in seen[0]["input"][0]["content"]
+    assert seen[0]["max_output_tokens"] == 2048
     assert seen[2]["tool_choice"] == {"type": "function", "name": VERIFY.name}
     assert "tools" not in seen[3]
     assert all(x["store"] is True for x in seen)
