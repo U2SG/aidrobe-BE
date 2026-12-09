@@ -52,7 +52,20 @@ class ProviderRequestRecorder(Protocol):
     async def response_received(
         self, request_attempt_id: UUID, *, provider_request_id: str | None, response_id: str | None,
         response_model: str | None = None, stored: bool, http_status: int, tokens_used: int,
+        round_number: int | None = None, assistant_message: dict[str, Any] | None = None,
+        round_status: str | None = None, prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
     ) -> None: ...
+
+    async def record_tool_receipt(
+        self, request_attempt_id: UUID, *, call_id: str, receipt: dict[str, Any],
+    ) -> None: ...
+
+    async def complete_tool_round(
+        self, request_attempt_id: UUID,
+    ) -> None: ...
+
+    async def load_tool_rounds(self) -> list[dict[str, Any]]: ...
 
     async def failed(self, request_attempt_id: UUID, *, error_type: str) -> None: ...
 
@@ -61,6 +74,10 @@ class ProviderRequestRecorder(Protocol):
 
 class ProviderRequestLedgerError(RuntimeError):
     """A durable provider request could not be journaled safely."""
+
+
+class ToolReplayUnsafe(ProviderRequestLedgerError):
+    """A checkpoint contains a tool whose effects cannot be safely replayed."""
 
 
 _provider_correlation_id: ContextVar[str | None] = ContextVar(
@@ -113,17 +130,64 @@ async def record_provider_request_started(
 async def record_provider_response_received(
     request_attempt_id: UUID | None, *, provider_request_id: str | None, response_id: str | None,
     response_model: str | None = None, stored: bool, http_status: int, tokens_used: int,
+    round_number: int | None = None, assistant_message: dict[str, Any] | None = None,
+    round_status: str | None = None, prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
 ) -> None:
     recorder = _provider_request_recorder.get()
     if recorder is None or request_attempt_id is None:
         return
     try:
+        extra: dict[str, Any] = {}
+        if round_number is not None:
+            extra["round_number"] = round_number
+        if assistant_message is not None:
+            extra["assistant_message"] = assistant_message
+        if round_status is not None:
+            extra["round_status"] = round_status
+        if prompt_tokens is not None:
+            extra["prompt_tokens"] = prompt_tokens
+        if completion_tokens is not None:
+            extra["completion_tokens"] = completion_tokens
         await recorder.response_received(
             request_attempt_id, provider_request_id=provider_request_id, response_id=response_id,
             response_model=response_model, stored=stored, http_status=http_status, tokens_used=tokens_used,
+            **extra,
         )
     except Exception as exc:
         raise ProviderRequestLedgerError("provider response receipt could not be persisted") from exc
+
+
+async def record_provider_tool_receipt(
+    request_attempt_id: UUID | None, *, call_id: str, receipt: dict[str, Any],
+) -> None:
+    recorder = _provider_request_recorder.get()
+    if recorder is None or request_attempt_id is None:
+        return
+    try:
+        await recorder.record_tool_receipt(request_attempt_id, call_id=call_id, receipt=receipt)
+    except Exception as exc:
+        raise ProviderRequestLedgerError("provider tool receipt could not be checkpointed") from exc
+
+
+async def complete_provider_tool_round(request_attempt_id: UUID | None) -> None:
+    recorder = _provider_request_recorder.get()
+    if recorder is None or request_attempt_id is None:
+        return
+    try:
+        await recorder.complete_tool_round(request_attempt_id)
+    except Exception as exc:
+        raise ProviderRequestLedgerError("provider tool round could not be checkpointed") from exc
+
+
+async def load_provider_tool_rounds() -> list[dict[str, Any]]:
+    recorder = _provider_request_recorder.get()
+    if recorder is None:
+        return []
+    try:
+        return await recorder.load_tool_rounds()
+    except Exception as exc:
+        raise ProviderRequestLedgerError("provider tool rounds could not be loaded safely") from exc
 
 
 async def record_provider_request_failed(request_attempt_id: UUID | None, *, error_type: str) -> None:

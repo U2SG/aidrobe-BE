@@ -1,5 +1,7 @@
 """Independent, tenant-scoped journal for external LLM request attempts."""
 
+import json
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
@@ -14,8 +16,10 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
     """Commit provider request evidence independently of the domain transaction.
 
     The Ask transaction can roll back after a successful provider response.
-    This journal therefore writes through its own short transaction and stores
-    only opaque IDs, model metadata, status and usage—not prompts or outputs.
+    This journal therefore writes through its own short transaction. For tool
+    rounds it stores only normalized function-call arguments and result hashes.
+    Provider prose, full prompts and tool outputs are not persisted here. Tool
+    arguments are bounded, tenant-scoped and cascade with the owning Run.
     """
 
     def __init__(self, factory: async_sessionmaker[AsyncSession], ref: RunRef, execution_id: UUID) -> None:
@@ -46,13 +50,34 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
     async def response_received(
         self, request_attempt_id: UUID, *, provider_request_id: str | None, response_id: str | None,
         response_model: str | None = None, stored: bool, http_status: int, tokens_used: int,
+        round_number: int | None = None, assistant_message: dict[str, Any] | None = None,
+        round_status: str | None = None, prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
     ) -> None:
+        if assistant_message is not None and (
+            assistant_message.get("role") != "assistant" or assistant_message.get("content") != ""
+        ):
+            raise ValueError("tool-round checkpoint must omit provider prose")
+        assistant_json = (
+            json.dumps(assistant_message, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if assistant_message is not None else None
+        )
+        if assistant_json is not None and len(assistant_json.encode()) > 16_384:
+            raise ValueError("tool-round checkpoint exceeds storage limit")
         async with self.factory.begin() as session:
             await set_tenant(session, self.tenant_id)
             updated = await session.scalar(text("""
                 UPDATE agent_provider_requests SET status='response_received',
                     provider_request_id=:provider_request,response_id=:response,response_model=:response_model,
-                    stored=:stored,http_status=:http_status,tokens_used=:tokens,response_received_at=now()
+                    stored=:stored,http_status=:http_status,tokens_used=:tokens,
+                    prompt_tokens=:prompt_tokens,completion_tokens=:completion_tokens,
+                    round_number=coalesce(:round_number,round_number),
+                    assistant_message=CASE
+                        WHEN CAST(:assistant_message AS jsonb) IS NULL THEN assistant_message
+                        ELSE CAST(:assistant_message AS jsonb)
+                    END,
+                    round_status=coalesce(:round_status,round_status),
+                    response_received_at=now()
                 WHERE tenant_id=:tenant AND request_attempt_id=:attempt
                   AND tool_execution_id=:execution AND status='dispatching'
                 RETURNING request_attempt_id
@@ -61,9 +86,82 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
                 "provider_request": provider_request_id, "response": response_id,
                 "response_model": response_model, "stored": stored,
                 "http_status": http_status, "tokens": max(0, tokens_used),
+                "prompt_tokens": max(0, prompt_tokens) if prompt_tokens is not None else None,
+                "completion_tokens": max(0, completion_tokens) if completion_tokens is not None else None,
+                "round_number": round_number, "assistant_message": assistant_json, "round_status": round_status,
             })
             if updated != request_attempt_id:
                 raise RuntimeError("provider request journal row was not dispatching")
+
+    async def record_tool_receipt(
+        self, request_attempt_id: UUID, *, call_id: str, receipt: dict[str, Any],
+    ) -> None:
+        if not call_id or len(call_id) > 256:
+            raise ValueError("tool call ID is invalid")
+        allowed = {"tool", "status", "replay_policy", "result_sha256"}
+        tool_name = receipt.get("tool")
+        result_hash = receipt.get("result_sha256")
+        if (
+            set(receipt) != allowed or receipt.get("status") != "completed"
+            or not isinstance(tool_name, str) or not tool_name or len(tool_name) > 80
+            or not isinstance(result_hash, str) or len(result_hash) != 64
+            or any(char not in "0123456789abcdef" for char in result_hash)
+        ):
+            raise ValueError("tool receipt shape is invalid")
+        if receipt.get("replay_policy") not in {"reexecute", "fail_closed"}:
+            raise ValueError("tool receipt replay policy is invalid")
+        receipt_json = json.dumps(receipt, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        if len(receipt_json.encode()) > 2_048:
+            raise ValueError("tool receipt exceeds storage limit")
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            updated = await session.scalar(text("""
+                UPDATE agent_provider_requests
+                SET tool_receipts=jsonb_set(
+                    coalesce(tool_receipts,'{}'::jsonb), ARRAY[:call_id]::text[],
+                    CAST(:receipt AS jsonb), true
+                )
+                WHERE tenant_id=:tenant AND request_attempt_id=:attempt
+                  AND tool_execution_id=:execution AND operation='tool_round'
+                  AND status IN ('response_received','retrieved')
+                  AND round_status IN ('tool_calls_pending','tools_completed')
+                RETURNING request_attempt_id
+            """), {
+                "tenant": self.tenant_id, "attempt": request_attempt_id, "execution": self.execution_id,
+                "call_id": call_id, "receipt": receipt_json,
+            })
+            if updated != request_attempt_id:
+                raise RuntimeError("provider tool round is not checkpointable")
+
+    async def complete_tool_round(self, request_attempt_id: UUID) -> None:
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            updated = await session.scalar(text("""
+                UPDATE agent_provider_requests SET round_status='tools_completed'
+                WHERE tenant_id=:tenant AND request_attempt_id=:attempt
+                  AND tool_execution_id=:execution AND operation='tool_round'
+                  AND status IN ('response_received','retrieved')
+                  AND round_status IN ('tool_calls_pending','tools_completed')
+                RETURNING request_attempt_id
+            """), {
+                "tenant": self.tenant_id, "attempt": request_attempt_id, "execution": self.execution_id,
+            })
+            if updated != request_attempt_id:
+                raise RuntimeError("provider tool round could not be completed")
+
+    async def load_tool_rounds(self) -> list[dict[str, Any]]:
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            rows = (await session.execute(text("""
+                SELECT request_attempt_id,provider,model,round_number,response_id,stored,assistant_message,
+                       tool_receipts,round_status,tokens_used,prompt_tokens,completion_tokens
+                FROM agent_provider_requests
+                WHERE tenant_id=:tenant AND tool_execution_id=:execution
+                  AND operation='tool_round' AND status IN ('response_received','retrieved')
+                  AND assistant_message IS NOT NULL AND round_number IS NOT NULL
+                ORDER BY round_number
+            """), {"tenant": self.tenant_id, "execution": self.execution_id})).mappings().all()
+            return [dict(row) for row in rows]
 
     async def failed(self, request_attempt_id: UUID, *, error_type: str) -> None:
         async with self.factory.begin() as session:

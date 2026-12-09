@@ -29,6 +29,16 @@ async def reserve_ask_execution(
     return await reserve_tool_execution(session, run, manifest, call_id="ask", key=key, args_hash=args_hash)
 
 
+async def load_ask_execution_policy(
+    session: AsyncSession, tenant_id: Any, execution_id: Any,
+) -> AskExecutionPolicy | None:
+    raw = await session.scalar(text("""
+        SELECT execution_policy FROM agent_tool_executions
+        WHERE tenant_id=:tenant AND tool_execution_id=:execution
+    """), {"tenant": tenant_id, "execution": execution_id})
+    return execution_policy_from_payload(raw)
+
+
 async def pin_ask_execution_policy(
     session: AsyncSession,
     tenant_id: Any,

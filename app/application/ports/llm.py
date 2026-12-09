@@ -80,12 +80,17 @@ class ToolSpec:
     # multi-call behavior; a bounded read tool disappears after this many
     # successful executions. Failed reads remain retryable.
     max_successful_calls: int | None = None
+    # Recovery is opt-in. Only pure reads and deterministic in-memory rebuilds
+    # may be re-executed; side-effecting tools fail closed until they expose receipts.
+    replay_policy: Literal["reexecute", "fail_closed"] = "fail_closed"
 
     def __post_init__(self) -> None:
         if self.max_successful_calls is not None and (
             type(self.max_successful_calls) is not int or self.max_successful_calls < 1
         ):
             raise ValueError("max_successful_calls must be a positive integer or None")
+        if self.replay_policy not in {"reexecute", "fail_closed"}:
+            raise ValueError("replay_policy must be reexecute or fail_closed")
 
 
 @dataclass(frozen=True)
