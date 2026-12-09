@@ -1,7 +1,6 @@
 """Deterministic, versioned provider and resource policy for one Durable Ask Run."""
 
 import json
-from dataclasses import asdict
 from typing import Any
 
 from app.application.ports.llm_context import AskExecutionPolicy
@@ -16,7 +15,10 @@ def ask_complexity_score(question: str, preconditions: list[dict[str, Any]]) -> 
         ("context", ("旅行", "出差", "天气", "温度", "季节", "tomorrow", "travel", "weather", "season")),
         ("occasion", ("通勤", "面试", "婚礼", "正式", "场合", "dress code", "formal", "interview", "wedding")),
         ("design", ("整套", "整体", "全身", "多套", "重新设计", "full outfit", "redesign", "multiple looks")),
-        ("adaptation", ("穿着反馈", "上次", "以前", "我的偏好", "不舒服", "wear feedback", "previously", "my preferences")),
+        ("adaptation", (
+            "穿着反馈", "上次", "以前", "我的偏好", "不舒服",
+            "wear feedback", "previously", "my preferences",
+        )),
     )
     score += sum(any(marker in text for marker in markers) for _, markers in groups)
     if any(entry.get("aggregate_type") == "ask_conversation" for entry in preconditions):

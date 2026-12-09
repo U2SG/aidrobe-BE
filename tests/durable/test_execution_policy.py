@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.application.durable.execution_policy import AskExecutionPolicy, execution_policy_from_payload
+from app.application.durable.execution_policy import AskExecutionPolicy
 from app.application.durable.plugin import digest
 from app.config.settings import Settings
 from app.infrastructure.durable.ledger import set_tenant
@@ -31,7 +31,11 @@ async def test_ask_execution_policy_is_pinned_to_reserved_effect(postgres_url: s
         async with factory.begin() as session:
             await set_tenant(session, owner)
             run = (await session.execute(text("""
-                SELECT * FROM agent_runs WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:run
+                SELECT r.*,t.product_code,t.owner_id,u.deactivated_at,u.purged_at
+                FROM agent_runs r
+                JOIN agent_threads t ON (r.tenant_id,r.thread_id)=(t.tenant_id,t.thread_id)
+                JOIN users u ON r.principal_id=u.id AND t.owner_id=u.id
+                WHERE r.tenant_id=:tenant AND r.thread_id=:thread AND r.run_id=:run
             """), {"tenant": owner, "thread": ref.thread_id, "run": ref.run_id})).mappings().one()
             effect = await reserve_ask_execution(
                 session, run, question=question, key=ref.workflow_id,

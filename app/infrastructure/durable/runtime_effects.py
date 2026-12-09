@@ -7,9 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.durable.execution_policy import (
-    choose_ask_execution_policy, execution_policy_from_payload,
-)
+from app.application.durable.execution_policy import choose_ask_execution_policy, execution_policy_from_payload
 from app.application.durable.plugin import DomainRejected, encoded
 from app.application.durable.tool_catalog import ToolPolicyError, check_payload
 from app.application.durable.tools import OWNER_ASK_SCOPES, aidrobe_catalog

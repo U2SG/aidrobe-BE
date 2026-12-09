@@ -3,8 +3,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import asdict, dataclass
+from typing import Any, Protocol
 from uuid import UUID
 
 
@@ -20,6 +20,9 @@ class AskExecutionPolicy:
     max_output_tokens_per_round: int
     timeout_seconds: float
     policy_version: str = "designer-agent-runtime/1"
+
+    def to_payload(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 _ask_execution_policy: ContextVar[AskExecutionPolicy | None] = ContextVar(

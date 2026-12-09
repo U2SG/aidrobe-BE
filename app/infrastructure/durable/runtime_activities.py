@@ -437,25 +437,26 @@ class RuntimeActivities:
             with (
                 tracer.start_as_current_span(
                     "durable.activity.aidrobe.ask", record_exception=False, set_status_on_exception=False,
-                    attributes={"durable.workflow_id": ref.workflow_id, "durable.tool_execution_id": str(execution),
-                                "durable.product": self.plugin.product_code},
+                    attributes={
+                        "durable.workflow_id": ref.workflow_id,
+                        "durable.tool_execution_id": str(execution),
+                        "durable.product": self.plugin.product_code,
+                        **({
+                            "llm.provider": execution_policy.provider,
+                            "llm.model": execution_policy.model,
+                            "llm.route_mode": execution_policy.route_mode,
+                            "llm.route_reason": execution_policy.route_reason,
+                            "llm.complexity_score": execution_policy.complexity_score,
+                            "llm.max_rounds": execution_policy.max_rounds,
+                            "llm.max_total_tokens": execution_policy.max_total_tokens,
+                            "llm.timeout_seconds": execution_policy.timeout_seconds,
+                        } if execution_policy is not None else {}),
+                    },
                 ),
                 provider_correlation(str(execution)),
                 provider_request_recording(recorder),
                 ask_execution_policy(execution_policy),
             ):
-                if execution_policy is not None:
-                    logger.info(
-                        "durable.ask.execution_policy",
-                        provider=execution_policy.provider,
-                        model=execution_policy.model,
-                        route_mode=execution_policy.route_mode,
-                        route_reason=execution_policy.route_reason,
-                        complexity_score=execution_policy.complexity_score,
-                        max_rounds=execution_policy.max_rounds,
-                        max_total_tokens=execution_policy.max_total_tokens,
-                        timeout_seconds=execution_policy.timeout_seconds,
-                    )
                 try:
                     async with session.begin_nested():
                         if recovered_answer is not None:
