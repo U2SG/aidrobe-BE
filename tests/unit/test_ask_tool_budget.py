@@ -52,7 +52,7 @@ async def test_over_budget_tool_response_is_not_executed(monkeypatch: pytest.Mon
         executed.append(name)
         return ToolResult({"items": []}, "searched")
 
-    async with ask_execution_policy(policy):
+    with ask_execution_policy(policy):
         result = await QwenLlm(settings).ask_with_tools(
             "Design session: test", "Find a suitable shoe.",
             [ToolSpec("search_wardrobe", "Search wardrobe", {"type": "object"})],
