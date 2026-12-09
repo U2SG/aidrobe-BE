@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.application.ask.butler import AskButler
+from app.application.ask.design_types import StylingConstraints
 from app.application.ports.weather import WeatherInfo
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -40,6 +41,7 @@ class Weather:
 
 async def build_butler(
     session: AsyncSession, weather: Weather | None, *, requested_date: date | None = TODAY,
+    question: str = "", design_constraints: StylingConstraints | None = None,
 ) -> AskButler:
     user_id = uuid.uuid4()
     session.add(User(id=user_id))
@@ -60,6 +62,7 @@ async def build_butler(
         session, user_id, items, today=TODAY, location="Home", weather=weather,
         lang="en", focused_item_id=None, excluded_ids=set(),
         context={"date": requested_date.isoformat()} if requested_date else None,
+        question=question, design_constraints=design_constraints,
     )
 
 
@@ -209,3 +212,30 @@ async def test_no_available_weather_preserves_honest_degradation(
     assert result.content["valid"] is True and result.content["weather_checked"] is False
     if weather is not None:
         assert weather.current_calls == []
+
+
+async def test_single_piece_scope_preserves_weather_and_wearability_validation(db_session: AsyncSession) -> None:
+    weather = Weather()
+    weather.forecasts["Home", TODAY] = reading("Home", 24)
+    butler = await build_butler(db_session, weather, question="只推荐一件上衣，不要推荐整套搭配")
+    assert butler.single_piece_only
+    assert {spec.name for spec in butler.registry.specs} == {"get_weather", "search_wardrobe"}
+    single_specs = {spec.name: spec for spec in butler.registry.specs}
+    assert single_specs["get_weather"].max_successful_calls == 1
+    assert single_specs["search_wardrobe"].max_successful_calls == 1
+    observed = await butler.registry.execute("get_weather", {"when": "today"})
+    assert observed.content["temperature_c"] == 24
+    assert (await butler.validate_outfit({"positions": [1, 2, 3]})).content["error"] == "single_piece_only"
+    approved = await butler.resolve_reply("item_advice", [1], tools_completed=True, focus_rejected=False)
+    assert approved is not None and len(approved) == 1 and approved[0].category == "top"
+    assert await butler.resolve_reply("item_advice", [1, 2], tools_completed=True, focus_rejected=False) is None
+    assert await butler.resolve_reply("outfit", [1, 2, 3], tools_completed=True, focus_rejected=False) is None
+    assert await butler.resolve_reply("general", [], tools_completed=True, focus_rejected=False) == []
+    # The same explicit wording never removes verification from an active design.
+    design = await build_butler(db_session, None, question="只推荐一件上衣",
+                                design_constraints=StylingConstraints())
+    assert not design.single_piece_only
+    assert {spec.name for spec in design.registry.specs} == {
+        "update_design_brief", "get_weather", "search_wardrobe", "validate_outfit",
+    }
+    assert all(spec.max_successful_calls is None for spec in design.registry.specs)

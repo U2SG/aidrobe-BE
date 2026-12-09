@@ -380,12 +380,21 @@ async def test_ledger_and_partition_reads_obey_tenant_scope_with_non_owner_role(
     # grants are rolled back with this transaction. No deployment role is used.
     async with factory() as db:
         async with db.begin():
+            for user in [owner, other]:
+                await set_tenant(db, user)
+                await db.execute(text("""
+                    INSERT INTO agent_provider_requests (
+                        tenant_id,request_attempt_id,run_id,tool_execution_id,provider,model,operation,status
+                    ) VALUES (:tenant,:attempt,'same',:execution,'openai','gpt-test','ask','dispatching')
+                """), {"tenant": user, "attempt": uuid4(), "execution": uuid4()})
             partition = await db.scalar(text("""
                 SELECT tableoid::regclass::text FROM agent_event_log WHERE tenant_id=:tenant AND thread_id='same'
             """), {"tenant": owner})
             assert partition in {f"agent_event_log_p{n:02}" for n in range(32)}
             await db.execute(text("CREATE ROLE durable_verification_reader NOLOGIN"))
-            await db.execute(text(f"GRANT SELECT ON agent_event_log,{partition} TO durable_verification_reader"))
+            await db.execute(text(
+                f"GRANT SELECT ON agent_event_log,{partition},agent_provider_requests TO durable_verification_reader",
+            ))
             await db.execute(text("SET LOCAL ROLE durable_verification_reader"))
             for table in ("agent_event_log", partition):
                 rows = text(f"SELECT tenant_id FROM {table} WHERE thread_id='same' AND run_id='same'")
@@ -394,6 +403,12 @@ async def test_ledger_and_partition_reads_obey_tenant_scope_with_non_owner_role(
                 for user in [owner, other]:
                     await set_tenant(db, user)
                     assert list(await db.scalars(rows)) == [user]
+            provider_rows = text("SELECT tenant_id FROM agent_provider_requests WHERE run_id='same'")
+            await db.execute(text("SELECT set_config('durable.tenant_id','',true)"))
+            assert not list(await db.scalars(provider_rows))
+            for user in [owner, other]:
+                await set_tenant(db, user)
+                assert list(await db.scalars(provider_rows)) == [user]
             await db.rollback()
 
 

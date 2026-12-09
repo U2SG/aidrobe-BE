@@ -527,6 +527,7 @@ def _build_system_prompt(
     structured: bool = False,
     recent_ref_positions: list[int] | None = None,
     butler: bool = False,
+    single_piece_only: bool = False,
 ) -> str:
     # BE#66 — compose the system prompt from the shared `llm_prompts` modules
     # (persona / preference rules / reasoning policy / response contract) instead
@@ -569,8 +570,8 @@ def _build_system_prompt(
             ),
             json.dumps(payload, ensure_ascii=False),
             reasoning_policy(lang),
-            ask_structured_contract(lang) if structured else None,
-            ask_butler_contract(lang) if butler else None,
+            ask_structured_contract(lang, single_piece_only=single_piece_only) if structured else None,
+            ask_butler_contract(lang, single_piece_only=single_piece_only) if butler else None,
         ]
     )
 
@@ -842,10 +843,21 @@ async def answer_question(
     settings = get_settings()
     if inspiration_only and inspiration_id is None:
         raise FriendlyException(error_codes.VALIDATION_ERROR, "An inspiration image is required for quick design", 422)
+    # expected_revision is an optimistic-concurrency token. Durable Ask
+    # supplies it for every continued conversation, including ordinary
+    # single-piece questions; it must never opt the user into designer mode.
+    # An existing persisted brief is detected below; new design intent must be
+    # explicit through design_mode, constraints, a base outfit or inspiration.
     design_requested = design_mode or any(
-        value is not None for value in (expected_revision, base_outfit_id, inspiration_id)
+        value is not None for value in (constraints, base_outfit_id, inspiration_id)
     )
-    if not settings.ENABLE_DESIGNER_SESSIONS and (expected_revision is not None or inspiration_id is not None):
+    if not settings.ENABLE_DESIGNER_SESSIONS and (
+        (design_mode and expected_revision is not None)
+        or constraints is not None
+        or base_outfit_id is not None
+        or inspiration_id is not None
+        or inspiration_only
+    ):
         raise FriendlyException(error_codes.FORBIDDEN, "Designer sessions are not enabled", 503)
     styling_service = StylingService(session, user_id)
     request_hash = fingerprint(
@@ -1192,6 +1204,7 @@ async def answer_question(
         structured=structured,
         recent_ref_positions=recent_positions,
         butler=butler is not None,
+        single_piece_only=butler is not None and butler.single_piece_only,
     )
     system_prompt += purchase_context.prompt()
     wear_feedback_revisions: list[int] = []
@@ -1275,8 +1288,20 @@ async def answer_question(
             )
         answer = LlmAnswer(response, 0)
     elif butler is not None and isinstance(llm, ToolCallingLlm):
+        composed_prompt = system_prompt + butler.prompt_context
+        prompt_state = conversation_context
+        logger.info(
+            "ask.prompt.composed",
+            system_chars=len(composed_prompt),
+            question_chars=len(prompt_question),
+            wardrobe_candidates=len(items),
+            recent_messages=len(prompt_state.get("recent_messages", [])),
+            has_summary=bool(prompt_state.get("summary")),
+            has_active_constraints=bool(prompt_state.get("active_constraints")),
+            scope="single_piece" if butler.single_piece_only else "standard",
+        )
         tool_answer = await llm.ask_with_tools(
-            system_prompt + butler.prompt_context,
+            composed_prompt,
             prompt_question,
             butler.registry.specs,
             butler.registry.execute,
@@ -1286,7 +1311,10 @@ async def answer_question(
         used_tools = tool_answer.used
         tool_trace = tool_answer.tool_trace
         failure_reason = tool_answer.failure_reason
-        logger.info("ask.tool_loop", rounds=tool_answer.rounds, tools=[u.tool for u in used_tools])
+        logger.info(
+            "ask.tool_loop", rounds=tool_answer.rounds, tools=[u.tool for u in used_tools],
+            provider_tokens=tool_answer.tokens_used, scope="single_piece" if butler.single_piece_only else "standard",
+        )
         answer = tool_answer
         tools_completed = bool(tool_answer.text)
         if not tools_completed:

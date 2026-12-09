@@ -1,9 +1,6 @@
-import asyncio
-import hashlib
-import json
 from collections.abc import AsyncGenerator, Sequence
 from time import monotonic
-from typing import Any, NoReturn
+from typing import Any
 
 import httpx
 import structlog
@@ -14,33 +11,20 @@ from app.application.ports.llm import (
     TextChunk,
     ToolAskAnswer,
     ToolExecutor,
-    ToolResult,
     ToolSpec,
-    ToolTrace,
-    ToolUse,
+)
+from app.application.ports.llm_context import (
+    ProviderRequestLedgerError,
+    record_provider_request_failed,
+    record_provider_request_started,
+    record_provider_response_received,
 )
 from app.config.settings import Settings
+from app.infrastructure.llm.request_context import provider_request_identity
 from app.infrastructure.llm.text_stream import http_text_stream
+from app.infrastructure.llm.tool_loop import _extract_total_tokens, run_ask_tool_loop
 
 logger = structlog.get_logger(__name__)
-_MAX_TOOL_CALLS_PER_ROUND = 4
-_MAX_TRACE_TEXT = 12_000
-_READ_ONLY_EVIDENCE_TOOLS = frozenset({"search_wardrobe", "get_weather"})
-
-
-def _trace_payload(value: Any) -> dict[str, Any]:
-    payload = value if isinstance(value, dict) else {"value": value}
-    try:
-        encoded = json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)
-    except ValueError:
-        return {"error": "tool payload is not finite JSON"}
-    if len(encoded) > _MAX_TRACE_TEXT:
-        return {"truncated": True, "preview": encoded[:_MAX_TRACE_TEXT]}
-    return dict(json.loads(encoded))
-
-
-def _reject_json_constant(value: str) -> NoReturn:
-    raise ValueError(f"Invalid JSON constant: {value}")
 
 
 def _thinking_off(model: str) -> dict[str, Any]:
@@ -49,6 +33,18 @@ def _thinking_off(model: str) -> dict[str, Any]:
     0.7 s with thinking off. Only sent to qwen3* so older models that don't
     know the parameter are unaffected."""
     return {"enable_thinking": False} if model.startswith("qwen3") else {}
+
+
+def _provider_request_id(response: httpx.Response | None, data: Any = None) -> str | None:
+    if response is not None:
+        value = response.headers.get("x-request-id")
+        if isinstance(value, str) and value:
+            return value[:256]
+    if isinstance(data, dict):
+        value = data.get("request_id") or data.get("id")
+        if isinstance(value, str) and value:
+            return value[:256]
+    return None
 
 
 class QwenLlm:
@@ -64,11 +60,13 @@ class QwenLlm:
         if not key:
             raise ProviderStreamError
         model = self.settings.QWEN_LLM_MODEL
+        identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
         return http_text_stream("chat", self.settings.QWEN_LLM_BASE_URL, key, {
             "model": model, "temperature": 0, "stream_options": {"include_usage": True},
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
             **_thinking_off(model),
-        }, self.settings.LLM_ASK_TIMEOUT_SECONDS)
+        }, self.settings.LLM_ASK_TIMEOUT_SECONDS, extra_headers=identity.headers,
+           provider="qwen", execution_id=identity.execution_id, model=model)
 
     async def polish_reason(self, prompt: str) -> str:
         payload = {
@@ -77,15 +75,40 @@ class QwenLlm:
             "temperature": 0.4,
             **_thinking_off(self.settings.QWEN_LLM_MODEL),
         }
-        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
-        async with httpx.AsyncClient(timeout=self.settings.LLM_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                self.settings.QWEN_LLM_BASE_URL,
-                headers=headers,
-                json=payload,
+        identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
+        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}", **identity.headers}
+        started = monotonic()
+        response: httpx.Response | None = None
+        try:
+            await record_provider_request_started(
+                identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                operation="polish_reason", client_request_id=identity.client_request_id,
             )
-            response.raise_for_status()
-        return str(response.json()["choices"][0]["message"]["content"])
+            async with httpx.AsyncClient(timeout=self.settings.LLM_TIMEOUT_SECONDS) as client:
+                response = await client.post(self.settings.QWEN_LLM_BASE_URL, headers=headers, json=payload)
+                response.raise_for_status()
+            data = response.json()
+            await record_provider_response_received(
+                identity.request_attempt_id, provider_request_id=_provider_request_id(response, data),
+                response_id=None, stored=False, http_status=response.status_code,
+                tokens_used=_extract_total_tokens(data),
+            )
+            logger.info(
+                "llm.provider_request_completed", provider="qwen", phase="polish_reason",
+                execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
+                model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
+            )
+            return str(data["choices"][0]["message"]["content"])
+        except ProviderRequestLedgerError:
+            raise
+        except Exception as exc:
+            await record_provider_request_failed(identity.request_attempt_id, error_type=type(exc).__name__)
+            logger.warning(
+                "qwen_llm_polish_failed", execution_id=identity.execution_id,
+                provider_request_id=_provider_request_id(response), error_type=type(exc).__name__,
+                duration_ms=round((monotonic() - started) * 1000),
+            )
+            raise
 
     async def ask(
         self, system_prompt: str, question: str, *, json_mode: bool = False
@@ -108,8 +131,16 @@ class QwenLlm:
         if json_mode:
             # OpenAI-compatible JSON mode — constrain output to a JSON object.
             payload["response_format"] = {"type": "json_object"}
-        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
+        identity = provider_request_identity("qwen", self.settings.QWEN_LLM_BASE_URL)
+        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}", **identity.headers}
+        started = monotonic()
+        response: httpx.Response | None = None
+        data: dict[str, Any] = {}
         try:
+            await record_provider_request_started(
+                identity.request_attempt_id, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+                operation="ask", client_request_id=identity.client_request_id,
+            )
             async with httpx.AsyncClient(
                 timeout=self.settings.LLM_ASK_TIMEOUT_SECONDS
             ) as client:
@@ -120,10 +151,28 @@ class QwenLlm:
                 )
                 response.raise_for_status()
             data = response.json()
+            tokens_used = _extract_total_tokens(data)
+            await record_provider_response_received(
+                identity.request_attempt_id, provider_request_id=_provider_request_id(response, data),
+                response_id=None, stored=False, http_status=response.status_code, tokens_used=tokens_used,
+            )
+            logger.info(
+                "llm.provider_request_completed", provider="qwen", phase="ask",
+                execution_id=identity.execution_id, provider_request_id=_provider_request_id(response, data),
+                model=self.settings.QWEN_LLM_MODEL, duration_ms=round((monotonic() - started) * 1000),
+                tokens_used=tokens_used,
+            )
             text = str(data["choices"][0]["message"]["content"])
-            return LlmAnswer(text=text, tokens_used=_extract_total_tokens(data))
+            return LlmAnswer(text=text, tokens_used=tokens_used)
+        except ProviderRequestLedgerError:
+            raise
         except Exception as exc:
-            logger.warning("qwen_llm_ask_failed", error=str(exc))
+            await record_provider_request_failed(identity.request_attempt_id, error_type=type(exc).__name__)
+            logger.warning(
+                "qwen_llm_ask_failed", execution_id=identity.execution_id,
+                provider_request_id=_provider_request_id(response, data), error_type=type(exc).__name__,
+                duration_ms=round((monotonic() - started) * 1000),
+            )
             return LlmAnswer(text="", tokens_used=0)
 
 
@@ -137,199 +186,11 @@ class QwenLlm:
         json_mode: bool = False,
         max_rounds: int = 5,
     ) -> ToolAskAnswer:
-        """OpenAI-compatible tool loop. The model may call tools for up to
-        `max_rounds - 1` rounds, with one repair round for a rejected design.
-        The final round sets tool_choice=none. After design verification it
-        has its own provider deadline."""
-        if not self.settings.QWEN_API_KEY:
-            return ToolAskAnswer(text="", tokens_used=0)
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": question},
-        ]
-        tool_defs: list[dict[str, Any]] = [
-            {
-                "type": "function",
-                "function": {"name": t.name, "description": t.description, "parameters": dict(t.parameters)},
-            }
-            for t in tools
-        ]
-        setup_tool = next((tool.name for tool in tools if tool.stage == "setup"), None)
-        verification_tool = next((tool.name for tool in tools if tool.stage == "verification"), None)
-        outfit_check = next((tool.name for tool in tools if tool.name == "validate_outfit"), None)
-        evidence_tools = {tool.name for tool in tools if tool.stage is None} & _READ_ONLY_EVIDENCE_TOOLS
-        tool_timeout = self.settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
-        if verification_tool is not None:
-            tool_timeout += self.settings.LLM_ASK_TIMEOUT_SECONDS
-        setup_done = setup_tool is None
-        verified = False
-        headers = {"Authorization": f"Bearer {self.settings.QWEN_API_KEY}"}
-        used: list[ToolUse] = []
-        trace: list[ToolTrace] = []
-        tokens = 0
-        rounds = 0
-        round_limit = max_rounds
-        phase = "provider"
-        evidence_seen: set[tuple[str, bytes]] = set()
-        read_calls = 0
-        cache_hits = 0
-        no_progress_stop = False
-        last_check_only = False
-        repair_used = False
-        try:
-            async with (
-                asyncio.timeout(tool_timeout) as deadline,
-                httpx.AsyncClient(timeout=self.settings.LLM_ASK_TIMEOUT_SECONDS) as client,
-            ):
-                while True:
-                    rounds += 1
-                    final = rounds >= round_limit or not tool_defs or verified
-                    if verified:
-                        deadline.reschedule(asyncio.get_running_loop().time() + self.settings.LLM_ASK_TIMEOUT_SECONDS)
-                    required_tool = None
-                    if not final:
-                        if not setup_done:
-                            required_tool = setup_tool
-                        elif rounds == round_limit - 1:
-                            required_tool = verification_tool or (outfit_check if last_check_only else None)
-                    payload: dict[str, Any] = {
-                        "model": self.settings.QWEN_LLM_MODEL,
-                        "messages": messages,
-                        "temperature": 0.2 if verified else 0.8,
-                        **_thinking_off(self.settings.QWEN_LLM_MODEL),
-                    }
-                    if tool_defs:
-                        payload["tools"] = (
-                            [tool for tool in tool_defs if tool["function"]["name"] == required_tool]
-                            if required_tool is not None else tool_defs
-                        )
-                        if final:
-                            payload["tool_choice"] = "none"
-                        elif required_tool is not None and required_tool == verification_tool:
-                            payload["tool_choice"] = {"type": "function", "function": {"name": required_tool}}
-                        else:
-                            payload["tool_choice"] = "auto"
-                    if json_mode:
-                        payload["response_format"] = {"type": "json_object"}
-                    response = await client.post(self.settings.QWEN_LLM_BASE_URL, headers=headers, json=payload)
-                    response.raise_for_status()
-                    data = response.json()
-                    tokens += _extract_total_tokens(data)
-                    message = data["choices"][0]["message"]
-                    calls = message.get("tool_calls") or []
-                    if final or not calls:
-                        return ToolAskAnswer(
-                            text=str(message.get("content") or ""), tokens_used=tokens, used=used,
-                            rounds=rounds, tool_trace=trace,
-                        )
-                    calls = calls[:_MAX_TOOL_CALLS_PER_ROUND]
-                    messages.append(
-                        {"role": "assistant", "content": message.get("content") or "", "tool_calls": calls}
-                    )
-                    validation_failed = False
-                    only_successful_reads = bool(calls)
-                    new_evidence = False
-                    for call in calls:
-                        function = call.get("function") or {}
-                        name = str(function.get("name") or "")
-                        started = monotonic()
-                        result = ToolResult({"error": "tool execution interrupted"}, "")
-                        try:
-                            arguments = json.loads(
-                                function.get("arguments") or "{}", parse_constant=_reject_json_constant,
-                            )
-                        except (TypeError, ValueError):
-                            arguments = None
-                        try:
-                            if not isinstance(arguments, dict):
-                                result = ToolResult({"error": "tool arguments must be a JSON object"}, "")
-                            elif required_tool is not None and name != required_tool:
-                                result = ToolResult({"error": f"only {required_tool} is available now"}, "")
-                            else:
-                                phase = "tool"
-                                result = await execute(name, arguments)
-                        finally:
-                            content = _trace_payload(result.content)
-                            failed = bool(content.get("error")) or (
-                                isinstance(result.content, dict) and result.content.get("valid") is False
-                            )
-                            trace.append(ToolTrace(
-                                tool=name[:80], arguments=_trace_payload(arguments), result=content,
-                                status="error" if failed else "success",
-                                duration_ms=max(0, round((monotonic() - started) * 1000)),
-                            ))
-                        if not failed and isinstance(result.content, dict):
-                            if name == setup_tool and result.content.get("updated") is True:
-                                setup_done = True
-                                verified = False
-                                evidence_seen.clear()
-                            elif name == verification_tool and result.content.get("valid") is True:
-                                verified = True
-                        elif name == verification_tool and isinstance(result.content, dict):
-                            validation_failed |= result.content.get("valid") is False
-                        if name in evidence_tools:
-                            read_calls += 1
-                            cache_hits += int(result.cache_hit)
-                        if name in evidence_tools and not failed:
-                            # Hash complete successful results, not truncated traces or
-                            # provider call IDs. Different filters can yield the same evidence.
-                            evidence = json.dumps(result.content, ensure_ascii=False, default=str,
-                                                  allow_nan=False, sort_keys=True, separators=(",", ":"))
-                            fingerprint = (name, hashlib.sha256(evidence.encode()).digest())
-                            new_evidence |= fingerprint not in evidence_seen
-                            evidence_seen.add(fingerprint)
-                        else:
-                            only_successful_reads = False
-                        if result.summary and not failed:
-                            use = ToolUse(tool=name, summary=result.summary)
-                            if not result.cache_hit or use not in used:
-                                used.append(use)
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.get("id", ""),
-                                "content": json.dumps(result.content, ensure_ascii=False, default=str, allow_nan=False),
-                            }
-                        )
-                        phase = "provider"
-                    if (validation_failed and verification_tool is not None and not verified
-                            and rounds == round_limit - 1 and not repair_used):
-                        # A rejected mandatory verification still gets its original
-                        # one bounded repair opportunity after shortening the read loop.
-                        round_limit += 1
-                        repair_used = True
-                    if only_successful_reads and not new_evidence and setup_done and not verified:
-                        # The model got valid replies but learned nothing new. Reserve
-                        # one check (mandatory for designs, optional otherwise) if
-                        # budget remains, then finish without tools. Domain validation
-                        # still suppresses any unverified complete outfit.
-                        no_progress_stop = True
-                        if (verification_tool or outfit_check) and rounds + 1 < round_limit:
-                            last_check_only = True
-                            round_limit = min(round_limit, rounds + 2)
-                        else:
-                            round_limit = min(round_limit, rounds + 1)
-        except Exception as exc:
-            logger.warning("qwen_llm_ask_with_tools_failed", error_type=type(exc).__name__, rounds=rounds)
-            reason = "provider_error" if phase == "provider" else "tool_error"
-            if isinstance(exc, TimeoutError):
-                reason = "deadline_exceeded"
-            elif isinstance(exc, httpx.TimeoutException):
-                reason = "provider_timeout" if phase == "provider" else "tool_timeout"
-            return ToolAskAnswer(
-                text="", tokens_used=tokens, used=used, rounds=rounds, tool_trace=trace, failure_reason=reason,
-            )
-        finally:
-            # Counters only: no user content, filter values, provider payloads or credentials.
-            logger.info("ask.tool_loop.evidence", rounds=rounds, read_calls=read_calls,
-                        cache_hits=cache_hits, unique_evidence=len(evidence_seen),
-                        stopped_for_no_progress=no_progress_stop)
-
-
-def _extract_total_tokens(data: dict[str, Any]) -> int:
-    usage = data.get("usage")
-    if isinstance(usage, dict):
-        total = usage.get("total_tokens")
-        if isinstance(total, int):
-            return total
-    return 0
+        return await run_ask_tool_loop(
+            system_prompt, question, tools, execute,
+            settings=self.settings, provider="qwen", model=self.settings.QWEN_LLM_MODEL,
+            url=self.settings.QWEN_LLM_BASE_URL, api_key=self.settings.QWEN_API_KEY or "",
+            logger=logger, provider_request_id=_provider_request_id,
+            extra_payload=_thinking_off(self.settings.QWEN_LLM_MODEL),
+            json_mode=json_mode, max_rounds=max_rounds,
+        )

@@ -12,3 +12,20 @@
 | 补偿 | 调用方显式请求撤销，先持久化补偿意图。只调用注册的可逆函数。一次补偿的确认丢失后查询实际状态 | 领域收据和原始版本。修改过的计划、不可逆费用、无法确定的调用保留供核对 |
 
 Ask 自身写入和可能发生的模型计费作为一个不可自动撤销的操作。校验失败前已确认的领域结果仍可展示。内置日历 Tool 对本次新建且仍符合原始版本的计划执行领域已有的软取消。日期唯一键继续占用，已有日历编辑接口可按原计划 ID 重新启用。Tool Gateway 目前是可信后端接口，未开放通用客户端工具执行端点。0068 将每个已接受的调用绑定至唯一效果。另一个 Run 可以复用业务键并读取原收据，补偿权限仍属于原始 Run。试穿使用产品 job 的效果日志，可以独立于任何 AG-UI Run 存在。
+
+## 2026-12-08 · Durable Ask Provider Response Recovery
+
+**决策：** OpenAI Durable Ask 显式设置 `store=true`，允许在已持久化 Response ID 的情况下取回原响应。实时叙述流仍保持 `store=false`。
+
+实现边界：
+
+1. `agent_provider_requests`（迁移 0069）独立记录 Durable Ask 决策上下文中的模型 HTTP attempt；保存请求模型与 Provider 响应返回的实际模型 ID、request IDs、Response ID、状态和 Token 用量等元数据，不保存 Prompt 或响应正文。实时叙述流使用 `store=false`，只保留关联诊断日志，不进入可恢复响应账本。
+2. Provider request ledger 独立于领域事务提交，确保领域事务回滚或 Worker 崩溃后仍保留已收到的 Response ID。
+3. 应用层使用可选的 `LlmResponseRetrievalPort`。Runtime 依据原请求账本中的 Provider 选择 Retrieval Adapter，而不是依据当前生成 Provider；当前只有 OpenAI Adapter 实现该能力。
+4. Retrieve 必须校验 Response ID、完成状态、存储标志、Provider 初次响应返回的实际模型 ID 及非空输出。请求模型别名与实际模型 ID 分开记录。取回结果仍必须经过原 Aidrobe Ask 领域校验、衣物归属、Revision 和领域提交。
+5. `retrieved` 与 `consumed` 分开：GET 成功后独立记为 retrieved；领域提交成功后才记为 consumed。若两者之间再次崩溃，可以重复 GET 同一 Response ID，但绝不重新生成模型答案。
+6. 没有 Response ID、Provider 不支持检索、响应不可访问或校验失败时，继续按 `effect_unknown / manual_review` 处理，不盲目重放。
+
+Qwen DashScope Chat 目前不具备等价的原始响应 Retrieve 路径。未来 Provider 可实现相同的 Retrieval Port，不改变 Durable Run、领域验证或提交语义。
+
+运维 inspector 增加 Provider request 只读视图，按 Thread 展示 Provider、请求模型、响应模型、操作阶段、状态、Token、HTTP 状态、request IDs、Response ID 和关键时间；不展示 Prompt、工具参数或响应正文。该视图继续受 tenant RLS 和单次读取行数上限约束。

@@ -19,7 +19,7 @@ from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable import runtime_activities
 from app.infrastructure.durable.control import admit, cancel
-from app.infrastructure.durable.ledger import PendingEvent, append
+from app.infrastructure.durable.ledger import PendingEvent, append, set_tenant
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.durable.runtime_commands import dispatch_command
 from app.infrastructure.durable.runtime_effects import reserve_tool_execution
@@ -527,8 +527,43 @@ async def test_thread_inspector_keeps_payloads_private_and_checks_reads(postgres
             await append(session, owner, ref.thread_id, PendingEvent(ref.run_id, {
                 "type": "TEXT_MESSAGE_START", "messageId": "private-sentinel-543", "role": "assistant",
             }))
+            run = await runtime_activities._run(session, ref)
+            effect = await reserve_tool_execution(
+                session, run, ASK_TOOL, call_id="inspect", key="inspect-key",
+                args_hash=digest({"question": "What can I wear?"}),
+            )
+            await session.execute(text("""
+                UPDATE agent_tool_executions SET status='in_flight',attempt=1,
+                    reconciliation_status='delivery_unknown',last_error='delivery_unknown'
+                WHERE tenant_id=:owner AND tool_execution_id=:execution
+            """), {"owner": owner, "execution": effect["tool_execution_id"]})
+            await set_tenant(session, owner)
+            await session.execute(text("""
+                INSERT INTO agent_provider_requests (
+                    tenant_id,request_attempt_id,run_id,tool_execution_id,provider,model,response_model,
+                    operation,status,client_request_id,provider_request_id,response_id,stored,http_status,tokens_used
+                ) VALUES (
+                    :tenant,:attempt,:run,:execution,'openai','gpt-5.2','gpt-5.2-2026-12-01',
+                    'ask','response_received','cli-inspector-123','req-inspector-123',
+                    'resp-inspector-123',true,200,42
+                )
+            """), {
+                "tenant": owner, "attempt": uuid4(), "run": ref.run_id,
+                "execution": effect["tool_execution_id"],
+            })
         report = await inspect(factory, owner, ref.thread_id, 1, 1, True)
         assert report["events"][0]["verified"] is True
+        assert report["tools"][0]["status"] == "in_flight"
+        assert report["tools"][0]["reconciliation"] == "delivery_unknown"
+        assert len(report["provider_requests"]) == 1
+        provider_request = report["provider_requests"][0]
+        assert provider_request["provider"] == "openai"
+        assert provider_request["model"] == "gpt-5.2"
+        assert provider_request["response_model"] == "gpt-5.2-2026-12-01"
+        assert provider_request["status"] == "response_received"
+        assert provider_request["tokens_used"] == 42
+        assert provider_request["provider_request_id"] == "req-inspector-123"
+        assert provider_request["response_id"] == "resp-inspector-123"
         assert "private-sentinel-543" not in json.dumps(report)
         assert report["events"][0]["run"] != ref.run_id
         assert report["runs"][0]["recorded_cost_microunits"] is None

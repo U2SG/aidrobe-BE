@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.config.settings import Settings
 from app.infrastructure.llm.qwen_llm import QwenLlm
+from app.infrastructure.llm.tool_loop import _extract_usage
 
 WEATHER = ToolSpec(
     name="get_weather",
@@ -35,6 +37,7 @@ VALIDATION = ToolSpec(
     stage="verification",
 )
 DESIGN_TOOLS = [BRIEF, WEATHER, SEARCH, VALIDATION]
+OPTIONAL_VALIDATION = replace(VALIDATION, stage=None)
 
 
 def _llm() -> QwenLlm:
@@ -133,7 +136,8 @@ async def test_registry_reports_unknown_and_failing_tools_to_the_model() -> None
     registry = ToolRegistry([AskTool(spec=WEATHER, handler=boom)])
 
     assert (await registry.execute("nope", {})).content == {"error": "unknown tool nope"}
-    assert (await registry.execute("get_weather", {})).content == {"error": "tool failed"}
+    assert (await registry.execute("get_weather", {})).content == {"error": "tool_input_invalid"}
+    assert (await registry.execute("get_weather", {"day": "today"})).content == {"error": "tool failed"}
     assert [s.name for s in registry.specs] == ["get_weather"]
     assert not ToolRegistry()
 
@@ -304,7 +308,7 @@ async def test_invalid_outfit_without_error_text_is_still_a_failed_trace(monkeyp
     async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         return ToolResult({"valid": False, "missing_categories": ["shoes"]}, "")
 
-    answer = await _llm().ask_with_tools("sys", "q", [WEATHER], execute)
+    answer = await _llm().ask_with_tools("sys", "q", [WEATHER, OPTIONAL_VALIDATION], execute)
     assert answer.used == []
     assert answer.tool_trace[0].status == "error"
     assert answer.tool_trace[0].result["missing_categories"] == ["shoes"]
@@ -335,7 +339,300 @@ async def test_trace_is_bounded_without_losing_failed_status(monkeypatch) -> Non
     async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         return ToolResult({"valid": False, "detail": "x" * 20_000}, "")
 
-    answer = await _llm().ask_with_tools("sys", "q", [WEATHER], execute)
+    answer = await _llm().ask_with_tools("sys", "q", [WEATHER, OPTIONAL_VALIDATION], execute)
     assert answer.tool_trace[0].status == "error"
     assert answer.tool_trace[0].result["truncated"] is True
     assert len(answer.tool_trace[0].result["preview"]) == 12_000
+
+
+async def test_single_piece_tools_complete_in_three_provider_calls(monkeypatch) -> None:
+    # Script the observed inefficient five-round pattern, then the scoped path
+    # using the same evidence and final answer. These are mock token values.
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})
+    weather = _reply(calls=[_call("get_weather", {"day": "today"})], tokens=100)
+    search = _reply(calls=[_call("search_wardrobe", {"category": "top"})], tokens=120)
+    invalid = _reply(calls=[_call("validate_outfit", {"positions": [1]})], tokens=110)
+    finish = _reply(final, tokens=140)
+    # Use a fresh transport per run; _route wraps httpx.AsyncClient.
+    original_client = httpx.AsyncClient
+    _route(monkeypatch, [weather, invalid, search, invalid, finish], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        if name == "validate_outfit":
+            return ToolResult({"error": "tool_input_invalid"}, "")
+        return ToolResult({"temperature_c": 28} if name == "get_weather" else {"positions": [1]}, name)
+
+    baseline = await _llm().ask_with_tools("standard", "q", [WEATHER, SEARCH, OPTIONAL_VALIDATION], execute)
+    assert baseline.text == final and baseline.rounds == 5 and baseline.tokens_used == 580
+    assert executed == ["get_weather", "validate_outfit", "search_wardrobe", "validate_outfit"]
+
+    monkeypatch.setattr(httpx, "AsyncClient", original_client)
+    seen.clear()
+    executed.clear()
+    _route(monkeypatch, [weather, search, finish], seen)
+    answer = await _llm().ask_with_tools("single piece only", "只推荐一件上衣", [WEATHER, SEARCH], execute)
+    assert executed == ["get_weather", "search_wardrobe"]
+    assert answer.text == baseline.text and answer.rounds == 3 and answer.tokens_used == 360
+    assert all(_offered_names(payload) == {"get_weather", "search_wardrobe"} for payload in seen)
+
+
+async def test_unavailable_tool_is_never_executed_and_repeat_shortens_loop(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    invalid = _reply(calls=[_call("validate_outfit", {"positions": [1]})])
+    _route(monkeypatch, [invalid, invalid, _reply("只推荐衬衫")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("unadvertised tool must not reach executor")
+
+    answer = await _llm().ask_with_tools("single piece only", "q", [WEATHER, SEARCH], execute)
+    assert answer.rounds == 3 and answer.tokens_used == 30
+    assert answer.text == "只推荐衬衫" and not answer.used
+    assert [entry.result for entry in answer.tool_trace] == [
+        {"error": "tool_not_available"}, {"error": "tool_not_available"},
+    ]
+    assert seen[-1]["tool_choice"] == "none"
+
+
+async def test_first_unavailable_tool_does_not_skip_needed_weather(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("validate_outfit", {"positions": [1]})]),
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+        _reply("穿衬衫"),
+    ], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 28}, "天气")
+
+    answer = await _llm().ask_with_tools("single piece only", "q", [WEATHER], execute)
+    assert executed == ["get_weather"]
+    assert answer.rounds == 3 and answer.text == "穿衬衫"
+    assert answer.tool_trace[0].result == {"error": "tool_not_available"}
+
+
+async def test_read_only_lane_finishes_when_repeat_adds_no_evidence(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    weather = _reply(calls=[_call("get_weather", {"day": "today"})])
+    _route(monkeypatch, [weather, weather, _reply("穿白衬衫")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        return ToolResult({"temperature_c": 28}, "天气")
+
+    answer = await _llm().ask_with_tools("single piece only", "q", [WEATHER, SEARCH], execute)
+    assert answer.rounds == 3 and answer.text == "穿白衬衫"
+    assert seen[-1]["tool_choice"] == "none"
+    assert len(answer.tool_trace) == 2
+
+
+async def test_malformed_final_json_repairs_once_without_reexecuting_tools(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})
+    _route(monkeypatch, [
+        _reply(calls=[_call("get_weather", {"day": "today"})], tokens=100),
+        _reply("穿白衬衫。", tokens=120),
+        _reply(final, tokens=140),
+    ], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 28}, "天气")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER, SEARCH], execute, json_mode=True)
+    assert result.text == final and result.failure_reason is None
+    assert executed == ["get_weather"]
+    assert result.rounds == 3 and result.tokens_used == 360
+    assert seen[-1]["tool_choice"] == "none"
+    assert seen[-1]["temperature"] == 0
+    assert seen[-1]["messages"][1]["content"] == "q"
+    assert seen[-1]["messages"][-1]["role"] == "tool"
+    assert seen[-1]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.parametrize("bad", [
+    "not JSON", "{}", '{"answer":"", "reply_kind":"general", "referenced_items":[]}',
+    '{"answer":"ok","reply_kind":"bad","referenced_items":[]}',
+    '{"answer":"ok","reply_kind":"item_advice","referenced_items":["1"]}',
+])
+async def test_invalid_final_repair_remains_fail_closed(monkeypatch, bad: str) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [_reply(bad), _reply(bad)], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("format repair must not execute tools")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True)
+    assert result.text == "{}" and result.failure_reason == "invalid_output"
+    assert result.rounds == 2 and result.tokens_used == 20
+    assert seen[-1]["tool_choice"] == "none"
+
+
+async def test_json_repair_respects_round_limit(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [_reply("invalid")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("must not execute")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True, max_rounds=1)
+    assert result.text == "{}" and result.failure_reason == "invalid_output"
+    assert result.rounds == 1 and len(seen) == 1
+
+
+async def test_exact_fenced_json_envelope_does_not_need_extra_model_call(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})
+    _route(monkeypatch, [_reply("\x60\x60\x60json\n" + final + "\n\x60\x60\x60")], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("must not execute")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True)
+    assert result.text == final and result.rounds == 1
+
+
+async def test_json_repair_ignores_provider_tool_call_when_tools_are_disabled(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply("invalid"),
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+    ], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        raise AssertionError("disabled tools must never execute during repair")
+
+    result = await _llm().ask_with_tools("sys", "q", [WEATHER], execute, json_mode=True)
+    assert result.text == "{}" and result.failure_reason == "invalid_output"
+    assert result.rounds == 2 and result.tokens_used == 20 and result.tool_trace == []
+    assert seen[-1]["tool_choice"] == "none"
+
+async def test_single_piece_weather_tool_is_removed_after_first_success(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("get_weather", {"day": "today"})], tokens=100),
+        _reply("穿白衬衫。", tokens=120),
+    ], seen)
+    executed: list[str] = []
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 27}, "天气")
+
+    weather_once = replace(WEATHER, max_successful_calls=1)
+    result = await _llm().ask_with_tools("single-piece contract", "只推荐一件上衣",
+                                         [weather_once, SEARCH], execute)
+    assert result.text == "穿白衬衫。" and result.rounds == 2
+    assert result.tokens_used == 220 and executed == ["get_weather"]
+    assert _offered_names(seen[0]) == {"get_weather", "search_wardrobe"}
+    assert _offered_names(seen[1]) == {"search_wardrobe"}
+    assert seen[1]["tool_choice"] == "auto"
+
+
+async def test_single_piece_wardrobe_search_is_removed_after_first_success(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("search_wardrobe", {"category": "top"})], tokens=100),
+        _reply("推荐白色上衣。", tokens=120),
+    ], seen)
+    executed: list[str] = []
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"items": [{"position": 1, "category": "top"}]}, "找到一件上衣")
+
+    search_once = replace(SEARCH, max_successful_calls=1)
+    result = await _llm().ask_with_tools("single-piece contract", "只推荐一件上衣",
+                                         [WEATHER, search_once], execute)
+    assert result.text == "推荐白色上衣。" and result.rounds == 2
+    assert result.tokens_used == 220 and executed == ["search_wardrobe"]
+    assert _offered_names(seen[0]) == {"get_weather", "search_wardrobe"}
+    assert _offered_names(seen[1]) == {"get_weather"}
+
+
+async def test_failed_search_does_not_consume_successful_call_budget(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("search_wardrobe", {"category": "top"})]),
+        _reply(calls=[_call("search_wardrobe", {"category": "top", "text": "white"})]),
+        _reply("没有找到合适的单品。"),
+    ], seen)
+    attempts = 0
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return ToolResult({"error": "temporary read failure"}, "")
+        return ToolResult({"items": [{"position": 1, "category": "top"}]}, "找到一件上衣")
+
+    result = await _llm().ask_with_tools(
+        "single-piece contract", "只推荐一件上衣",
+        [replace(SEARCH, max_successful_calls=1)], execute,
+    )
+    assert attempts == 2 and result.rounds == 3
+    assert _offered_names(seen[1]) == {"search_wardrobe"}
+
+
+async def test_failed_weather_does_not_consume_successful_call_budget(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+        _reply(calls=[_call("get_weather", {"day": "today"})]),
+        _reply("穿衬衫。"),
+    ], seen)
+    attempts = 0
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return ToolResult({"error": "weather unavailable"}, "")
+        return ToolResult({"temperature_c": 27}, "天气")
+
+    result = await _llm().ask_with_tools(
+        "single-piece contract", "只推荐一件上衣",
+        [replace(WEATHER, max_successful_calls=1)], execute,
+    )
+    assert attempts == 2 and result.text == "穿衬衫。" and result.rounds == 3
+    assert _offered_names(seen[1]) == {"get_weather"}
+
+
+async def test_duplicate_weather_calls_in_one_provider_round_execute_only_once(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _reply(calls=[
+            _call("get_weather", {"day": "today"}, "weather-1"),
+            _call("get_weather", {"day": "now"}, "weather-2"),
+        ]),
+        _reply("穿衬衫。"),
+    ], seen)
+    executed: list[str] = []
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        return ToolResult({"temperature_c": 27}, "天气")
+
+    result = await _llm().ask_with_tools(
+        "single-piece contract", "只推荐一件上衣",
+        [replace(WEATHER, max_successful_calls=1)], execute,
+    )
+    assert executed == ["get_weather"] and result.rounds == 2
+    assert result.tool_trace[1].result["error"] == "tool_call_limit_reached"
+    assert result.tool_trace[1].status == "error"
+    assert json.loads(seen[1]["messages"][-1]["content"])["error"] == "tool_call_limit_reached"
+
+
+@pytest.mark.parametrize("usage,expected", [
+    ({"total_tokens": 12, "prompt_tokens": 9, "completion_tokens": 3}, (12, 9, 3)),
+    ({"prompt_tokens": 8, "completion_tokens": 2}, (10, 8, 2)),
+    ({"total_tokens": 7, "prompt_tokens": -1, "completion_tokens": 0}, (7, 0, 0)),
+    (None, (0, 0, 0)),
+])
+def test_provider_usage_is_split_without_guessing_missing_counts(usage, expected) -> None:
+    assert _extract_usage({"usage": usage}) == expected
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_tool_call_limit_must_be_a_positive_integer(limit) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        replace(WEATHER, max_successful_calls=limit)

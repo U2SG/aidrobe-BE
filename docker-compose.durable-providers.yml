@@ -10,11 +10,13 @@ services:
       ENABLE_ASK_TOOLS: "true"
       ENABLE_ASK_STRUCTURED_OUTPUT: "true"
       ENABLE_ASK_CONVERSATIONS: "true"
+      ENABLE_PREFERENCE_MEMORY: "true"
       ENABLE_DESIGNER_SESSIONS: "true"
       WEATHER_PROVIDER: qweather
       QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
       ENABLE_COST_GUARD: "true"
       LLM_DAILY_TOKEN_LIMIT: "50000"
+      LLM_ASK_UNLIMITED_DEV: "true" # Isolated loopback provider acceptance only.
       LLM_ASK_TIMEOUT_SECONDS: "30"
   durable-worker:
     env_file:
@@ -26,9 +28,11 @@ services:
       ENABLE_ASK_TOOLS: "true"
       ENABLE_ASK_STRUCTURED_OUTPUT: "true"
       ENABLE_ASK_CONVERSATIONS: "true"
+      ENABLE_PREFERENCE_MEMORY: "true"
       ENABLE_DESIGNER_SESSIONS: "true"
       WEATHER_PROVIDER: qweather
       QWEATHER_BASE_URL: https://qa6turcuyg.re.qweatherapi.com
       ENABLE_COST_GUARD: "true"
       LLM_DAILY_TOKEN_LIMIT: "50000"
+      LLM_ASK_UNLIMITED_DEV: "true" # Isolated loopback provider acceptance only.
       LLM_ASK_TIMEOUT_SECONDS: "30"

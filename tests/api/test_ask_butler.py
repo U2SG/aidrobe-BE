@@ -286,3 +286,217 @@ async def test_refocusing_a_previously_rejected_piece_takes_effect_this_turn(
         AskConversationState.conversation_id == conversation_id,
     ))
     assert state is not None and str(item_id) not in (state.rejected_item_ids or [])
+
+
+@pytest.mark.parametrize("reply_kind, count, expected_count", [
+    ("item_advice", 1, 1),
+    ("item_advice", 2, 0),
+    ("outfit", 1, 0),
+])
+async def test_explicit_single_piece_ask_scopes_tools_and_references(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, reply_kind: str, count: int, expected_count: int,
+) -> None:
+    owner = User(id=uuid.uuid4())
+    db_session.add(owner)
+    await db_session.flush()
+    db_session.add(UserSettings(user_id=owner.id, timezone="UTC", location="Shanghai"))
+    items = [
+        WardrobeItem(user_id=owner.id, title=category, category=category, color_main="black")
+        for category in ("top", "bottom", "shoes")
+    ]
+    db_session.add_all(items)
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+    # Durable Run always carries the conversation's optimistic-concurrency
+    # revision, even when this is an ordinary Ask rather than a design session.
+    from app.infrastructure.persistence.repositories.ask_conversation_repo import (
+        SqlAlchemyAskConversationRepository,
+    )
+    conversation = await SqlAlchemyAskConversationRepository(db_session).create_conversation(
+        user_id=owner.id, title="ordinary Ask with a durable revision",
+    )
+    await db_session.commit()
+    await db_session.bind.commit()
+
+    settings = Settings(
+        APP_ENV="dev", ENABLE_ASK_AIDROBE=True, ENABLE_ASK_TOOLS=True,
+        ENABLE_ASK_STRUCTURED_OUTPUT=True, ENABLE_ASK_CONVERSATIONS=True,
+    )
+    monkeypatch.setattr(ask_router, "get_settings", lambda: settings)
+    monkeypatch.setattr(ask_router.ask_uc, "get_settings", lambda: settings)
+    weather = _Weather()
+
+    class SinglePiece:
+        async def ask_with_tools(
+            self, system_prompt: str, question: str, tools: Sequence[ToolSpec], execute: ToolExecutor,
+            *, json_mode: bool, max_rounds: int,
+        ) -> ToolAskAnswer:
+            assert json_mode
+            assert {tool.name for tool in tools} == {"get_weather", "search_wardrobe"}
+            assert "本轮只推荐一件真实可穿的衣物" in system_prompt
+            assert "validate_outfit" not in system_prompt
+            forecast = await execute("get_weather", {"when": "tomorrow"})
+            tops = await execute("search_wardrobe", {"category": "top"})
+            assert len(tops.content["items"]) == 1
+            position = tops.content["items"][0]["position"]
+            other_position = 2 if position != 2 else 3
+            refs = [position] if count == 1 else [position, other_position]
+            return ToolAskAnswer(
+                text=json.dumps({
+                    "answer": "推荐黑色上衣。", "reply_kind": reply_kind, "referenced_items": refs,
+                }, ensure_ascii=False),
+                tokens_used=123, rounds=3,
+                used=[ToolUse("get_weather", forecast.summary), ToolUse("search_wardrobe", tops.summary)],
+                tool_trace=[ToolTrace(
+                    tool="get_weather", arguments={"when": "tomorrow"}, result=forecast.content,
+                    status="success", duration_ms=7,
+                )],
+            )
+
+    app = FastAPI()
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    app.dependency_overrides[llm_service] = lambda: SinglePiece()
+    app.dependency_overrides[ask_router._ask_weather_service] = lambda: weather
+    app.include_router(ask_router.router)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/v1/ask", headers={"X-User-Id": str(owner.id)}, json={
+            "question": "结合明天天气，只推荐一件上衣，不要推荐整套搭配",
+            "conversation_id": str(conversation.id),
+            "expected_revision": 0,
+        })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["conversation_id"] == str(conversation.id)
+    assert body.get("design_brief") is None and body.get("styling") is None
+    assert len(body["item_refs"]) == expected_count
+    if expected_count:
+        assert body["item_refs"] == [str(items[0].id)]
+    assert len(body["weather_contexts"]) == 1
+    assert body["tokens_used"] == 123
+
+
+async def test_single_piece_multi_turn_compact_contract_remembers_then_forgets_preference(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.infrastructure.persistence.repositories.preference_memory_repo import (
+        SqlAlchemyPreferenceMemoryRepository,
+    )
+
+    owner = User(id=uuid.uuid4())
+    db_session.add(owner)
+    await db_session.flush()
+    db_session.add(UserSettings(user_id=owner.id, timezone="UTC", location="Shanghai"))
+    items = [
+        WardrobeItem(user_id=owner.id, title=category, category=category, color_main="black")
+        for category in ("top", "bottom", "shoes")
+    ]
+    db_session.add_all(items)
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+
+    settings = Settings(
+        APP_ENV="dev", ENABLE_ASK_AIDROBE=True, ENABLE_ASK_TOOLS=True,
+        ENABLE_ASK_STRUCTURED_OUTPUT=True, ENABLE_ASK_CONVERSATIONS=True,
+        ENABLE_PREFERENCE_MEMORY=True,
+    )
+    monkeypatch.setattr(ask_router, "get_settings", lambda: settings)
+    monkeypatch.setattr(ask_router.ask_uc, "get_settings", lambda: settings)
+
+    class MultiTurnSinglePiece:
+        calls = 0
+        second_prompt = ""
+
+        async def ask_with_tools(
+            self, system_prompt: str, question: str, tools: Sequence[ToolSpec], execute: ToolExecutor,
+            *, json_mode: bool, max_rounds: int,
+        ) -> ToolAskAnswer:
+            assert json_mode
+            assert {tool.name for tool in tools} == {"get_weather", "search_wardrobe"}
+            assert next(tool for tool in tools if tool.name == "get_weather").max_successful_calls == 1
+            assert next(tool for tool in tools if tool.name == "search_wardrobe").max_successful_calls == 1
+            assert "reply_kind" in system_prompt and "trip_intent" in system_prompt
+            assert "rejected_focused_item" in system_prompt
+            self.calls += 1
+            if self.calls == 1:
+                assert "AVOID BY DEFAULT" not in system_prompt
+                search = await execute("search_wardrobe", {"category": "top"})
+                position = search.content["items"][0]["position"]
+                payload = {
+                    "answer": "我会避开宽松衬衫。",
+                    "reply_kind": "item_advice",
+                    "referenced_items": [position],
+                    "stated_preferences": [{
+                        "type": "fit", "value": "oversized shirts", "polarity": "negative",
+                        "evidence_text": "我不喜欢宽松衬衫",
+                    }],
+                    "conversation_deltas": {
+                        "reasoning": "遵循用户明确表达的单品偏好",
+                        "applied_constraints": ["只推荐一件上衣"],
+                        "rejected_focused_item": False,
+                    },
+                    "trip_intent": {"is_trip": False, "duration_days": None},
+                }
+            else:
+                self.second_prompt = system_prompt
+                assert "oversized shirts" in system_prompt
+                assert "只推荐一件上衣" in system_prompt
+                search = await execute("search_wardrobe", {"category": "top"})
+                position = search.content["items"][0]["position"]
+                payload = {
+                    "answer": "已按你的新要求调整。",
+                    "reply_kind": "item_advice",
+                    "referenced_items": [position],
+                    "stated_preferences": [{
+                        "operation": "forget", "type": "fit", "value": "oversized shirts",
+                        "polarity": "neutral", "evidence_text": "请忘记我不喜欢宽松衬衫",
+                    }],
+                    "conversation_deltas": {
+                        "reasoning": "撤回之前的宽松版型厌恶",
+                        "applied_constraints": ["休闲场合"],
+                        "rejected_focused_item": False,
+                    },
+                    "trip_intent": {"is_trip": False, "duration_days": None},
+                }
+            return ToolAskAnswer(
+                text=json.dumps(payload, ensure_ascii=False),
+                tokens_used=180, rounds=2,
+                used=[ToolUse("search_wardrobe", search.summary)],
+            )
+
+    llm = MultiTurnSinglePiece()
+    app = FastAPI()
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    app.dependency_overrides[llm_service] = lambda: llm
+    app.dependency_overrides[ask_router._ask_weather_service] = lambda: None
+    app.include_router(ask_router.router)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        first = await client.post("/v1/ask", headers={"X-User-Id": str(owner.id)}, json={
+            "question": "我不喜欢宽松衬衫，只推荐一件上衣。",
+        })
+        assert first.status_code == 200, first.text
+        conversation_id = first.json()["conversation_id"]
+        second = await client.post("/v1/ask", headers={"X-User-Id": str(owner.id)}, json={
+            "question": "请忘记我不喜欢宽松衬衫，再只推荐一件休闲上衣。",
+            "conversation_id": conversation_id,
+        })
+    assert second.status_code == 200, second.text
+    assert second.json()["conversation_id"] == conversation_id
+    assert llm.calls == 2
+    assert "oversized shirts" in llm.second_prompt
+
+    preferences = SqlAlchemyPreferenceMemoryRepository(db_session)
+    assert await preferences.list_live(owner.id) == []
+    state = await db_session.scalar(select(AskConversationState).where(
+        AskConversationState.conversation_id == uuid.UUID(conversation_id),
+    ))
+    assert state is not None
+    assert "只推荐一件上衣" in (state.active_constraints or [])
+    assert "休闲场合" in (state.active_constraints or [])
+    conversation = await db_session.scalar(select(AskConversation).where(
+        AskConversation.id == uuid.UUID(conversation_id),
+    ))
+    assert conversation is not None and conversation.message_count == 4

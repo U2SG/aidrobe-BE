@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.ask.answer_question import answer_question, build_item_ref_snapshots
 from app.application.durable.answer_delivery import AnswerSource
 from app.application.durable.runtime import RunRef
-from app.application.ports.llm import LlmPort
+from app.application.ports.llm import LlmAnswer, LlmPort
+from app.application.ports.llm_context import provider_correlation
 from app.application.ports.weather import WeatherPort
 from app.common.item_labels import localized_item_name
 from app.config.settings import get_settings
@@ -85,6 +86,25 @@ class AgentDomainPlugin(Protocol):
     ) -> VerifiedDecision: ...
 
 
+class _RecoveredResponseLlm:
+    """One-shot local adapter: reuse a retrieved response without another provider call."""
+
+    def __init__(self, answer: LlmAnswer) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    async def ask(
+        self, system_prompt: str, question: str, *, json_mode: bool = False,
+    ) -> LlmAnswer:
+        self.calls += 1
+        if self.calls != 1:
+            raise DomainRejected("provider_response_replay_mismatch")
+        return self.answer
+
+    async def polish_reason(self, prompt: str) -> str:
+        return ""
+
+
 class AidrobePlugin:
     product_code = "aidrobe"
 
@@ -96,8 +116,27 @@ class AidrobePlugin:
         self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
         preconditions: list[dict[str, Any]], execution_id: UUID,
     ) -> VerifiedDecision:
+        return await self._decide(
+            session, ref, principal_id, question, preconditions, execution_id,
+            llm=self.llm(), require_provider=True,
+        )
+
+    async def decide_from_recovered_response(
+        self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+        preconditions: list[dict[str, Any]], execution_id: UUID, answer: LlmAnswer,
+    ) -> VerifiedDecision:
+        return await self._decide(
+            session, ref, principal_id, question, preconditions, execution_id,
+            llm=_RecoveredResponseLlm(answer), require_provider=False,
+        )
+
+    async def _decide(
+        self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
+        preconditions: list[dict[str, Any]], execution_id: UUID, *, llm: LlmPort,
+        require_provider: bool,
+    ) -> VerifiedDecision:
         settings = get_settings()
-        if not settings.ENABLE_ASK_AIDROBE or settings.LLM_PROVIDER == "none":
+        if not settings.ENABLE_ASK_AIDROBE or (require_provider and settings.LLM_PROVIDER == "none"):
             raise DomainRejected("capability_unavailable")
         # Serialize context mutation without blocking the user's event subscription
         # or independently locking the platform Run row across a model call.
@@ -109,6 +148,30 @@ class AidrobePlugin:
             JOIN ask_conversations c ON c.id=d.conversation_id AND c.user_id=:user
             WHERE d.tenant_id=:tenant AND d.thread_id=:thread FOR UPDATE OF c
         """), {"tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "user": principal_id})).mappings().one_or_none()
+        needs_binding = binding is None
+        if binding is None and len(preconditions) == 1:
+            condition = preconditions[0]
+            if condition.get("aggregate_type") == "ask_conversation":
+                try:
+                    requested_conversation_id = UUID(str(condition["aggregate_id"]))
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DomainRejected("unsupported_domain_precondition") from exc
+                # A legacy /v1/ask Designer Session can be adopted by its first
+                # Durable Thread only with an explicit revision precondition.
+                binding = (await session.execute(text("""
+                    SELECT c.id,c.styling_revision FROM ask_conversations c
+                    WHERE c.id=:conversation AND c.user_id=:user
+                    FOR UPDATE OF c
+                """), {"conversation": requested_conversation_id, "user": principal_id})).mappings().one_or_none()
+                # Check the unique binding after acquiring the conversation lock,
+                # using a fresh statement snapshot. Concurrent first adoptions
+                # must not both dispatch a billable provider request.
+                if binding is not None and await session.scalar(text("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM agent_thread_domains WHERE conversation_id=:conversation
+                    )
+                """), {"conversation": requested_conversation_id}):
+                    raise DomainRejected("unsupported_domain_precondition")
         expected: int | None = None
         conversation = None if binding is None else binding["id"]
         if preconditions:
@@ -118,12 +181,15 @@ class AidrobePlugin:
             expected = preconditions[0]["expected_revision"]
             if expected != binding["styling_revision"]:
                 raise RevisionConflict(str(conversation), binding["styling_revision"])
-        result = await answer_question(
-            session, principal_id, question=question, context=None, llm=self.llm(),
-            weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
-            conversation_id=conversation, request_id=execution_id, expected_revision=expected,
-        )
-        if binding is None:
+        # The execution ID is an opaque support/audit correlation key. Provider
+        # adapters attach it to outbound requests without sending user content.
+        with provider_correlation(str(execution_id)):
+            result = await answer_question(
+                session, principal_id, question=question, context=None, llm=llm,
+                weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
+                conversation_id=conversation, request_id=execution_id, expected_revision=expected,
+            )
+        if needs_binding:
             await session.execute(text("""
                 INSERT INTO agent_thread_domains (tenant_id,thread_id,conversation_id) VALUES (:tenant,:thread,:conv)
             """), {"tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "conv": result.conversation_id})
