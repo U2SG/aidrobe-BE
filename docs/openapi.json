@@ -8802,7 +8802,7 @@
           "ask"
         ],
         "summary": "Ask Feedback",
-        "description": "BE#86 — record a feedback signal against an Ask session.\n\nLoads the AskSession and enforces ownership (404 on missing or foreign —\nnever reveals existence). Writes a RecommendationEvent with source\n\"ask_feedback\" so the event stream accumulates per-session signals.\nIdempotent: repeated calls append new events (same as Today feedback).",
+        "description": "BE#86 — record a feedback signal against an Ask session.\n\nLoads the AskSession and enforces ownership (404 on missing or foreign —\nnever reveals existence). Writes a RecommendationEvent with source\n\"ask_feedback\" so the event stream accumulates per-session signals.\nAppend-only: repeated calls append new events (same as Today feedback).",
         "operationId": "ask_feedback_v1_ask__ask_session_id__feedback_post",
         "parameters": [
           {

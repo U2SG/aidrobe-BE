@@ -5288,7 +5288,7 @@ paths:
 
         "ask_feedback" so the event stream accumulates per-session signals.
 
-        Idempotent: repeated calls append new events (same as Today feedback).'
+        Append-only: repeated calls append new events (same as Today feedback).'
       operationId: ask_feedback_v1_ask__ask_session_id__feedback_post
       parameters:
       - name: ask_session_id

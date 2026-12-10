@@ -17,11 +17,14 @@ from app.application.packing import generate as packing_generate
 from app.application.ports.llm import LlmAnswer, ToolAskAnswer, ToolExecutor, ToolSpec
 from app.application.preferences.memory import read_preference_memory, record_preference
 from app.bootstrap.container import llm_service
+from app.common.enums import RecommendationEventType
 from app.common.item_labels import localized_item_name
 from app.config.settings import Settings, get_settings
 from app.infrastructure.cache.client import get_redis_client
+from app.infrastructure.persistence.models.ask_conversation import AskMessage
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.models.outfit_visual import OutfitVisualAsset
+from app.infrastructure.persistence.models.recommendation import RecommendationEvent
 from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.preference_memory_repo import SqlAlchemyPreferenceMemoryRepository
@@ -191,6 +194,28 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         assert turn["recommendation_id"] == turn["ask_session_id"]
         assert {entry["item_id"] for entry in original["outfit"]["items"]} == {str(item.id) for item in items[:3]}
         assert await SqlAlchemyRecommendationRepository(db_session).get_daily(user_id, date.today()) is None
+        assistant_message = await db_session.scalar(select(AskMessage).where(
+            AskMessage.ask_session_id == uuid.UUID(turn["ask_session_id"]),
+            AskMessage.user_id == user_id,
+            AskMessage.role == "assistant",
+        ))
+        assert assistant_message is not None and assistant_message.message_metadata is not None
+        original_revision_id = assistant_message.message_metadata["styling_revision_id"]
+        rejected = await client.post(
+            f"/v1/ask/{turn['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": ["too_casual"]},
+        )
+        assert rejected.status_code == 200, rejected.text
+        rejected_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "ask_feedback",
+        ))
+        assert rejected_event is not None
+        assert rejected_event.event_type == RecommendationEventType.DISLIKED.value
+        assert rejected_event.outfit_id == uuid.UUID(original["outfit"]["outfit_id"])
+        assert rejected_event.event_metadata["designer_outcome"] == "rejected"
+        assert rejected_event.event_metadata["styling_revision_id"] == original_revision_id
+        assert set(rejected_event.event_metadata["item_ids"]) == {str(item.id) for item in items[:3]}
         replay = await client.post("/v1/ask", json=request)
         assert replay.json()["ask_session_id"] == turn["ask_session_id"] and model.calls == 1
         assert await db_session.scalar(select(func.count()).select_from(AsyncJob)) == 1
@@ -204,6 +229,16 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         assert current["revision"] == 2 and current["status"] == "draft"
         assert current["outfit"]["outfit_id"] != original["outfit"]["outfit_id"]
         assert {entry["item_id"] for entry in current["outfit"]["items"]} == {str(items[i].id) for i in (0, 1, 3)}
+        edit_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.event_type == RecommendationEventType.EDITED.value,
+        ))
+        assert edit_event is not None
+        assert edit_event.event_metadata["designer_outcome"] == "modified"
+        assert edit_event.event_metadata["source_styling_revision_id"] == original_revision_id
+        assert set(edit_event.event_metadata["before_item_ids"]) == {str(item.id) for item in items[:3]}
+        assert set(edit_event.event_metadata["after_item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
+        assert set(edit_event.event_metadata["item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
         history = (await client.get("/v1/ask/history")).json()
         assert history[0]["styling"]["outfit"]["outfit_id"] == original["outfit"]["outfit_id"]
         recovered = (await client.get(f"/v1/ask/conversations/{conversation_id}")).json()
@@ -212,13 +247,49 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         assert assistant["ask_session_id"] == turn["ask_session_id"] and assistant["id"] != turn["ask_session_id"]
         assert assistant["styling"]["revision"] == 1
 
-        adopted = await client.post(f"/v1/ask/conversations/{conversation_id}/adopt", json={
-            "request_id": str(uuid.uuid4()), "expected_revision": 2,
-        })
+        adopt_request = {"request_id": str(uuid.uuid4()), "expected_revision": 2}
+        adopted = await client.post(
+            f"/v1/ask/conversations/{conversation_id}/adopt", json=adopt_request,
+        )
         assert adopted.status_code == 200, adopted.text
         adopted_body = adopted.json()
         active_id = current["outfit"]["outfit_id"]
         assert adopted_body["outfit"]["outfit_id"] == active_id and adopted_body["status"] == "adopted"
+        accepted_events = list(await db_session.scalars(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "designer",
+            RecommendationEvent.event_type == RecommendationEventType.LIKED.value,
+        )))
+        assert len(accepted_events) == 1
+        accepted_event = accepted_events[0]
+        assert accepted_event.event_metadata["designer_outcome"] == "accepted"
+        assert accepted_event.event_metadata["styling_revision"] == adopted_body["revision"]
+        assert accepted_event.event_metadata["conversation_id"] == conversation_id
+        assert set(accepted_event.event_metadata["item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
+        adopted_replay = await client.post(
+            f"/v1/ask/conversations/{conversation_id}/adopt", json=adopt_request,
+        )
+        assert adopted_replay.status_code == 200
+        assert len(list(await db_session.scalars(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "designer",
+            RecommendationEvent.event_type == RecommendationEventType.LIKED.value,
+        )))) == 1
+        today_feedback = await client.post(
+            f"/v1/recommendations/outfits/{active_id}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": ["too_casual"]},
+        )
+        assert today_feedback.status_code == 200, today_feedback.text
+        today_feedback_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "outfit_feedback",
+        ))
+        assert today_feedback_event is not None
+        assert today_feedback_event.event_metadata["designer_outcome"] == "rejected"
+        assert (
+            today_feedback_event.event_metadata["styling_revision_id"]
+            == accepted_event.event_metadata["styling_revision_id"]
+        )
         today = (await client.get("/v1/recommendations/today")).json()["data"]
         assert today["recommendation_id"] == adopted_body["recommendation_id"]
         assert today["outfits"][0]["outfit_id"] == active_id
@@ -233,6 +304,25 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         })
         assert swapped.status_code == 200, swapped.text
         after = swapped.json()
+        swap_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.event_type == RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
+        ))
+        assert swap_event is not None
+        assert swap_event.event_metadata["designer_outcome"] == "modified"
+        assert swap_event.event_metadata["conversation_id"] == conversation_id
+        assert swap_event.event_metadata["source_conversation_id"] == conversation_id
+        assert (
+            swap_event.event_metadata["source_styling_revision_id"]
+            == accepted_event.event_metadata["styling_revision_id"]
+        )
+        assert set(swap_event.event_metadata["before_item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
+        assert set(swap_event.event_metadata["after_item_ids"]) == {str(items[i].id) for i in (0, 1, 2)}
+        assert set(swap_event.event_metadata["item_ids"]) == {str(items[i].id) for i in (0, 1, 2)}
+        assert await db_session.scalar(select(func.count()).select_from(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.event_type == RecommendationEventType.EDITED.value,
+        )) == 1
         today_after = (await client.get("/v1/recommendations/today")).json()["data"]
         assert today_after["outfits"][0]["outfit_id"] == after["outfit"]["outfit_id"]
         stale = await client.post(f"/v1/recommendations/outfits/{active_id}/revisions", json={
