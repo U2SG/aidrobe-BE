@@ -95,7 +95,7 @@ class MemoryItemResponse(BaseModel):
     polarity: str
     source: str
     confidence: str
-    confidence_score: float
+    confidence_score: float | None = None
     evidence_count: int | None
     last_observed_at: datetime | None
     created_at: str

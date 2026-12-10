@@ -13082,7 +13082,14 @@
             "title": "Confidence"
           },
           "confidence_score": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Confidence Score"
           },
           "evidence_count": {
@@ -13146,7 +13153,6 @@
           "polarity",
           "source",
           "confidence",
-          "confidence_score",
           "evidence_count",
           "last_observed_at",
           "created_at"
