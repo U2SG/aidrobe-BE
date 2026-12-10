@@ -56,6 +56,8 @@ class _Designer:
         self.calls = 0
         self.change_shoes = False
         self.change_unrequested_top = False
+        self.add_outerwear = False
+        self.omit_outerwear = False
         self.explore = False
         self.clarify = False
         self.lock_top = False
@@ -115,8 +117,16 @@ class _Designer:
             }, ensure_ascii=False), 7)
         top = "red" if self.explore or self.change_unrequested_top else "white"
         selected = [position("top", top), position("bottom", "black"), position("shoes", shoes)]
+        if self.add_outerwear and not self.omit_outerwear:
+            selected.append(position("outerwear", "navy"))
         validation = await execute("validate_outfit", {"positions": selected})
-        assert validation.content["valid"] is (not self.change_unrequested_top)
+        expected_valid = not self.change_unrequested_top and not (self.add_outerwear and self.omit_outerwear)
+        assert validation.content["valid"] is expected_valid, {
+            "validation": validation.content,
+            "plan": result.content["task_plan"],
+            "selected": selected,
+            "selected_items": [known[position - 1] for position in selected],
+        }
         return ToolAskAnswer(json.dumps({
             "answer": "穿这套衬衫、长裤和鞋，保留你想要的细节。", "reply_kind": "outfit", "referenced_items": selected,
         }, ensure_ascii=False), 19)
@@ -135,7 +145,7 @@ async def _setup(
     session.add(UserSettings(user_id=user_id, timezone="UTC"))
     items = [WardrobeItem(user_id=user_id, category=category, color_main=color, title=f"{color} {category}")
              for category, color in (("top", "white"), ("bottom", "black"), ("shoes", "black"),
-                                     ("shoes", "brown"), ("top", "red"))]
+                                     ("shoes", "brown"), ("top", "red"), ("outerwear", "navy"))]
     session.add_all(items)
     await session.flush()
     # Tools read on independent connections so cancelling them cannot invalidate
@@ -376,6 +386,45 @@ async def test_natural_language_partial_edit_cannot_change_unrequested_slots(
         assert {entry["item_id"] for entry in latest["outfit"]["items"]} == {str(items[i].id) for i in (0, 1, 3)}
 
 
+async def test_additive_design_must_deliver_the_requested_new_slot(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, items, model, _ = await _setup(db_session, monkeypatch)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver",
+                           headers={"X-User-Id": str(user_id)}) as client:
+        first = (await client.post("/v1/ask", json={
+            "question": "给我一套搭配", "design_mode": True, "request_id": str(uuid.uuid4()),
+        })).json()
+        model.add_outerwear = True
+        model.omit_outerwear = True
+        rejected = await client.post("/v1/ask", json={
+            "question": "保留原搭配，再加一件外套",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+            "conversation_id": first["conversation_id"],
+            "expected_revision": 1,
+        })
+        assert rejected.status_code == 200, rejected.text
+        assert rejected.json()["styling"]["revision"] == 1
+        assert rejected.json()["design_brief"]["revision"] == 2
+        assert rejected.json()["design_brief"]["needs_outfit_update"] is True
+        assert rejected.json()["item_refs"] == []
+
+        model.omit_outerwear = False
+        accepted = await client.post("/v1/ask", json={
+            "question": "保留原搭配，再加一件外套",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+            "conversation_id": first["conversation_id"],
+            "expected_revision": 2,
+        })
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["styling"]["revision"] == 3
+        selected = {entry["item_id"] for entry in accepted.json()["styling"]["outfit"]["items"]}
+        assert str(items[5].id) in selected
+        assert {str(items[index].id) for index in (0, 1, 2)}.issubset(selected)
+
+
 async def test_exploration_exception_applies_this_turn_without_rewriting_memory(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -477,6 +526,40 @@ async def test_memory_write_requires_current_evidence_and_forget_really_deletes(
         }]})
         assert (await client.post("/v1/ask", json={"question": "忘记我不喜欢红色"})).status_code == 200
         assert await repository.list_live(user_id) == []
+
+
+async def test_explicitly_locked_item_is_pinned_even_if_candidate_curation_omits_it(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, items, model, _ = await _setup(db_session, monkeypatch)
+    locked = items[0]
+    answer_module = __import__("app.application.ask.answer_question", fromlist=["_curate_candidates"])
+    original_curate = answer_module._curate_candidates
+
+    def omit_locked(pool, focused, *, max_items):
+        return original_curate(
+            [item for item in pool if item.id != locked.id],
+            focused,
+            max_items=max_items,
+        )
+
+    monkeypatch.setattr(answer_module, "_curate_candidates", omit_locked)
+    model.lock_top = True
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver",
+        headers={"X-User-Id": str(user_id)},
+    ) as client:
+        response = await client.post("/v1/ask", json={
+            "question": "保留这件上衣，搭配一套通勤穿搭",
+            "design_mode": True,
+            "constraints": {"locked_item_ids": [str(locked.id)]},
+            "request_id": str(uuid.uuid4()),
+        })
+
+    assert response.status_code == 200, response.text
+    assert str(locked.id) in response.json()["styling"]["constraints"]["locked_item_ids"]
+    assert str(locked.id) in response.json()["item_refs"]
+    assert model.seen_briefs[-1]["locked_positions"]
 
 
 @pytest.mark.parametrize("has_outfit", [False, True])

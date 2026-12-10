@@ -66,11 +66,12 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - Tool-enabled Ask daily admission now uses the run ceiling as a conservative estimate instead of the legacy single-call estimate.
 - Added unit tests for routing, route pinning, model factory selection and budget stop; added a PostgreSQL-backed test proving a later settings change cannot alter a reserved Run's provider snapshot.
 
-### Remaining slices
+### Stacked delivery sequence
 
-- Slice 2: durable per-round assistant/tool-result journal and replay of incomplete tool calls.
-- Slice 3: explicit Designer task plan and stronger plan-to-slot/verification contracts.
-- Slice 4: scenario evaluation matrix, regression gates and provider-quality/cost reporting.
+- PR #236: Durable Ask P1 scoped tools and cost observability.
+- PR #237: pinned routing and per-run budgets; depends on #236.
+- PR #238: Durable Designer tool-round recovery; depends on #237.
+- This branch: explicit Designer task planning, verification scope and Slice 4 evaluation; it is stacked on #238.
 
 
 ## Implementation status · Slice 2
@@ -86,7 +87,28 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - A side-effecting or unknown tool causes `effect_unknown` and manual review rather than a duplicate execution.
 - Added unit coverage for Qwen recovery, evidence-span restoration, fail-closed side effects and Responses chain restoration, plus PostgreSQL coverage for the Durable activity's pinned-policy recovery path.
 
-### Remaining slices
+### Implementation status · Slice 3
 
-- Slice 3: explicit Designer task plan and stronger plan-to-slot/verification contract.
-- Slice 4: scenario evaluation matrix, regression gates and provider-quality/cost reporting.
+**Implemented on the stacked planning branch; GitHub CI is the verification gate.**
+
+- Added migration `0072_designer_task_plan` to pin a versioned plan and SHA-256 digest in a tenant-scoped `agent_designer_task_plans` table keyed by Run and tool-execution ID. It deliberately references the Run rather than the locked effect row, avoiding an independent-recorder/effect-lock deadlock; plan creation is covered inside the real Durable Activity recovery test.
+- The plan binds the original request hash, execution ID, local/additive/full-redesign mode, allowed/required target slots, source and locked item IDs with category snapshots, change/preserved/flexible/excluded item IDs, minimum replacement count, verification requirement and the selected provider/budget snapshot.
+- Slot scope is derived from the user message, current outfit and locked wardrobe items. A locked item outside the current outfit occupies its category; a locked source item still permits another unlocked source piece in that category to change. Model-supplied `change_positions` cannot override explicit preservation, a locked category, or escalate a local request into a full redesign.
+- Positive preservation language, negated changes and locked pieces are treated as protected scope. A request such as “不要换鞋，只换上衣” preserves shoes; “保留上衣，只换鞋” preserves the top.
+- Outfit verification now requires every preserved/locked item, rejects excluded and explicitly replaced source items, allows flexible source pieces to be retained or replaced during broad style refinements, and allows new items only in planned target slots. Every required target slot must contain an eligible item; broad style refinements require at least one new target-slot item; additive requests cannot pass by returning the unchanged base outfit. Accessories and unclassified pieces remain preserved unless explicitly excluded. Switching between a dress and separates is treated as a core-outfit transition rather than a partial slot edit. Existing wearability, ownership and weather checks remain authoritative.
+- The plan is insert-only within a Durable Run. Recovery loads and checksum-verifies the previously pinned plan rather than allowing a new model response to silently broaden or alter the plan. Canonical hashing uses the Durable ledger's JSON normalization so JSONB numeric round-trips remain stable.
+- Added focused unit scenarios for local edits, additive refinement, full redesign, lock/preserve behavior, explicit negation, escalation rejection, core-slot transitions, accessory preservation and slot targeting. Extended the PostgreSQL Durable recovery test to pin, reload and reject a conflicting plan from inside the real effect-locked Activity.
+
+### Implementation status · Slice 4
+
+**Implemented on the stacked planning branch; GitHub CI is the verification gate.**
+
+- Added a versioned, strict offline Designer scenario corpus with 32 synthetic cases and a generated JSON Schema. The runner checks expected plan outcomes plus source-item partitioning, locked/excluded safety, required-slot scope, verification and provider-budget snapshot pinning.
+- The matrix covers local and multi-slot edits, additive refinement, full redesign (including dress/separates alternatives and all-locked rejection), explicit and negated preservation, broad style and next-outfit language, clarification/no-op turns, English and Chinese phrasing, accessory preservation, weather/occasion context, model scope escalation and expected rejections.
+- Added make designer-eval and a dedicated GitHub Actions regression gate. It performs zero provider calls and publishes deterministic JSON/Markdown artifacts. Tool-budget exhaustion and interruption/recovery remain gated by the existing budget unit tests and PostgreSQL Durable recovery/continuity tests.
+- Extended the opt-in live provider acceptance tests to emit JSONL records for verified Designer continuity and stored-response recovery. The report tool aggregates verified completion, unwanted slot changes, recovery correctness, budget observations, latency, request counts and input/output/total tokens.
+- Estimated cost is calculated only when the operator supplies explicit per-million-token prices for one exact model per provider and complete input/output usage is available for every round. Mixed-model prices, missing rates or incomplete usage never produce a guessed cost; unmeasured quality metrics remain null. Normal CI never calls paid providers.
+
+### Rollout status
+
+All four planned implementation slices are present. Production rollout remains separate: the stacked branch still requires full CI, migration round-trip, review of the resulting PR and explicit rollout approval.

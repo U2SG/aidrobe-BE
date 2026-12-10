@@ -4,7 +4,6 @@ Normal CI never calls a real provider. An approved live CI job must inject its
 own provider credentials and set AIDROBE_LIVE_PROVIDER_ACCEPTANCE=1.
 """
 
-import json
 import os
 from time import monotonic
 from typing import Any
@@ -28,6 +27,7 @@ from app.infrastructure.llm.openai_llm import OpenAiLlm
 from app.infrastructure.persistence.models.ask_conversation import AskConversation
 from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
+from evals.designer.live import emit_live_eval_record, token_breakdown
 
 pytestmark = pytest.mark.skipif(
     os.getenv("AIDROBE_LIVE_PROVIDER_ACCEPTANCE") != "1",
@@ -109,7 +109,7 @@ async def test_live_openai_plain_chinese_recovers_actual_stored_response(
             await env.run(runtime.decide, ref)
         async with runtime.transaction(ref) as session:
             before = (await session.execute(text("""
-                SELECT response_id,response_model,stored,status,tokens_used
+                SELECT response_id,response_model,stored,status,tokens_used,prompt_tokens,completion_tokens
                 FROM agent_provider_requests WHERE tenant_id=:owner AND run_id=:run
             """), {"owner": owner, "run": ref.run_id})).mappings().one()
             assert before["stored"] is True and before["status"] == "response_received"
@@ -128,7 +128,8 @@ async def test_live_openai_plain_chinese_recovers_actual_stored_response(
         assert await env.run(runtime.settle, ref, "committed") == "completed"
         async with runtime.transaction(ref) as session:
             after = (await session.execute(text("""
-                SELECT response_id,response_model,stored,status,tokens_used,retrieved_at
+                SELECT response_id,response_model,stored,status,tokens_used,retrieved_at,
+                       prompt_tokens,completion_tokens
                 FROM agent_provider_requests WHERE tenant_id=:owner AND run_id=:run
             """), {"owner": owner, "run": ref.run_id})).mappings().one()
             assert after["response_id"] == before["response_id"]
@@ -138,9 +139,21 @@ async def test_live_openai_plain_chinese_recovers_actual_stored_response(
             assert await session.scalar(text("""
                 SELECT count(*) FROM ask_sessions WHERE user_id=:owner
             """), {"owner": owner}) == 1
-        print(json.dumps({"scenario": "stored_response_crash", "provider": "openai",
-                          "model": after["response_model"], "generation_requests": 1,
-                          "tokens": after["tokens_used"], "recovery_ms": retrieval_ms, "pass": True}))
+        emit_live_eval_record({
+            "scenario": "stored-response-crash-recovery",
+            "provider": "openai",
+            "model": after["response_model"],
+            "duration_ms": retrieval_ms,
+            "provider_requests": 1,
+            "total_tokens": int(after["tokens_used"]),
+            "input_tokens": after["prompt_tokens"],
+            "output_tokens": after["completion_tokens"],
+            "recovery_correct": (
+                after["status"] == "consumed"
+                and after["response_id"] == before["response_id"]
+                and provider.calls == 1
+            ),
+        })
     finally:
         await engine.dispose()
 
@@ -213,20 +226,32 @@ async def test_live_designer_provider_comparison(
                     WHERE m.conversation_id=:conversation ORDER BY s.created_at DESC LIMIT 1
                 """), {"conversation": conversation})).mappings().one()
                 usage = (await session.execute(text("""
-                    SELECT count(*) AS rounds,coalesce(sum(tokens_used),0) AS tokens
+                    SELECT count(*) AS rounds,coalesce(sum(tokens_used),0) AS tokens,
+                           array_agg(DISTINCT coalesce(response_model,model)) AS models
                     FROM agent_provider_requests WHERE tenant_id=:owner AND run_id=:run
                 """), {"owner": owner, "run": ref.run_id})).mappings().one()
                 actual_revision = await session.scalar(text("""
                     SELECT styling_revision FROM ask_conversations WHERE id=:conversation
                 """), {"conversation": conversation})
-            verified = set(row["item_refs"]) == {str(item_id) for item_id in ids}
-            print(json.dumps({"scenario": "designer", "provider": provider, "turn": revision,
-                              "duration_ms": duration_ms, "provider_requests": usage["rounds"],
-                              "total_tokens": usage["tokens"], "verified": verified,
-                              "input_tokens": sum(int(entry.get("prompt_tokens", 0)) for entry in rounds),
-                              "output_tokens": sum(int(entry.get("completion_tokens", 0)) for entry in rounds),
-                              "model": (get_settings().OPENAI_LLM_MODEL if provider == "openai"
-                                        else get_settings().QWEN_LLM_MODEL)}))
+            expected_items = {str(item_id) for item_id in ids}
+            actual_items = set(row["item_refs"])
+            verified = actual_items == expected_items
+            input_tokens, output_tokens = token_breakdown(rounds)
+            model_ids = list(usage["models"] or [])
+            assert len(model_ids) == 1, f"one live run unexpectedly used multiple provider models: {model_ids}"
+            emit_live_eval_record({
+                "scenario": "designer-locked-outfit-continuity",
+                "provider": provider,
+                "model": str(model_ids[0]),
+                "duration_ms": duration_ms,
+                "provider_requests": int(usage["rounds"]),
+                "total_tokens": int(usage["tokens"]),
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "verified": verified,
+                "unwanted_slot_changes": len(actual_items - expected_items),
+                "missing_expected_items": len(expected_items - actual_items),
+            })
             assert verified
             brief = row["context"]["design_brief"]
             assert str(top) in brief["constraints"]["locked_item_ids"]

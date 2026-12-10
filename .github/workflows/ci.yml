@@ -123,6 +123,27 @@ jobs:
           path: evals/reports/
           if-no-files-found: error
 
+  designer-eval:
+    name: Designer task-plan eval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install deps
+        run: uv sync --group dev --frozen
+      - name: Run deterministic Designer scenario matrix
+        run: make designer-eval
+      - name: Upload Designer evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: designer-task-plan-eval-report
+          path: evals/reports/designer-task-plan-eval.*
+          if-no-files-found: error
+
   migration:
     name: Alembic round-trip
     runs-on: ubuntu-latest

@@ -238,4 +238,9 @@ async def test_single_piece_scope_preserves_weather_and_wearability_validation(d
     assert {spec.name for spec in design.registry.specs} == {
         "update_design_brief", "get_weather", "search_wardrobe", "validate_outfit",
     }
-    assert all(spec.max_successful_calls is None for spec in design.registry.specs)
+    design_specs = {spec.name: spec for spec in design.registry.specs}
+    assert design_specs["update_design_brief"].max_successful_calls == 1
+    assert all(
+        spec.max_successful_calls is None
+        for name, spec in design_specs.items() if name != "update_design_brief"
+    )

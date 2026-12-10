@@ -1104,7 +1104,10 @@ async def answer_question(
         pinned = {item.id for item in current_pieces}
         items = current_pieces + [item for item in items if item.id not in pinned]
         items = items[:_MAX_ITEMS]
-    if inspiration_id is not None and design_constraints.locked_item_ids:
+    if designing and design_constraints.locked_item_ids:
+        # Explicitly locked pieces must be present in the model's numbered
+        # wardrobe snapshot even when ordinary candidate curation would omit
+        # them. This applies to every Designer session, not only inspiration flows.
         locked = list(await session.scalars(select(WardrobeItem).where(
             *eligible, WardrobeItem.id.in_(design_constraints.locked_item_ids),
         ).order_by(WardrobeItem.id)))
