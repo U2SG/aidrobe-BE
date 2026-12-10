@@ -790,7 +790,7 @@ async def test_plain_conversation_restore_keeps_item_cards_and_trip_handoff(
 async def test_designer_acceptance_learns_style_only_after_three_independent_sessions(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app, user_id, items, _, settings = await _setup(db_session, monkeypatch)
+    app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
     settings.ENABLE_FEEDBACK_LEARNING = True
     monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
     for item in items[:3]:
@@ -830,6 +830,16 @@ async def test_designer_acceptance_learns_style_only_after_three_independent_ses
                 assert minimal[0].polarity == "positive"
                 assert minimal[0].source == "feedback_signal"
                 assert float(minimal[0].confidence) <= 0.4
+        next_turn = await client.post("/v1/ask", json={
+            "question": "再设计一套适合今天的穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert next_turn.status_code == 200, next_turn.text
+        assert any(
+            entry["type"] == "style" and entry["value"] == "minimal"
+            for entry in model.preferences_after_update["positive"]
+        )
     accepted_events = list(await db_session.scalars(select(RecommendationEvent).where(
         RecommendationEvent.user_id == user_id,
         RecommendationEvent.source == "designer",
@@ -875,7 +885,7 @@ async def test_designer_prompt_uses_repeated_modified_categories_as_flexibility_
 async def test_designer_explicit_rejection_learns_negative_style_after_three_sessions(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app, user_id, items, _, settings = await _setup(db_session, monkeypatch)
+    app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
     settings.ENABLE_FEEDBACK_LEARNING = True
     monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
     for item in items[:3]:
@@ -914,3 +924,13 @@ async def test_designer_explicit_rejection_learns_negative_style_after_three_ses
                 assert len(bohemian) == 1
                 assert bohemian[0].polarity == "negative"
                 assert bohemian[0].source == "feedback_signal"
+        next_turn = await client.post("/v1/ask", json={
+            "question": "再设计一套适合今天的穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert next_turn.status_code == 200, next_turn.text
+        assert any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )

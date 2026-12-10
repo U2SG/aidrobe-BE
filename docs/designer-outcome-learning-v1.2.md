@@ -63,7 +63,9 @@ values are ignored.
   real-user labels are not available in this repository.
 - Database integration tests verify that one and two acceptances/rejections do
   not write a preference, while the third independent session creates a weak
-  positive/negative preference respectively.
+  positive/negative preference respectively. A subsequent Designer turn must
+  receive each learned preference through the existing preference-memory tool
+  result, proving the evidence is consumed rather than merely stored.
 
 ## Rollout
 
