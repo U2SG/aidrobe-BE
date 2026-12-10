@@ -109,6 +109,15 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - Extended the opt-in live provider acceptance tests to emit JSONL records for verified Designer continuity and stored-response recovery. The report tool aggregates verified completion, unwanted slot changes, recovery correctness, budget observations, latency, request counts and input/output/total tokens.
 - Estimated cost is calculated only when the operator supplies explicit per-million-token prices for one exact model per provider and complete input/output usage is available for every round. Mixed-model prices, missing rates or incomplete usage never produce a guessed cost; unmeasured quality metrics remain null. Normal CI never calls paid providers.
 
+### Post-1.0 increment · Designer outcome attribution v1
+
+- Reuse the append-only RecommendationEvent stream; no new table or migration.
+- Attribute Designer adoption, conversational revisions, explicit outfit swaps, and
+  Ask like/dislike feedback to the exact styling revision and before/after item sets.
+- Preserve the current learning thresholds and confidence caps. This slice captures
+  evidence only; it does not turn one-off actions into durable preferences.
+- See `docs/designer-outcome-attribution-v1.md` for the event contract and boundaries.
+
 ### Rollout status
 
 All four planned implementation slices are present. Production rollout remains separate: the stacked branch still requires full CI, migration round-trip, review of the resulting PR and explicit rollout approval.

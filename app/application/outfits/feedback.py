@@ -2,6 +2,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import structlog
+from sqlalchemy import select
 
 from app.application.preferences.memory import (
     SOURCE_FEEDBACK,
@@ -16,6 +17,7 @@ from app.common import error_codes
 from app.common.enums import FeedbackType, RecommendationEventType
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
+from app.infrastructure.persistence.models.ask_conversation import AskStylingRevision
 from app.infrastructure.persistence.models.recommendation import OutfitFeedback, RecommendationEvent
 from app.infrastructure.persistence.repositories.preference_memory_repo import (
     SqlAlchemyPreferenceMemoryRepository,
@@ -68,6 +70,28 @@ class FeedbackOutfit:
         # each day (events carry only outfit_id, which is fresh per generation).
         event_type = _FEEDBACK_EVENT_MAP.get(feedback_type)
         if event_type is not None:
+            styling_revision = await self.repository.session.scalar(select(AskStylingRevision).where(
+                AskStylingRevision.user_id == user_id,
+                AskStylingRevision.outfit_id == outfit_id,
+            ).order_by(AskStylingRevision.created_at.desc(), AskStylingRevision.revision.desc()).limit(1))
+            event_metadata = {
+                "feedback_type": feedback_type,
+                "reason_tags": reason_tags or [],
+                "item_ids": [str(oi.item_id) for oi in outfit.items],
+            }
+            if styling_revision is not None:
+                designer_outcome = {
+                    RecommendationEventType.DISLIKED.value: "rejected",
+                    RecommendationEventType.LIKED.value: "liked",
+                    RecommendationEventType.NEUTRAL.value: "neutral",
+                }.get(event_type)
+                event_metadata.update({
+                    "conversation_id": str(styling_revision.conversation_id),
+                    "styling_revision_id": str(styling_revision.id),
+                    "styling_revision": styling_revision.revision,
+                })
+                if designer_outcome is not None:
+                    event_metadata["designer_outcome"] = designer_outcome
             await self.repository.add_recommendation_event(
                 RecommendationEvent(
                     user_id=user_id,
@@ -75,11 +99,7 @@ class FeedbackOutfit:
                     outfit_id=outfit_id,
                     event_type=event_type,
                     source="outfit_feedback",
-                    event_metadata={
-                        "feedback_type": feedback_type,
-                        "reason_tags": reason_tags or [],
-                        "item_ids": [str(oi.item_id) for oi in outfit.items],
-                    },
+                    event_metadata=event_metadata,
                     created_at=datetime.now(UTC),
                 )
             )

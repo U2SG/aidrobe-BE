@@ -32,7 +32,7 @@ from app.common.exceptions import FriendlyException
 from app.common.local_time import local_datetime, utc_now
 from app.config.settings import get_settings
 from app.infrastructure.cache.client import get_redis_client, invalidate_daily_recommendation_cache
-from app.infrastructure.persistence.models.ask_conversation import AskMessage
+from app.infrastructure.persistence.models.ask_conversation import AskMessage, AskStylingRevision
 from app.infrastructure.persistence.models.ask_session import AskSession
 from app.infrastructure.persistence.models.recommendation import RecommendationEvent
 from app.infrastructure.persistence.models.user import User, UserSettings
@@ -516,7 +516,7 @@ async def ask_feedback(
     Loads the AskSession and enforces ownership (404 on missing or foreign —
     never reveals existence). Writes a RecommendationEvent with source
     "ask_feedback" so the event stream accumulates per-session signals.
-    Idempotent: repeated calls append new events (same as Today feedback).
+    Append-only: repeated calls append new events (same as Today feedback).
     """
     _gate()
     ask_session = await session.get(AskSession, ask_session_id)
@@ -536,27 +536,63 @@ async def ask_feedback(
     focused_item_id: str | None = snapshot.get("focused_item_id")
     conversation_id: str | None = conversation.get("conversation_id")
     item_refs: list[str] = [str(r) for r in (ask_session.item_refs or [])]
+    assistant_message = await session.scalar(
+        select(AskMessage).where(
+            AskMessage.ask_session_id == ask_session_id,
+            AskMessage.user_id == current_user.id,
+            AskMessage.role == "assistant",
+        ).order_by(AskMessage.created_at.desc(), AskMessage.id.desc()).limit(1)
+    )
+    styling_revision: AskStylingRevision | None = None
+    if assistant_message is not None and isinstance(assistant_message.message_metadata, dict):
+        raw_revision_id = assistant_message.message_metadata.get("styling_revision_id")
+        if isinstance(raw_revision_id, str):
+            try:
+                revision_id = uuid.UUID(raw_revision_id)
+            except ValueError:
+                revision_id = None
+            if revision_id is not None:
+                styling_revision = await session.scalar(select(AskStylingRevision).where(
+                    AskStylingRevision.id == revision_id,
+                    AskStylingRevision.user_id == current_user.id,
+                    AskStylingRevision.conversation_id == assistant_message.conversation_id,
+                ))
+    if styling_revision is not None:
+        conversation_id = str(styling_revision.conversation_id)
+
+    event_metadata: dict[str, Any] = {
+        "ask_session_id": str(ask_session_id),
+        "source_surface": "ask",
+        # item_ids is the key derive_learning_signals()/_signature() reads for
+        # a suppression signature. Keep the same shape as Today feedback.
+        "item_ids": item_refs,
+        "focused_item_id": focused_item_id,
+        "reason_tags": payload.reason_tags,
+        "conversation_id": conversation_id,
+    }
+    if styling_revision is not None:
+        designer_outcome = {
+            RecommendationEventType.DISLIKED.value: "rejected",
+            RecommendationEventType.LIKED.value: "liked",
+            RecommendationEventType.NEUTRAL.value: "neutral",
+        }.get(event_type)
+        event_metadata.update({
+            "styling_revision_id": str(styling_revision.id),
+            "styling_revision": styling_revision.revision,
+            "outfit_id": str(styling_revision.outfit_id),
+        })
+        if designer_outcome is not None:
+            event_metadata["designer_outcome"] = designer_outcome
 
     repo = SqlAlchemyRecommendationRepository(session)
     await repo.add_recommendation_event(
         RecommendationEvent(
             user_id=current_user.id,
-            recommendation_id=None,  # ask_session is not a daily_recommendation row
-            outfit_id=None,
+            recommendation_id=styling_revision.recommendation_id if styling_revision is not None else None,
+            outfit_id=styling_revision.outfit_id if styling_revision is not None else None,
             event_type=event_type,
             source="ask_feedback",
-            event_metadata={
-                "ask_session_id": str(ask_session_id),
-                "source_surface": "ask",
-                # `item_ids` is the key derive_learning_signals()/_signature()
-                # reads to build a suppression signature — Today feedback uses
-                # the same key. Use it (not a bespoke "item_refs") so Ask dislikes
-                # actually feed feedback-learning instead of being dead records.
-                "item_ids": item_refs,
-                "focused_item_id": focused_item_id,
-                "reason_tags": payload.reason_tags,
-                "conversation_id": conversation_id,
-            },
+            event_metadata=event_metadata,
             created_at=datetime.now(UTC),
         )
     )
