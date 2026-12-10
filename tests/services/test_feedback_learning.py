@@ -253,7 +253,12 @@ def test_conflicting_acceptance_and_rejection_abstain_without_a_clear_margin() -
         _designer_event("rejected", f"same-{i}", item_traits=_traits(str(i)))
         for i in range(3)
     ]
-    assert derive_learning_signals(accepted + rejected, now=_NOW).weak_preferences == []
+    older_replay = _designer_event(
+        "accepted", "same-0", age_days=1, item_traits=_traits("0"),
+    )
+    assert derive_learning_signals(
+        accepted + rejected + [older_replay], now=_NOW
+    ).weak_preferences == []
 
 
 def test_designer_trait_learning_respects_reset_and_forget_fences() -> None:

@@ -209,6 +209,7 @@ def _derive_designer_outcomes(
         tuple[str, str, str],
         tuple[datetime, str, dict[str, str]] | None,
     ] = {}
+    ambiguous_at: dict[tuple[str, str, str], datetime] = {}
     modified_by_category: dict[str, set[str]] = {}
     for event in events:
         stamp = event.created_at if event.created_at is not None else now
@@ -264,12 +265,18 @@ def _derive_designer_outcomes(
             if revoked is not None and stamp <= revoked:
                 continue
             key = (conversation_id, preference_type, preference_value)
+            conflict_stamp = ambiguous_at.get(key)
+            if conflict_stamp is not None:
+                if stamp <= conflict_stamp:
+                    continue
+                ambiguous_at.pop(key, None)
             previous = observations.get(key)
             if previous is None or stamp > previous[0]:
                 observations[key] = (stamp, polarity, dict(item_categories))
             elif stamp == previous[0]:
                 if previous[1] != polarity:
                     observations[key] = None
+                    ambiguous_at[key] = stamp
                 else:
                     merged = dict(previous[2])
                     merged.update(item_categories)
