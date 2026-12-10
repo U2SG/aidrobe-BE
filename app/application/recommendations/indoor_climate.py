@@ -69,9 +69,9 @@ def infer_indoor_climate(
     for event in events:
         if event.event_type != RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value:
             continue
-        # Confidence-gating: weak signals are implicit/inferred and must not drive
-        # a tendency on their own — only medium/strong reports are counted.
-        if getattr(event, "signal_strength", None) == "weak":
+        # Fail closed: only explicit medium/strong reports can drive a
+        # tendency. Legacy NULLs and unknown future values are not evidence.
+        if getattr(event, "signal_strength", None) not in {"medium", "strong"}:
             continue
         created = event.created_at
         if created.tzinfo is None:
