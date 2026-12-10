@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -74,7 +75,7 @@ class FeedbackOutfit:
                 AskStylingRevision.user_id == user_id,
                 AskStylingRevision.outfit_id == outfit_id,
             ).order_by(AskStylingRevision.created_at.desc(), AskStylingRevision.revision.desc()).limit(1))
-            event_metadata = {
+            event_metadata: dict[str, Any] = {
                 "feedback_type": feedback_type,
                 "reason_tags": reason_tags or [],
                 "item_ids": [str(oi.item_id) for oi in outfit.items],
