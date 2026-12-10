@@ -4,7 +4,7 @@ import fnmatch
 import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
