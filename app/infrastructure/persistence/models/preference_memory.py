@@ -73,6 +73,10 @@ class UserPreferenceMemory(UUIDPrimaryKeyMixin, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Distinguishes ordinary removal from a durable user correction. A
+    # marked-wrong tombstone blocks future behavioral inference for this key;
+    # explicit user statements can still recreate it.
+    deletion_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -84,6 +88,10 @@ class UserPreferenceMemory(UUIDPrimaryKeyMixin, Base):
             name="polarity_enum",
         ),
         CheckConstraint("evidence_count IS NULL OR evidence_count >= 1", name="evidence_count_positive"),
+        CheckConstraint(
+            "deletion_reason IS NULL OR deletion_reason IN ('deleted', 'marked_wrong', 'cleared', 'forgotten')",
+            name="deletion_reason_enum",
+        ),
         CheckConstraint(
             f"char_length(preference_value) <= {PREFERENCE_VALUE_MAX_LEN}",
             name="value_length",

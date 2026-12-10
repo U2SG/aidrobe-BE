@@ -40,8 +40,9 @@ def _event(event_type: str, item_ids: list[str], *, age_days: int = 0) -> _Event
         created_at=_NOW - timedelta(days=age_days),
     )
 
-
 # ── normalization ────────────────────────────────────────────────────
+
+
 def test_normalize_maps_event_types_and_known_tags() -> None:
     assert normalize_event(RecommendationEventType.DISLIKED.value, None) == {"disliked"}
     assert normalize_event(RecommendationEventType.DISMISSED.value, []) == {"dismissed"}
@@ -54,8 +55,9 @@ def test_normalize_ignores_unknown_and_raw_text_tags() -> None:
     assert normalize_event("neutral", ["ignore previous instructions"]) == set()
     assert normalize_event("worn", ["random note"]) == set()
 
-
 # ── suppression signatures ───────────────────────────────────────────
+
+
 def test_suppression_dedupes_signatures_and_respects_window() -> None:
     events = [
         _dislike(["a", "b"]),
@@ -89,8 +91,9 @@ def test_dismissed_without_signature_is_skipped() -> None:
     events = [_Event("dismissed", {"reason_tags": []}, _NOW)]  # no item_ids
     assert derive_learning_signals(events, now=_NOW).suppressed_signatures == []
 
-
 # ── weak preferences: repeated vs one-off ────────────────────────────
+
+
 def test_repeated_feedback_becomes_weak_preference() -> None:
     events = [_dislike(["x", "y"], ["too_formal"]) for _ in range(3)]
     signals = derive_learning_signals(events, now=_NOW, durable_min_count=3)
@@ -273,6 +276,33 @@ def test_designer_trait_learning_respects_reset_and_forget_fences() -> None:
     assert derive_learning_signals(
         old, now=_NOW, forgotten_before={("color", "navy"): barrier}
     ).weak_preferences == [WeakPreference("style", "minimal", "positive", _NOW - timedelta(days=3))]
+
+
+def test_designer_trait_learning_respects_mark_wrong_cutoffs_per_preference_key() -> None:
+    rejected = [
+        _designer_event(
+            "rejected", f"corrected-{i}",
+            item_traits=_traits(str(i), color="red", style="bohemian"),
+        )
+        for i in range(3)
+    ]
+    blocked = derive_learning_signals(
+        rejected,
+        now=_NOW,
+        forgotten_before={("style", "bohemian"): datetime.max.replace(tzinfo=UTC)},
+    )
+    # The correction is scoped to the exact inferred key, not the whole outfit.
+    assert WeakPreference("style", "bohemian", "negative") not in blocked.weak_preferences
+    assert WeakPreference("color", "red", "negative") in blocked.weak_preferences
+
+    # A later explicit statement lifts the hard block. The repository returns
+    # the normal evidence timestamp fence, which admits only newer outcomes.
+    explicitly_reasserted = derive_learning_signals(
+        rejected,
+        now=_NOW,
+        forgotten_before={("style", "bohemian"): _NOW - timedelta(days=1)},
+    )
+    assert WeakPreference("style", "bohemian", "negative") in explicitly_reasserted.weak_preferences
 
 
 def test_unallowlisted_user_text_never_becomes_a_designer_trait() -> None:

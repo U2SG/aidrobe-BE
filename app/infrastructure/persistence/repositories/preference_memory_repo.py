@@ -116,6 +116,7 @@ class SqlAlchemyPreferenceMemoryRepository:
                 "evidence_at": incoming_at,
                 "evidence_count": evidence_count,
                 "last_observed_at": incoming_last_observed_at,
+                "deletion_reason": None,
                 "updated_at": now,
             },
             where=newer_evidence if explicit else and_(
@@ -155,7 +156,13 @@ class SqlAlchemyPreferenceMemoryRepository:
         return list(result)
 
     async def learning_cutoffs(self, user_id: uuid.UUID) -> tuple[datetime | None, dict[tuple[str, str], datetime]]:
-        """Only post-correction events may support a new global weak signal."""
+        """Fence old evidence; a marked-wrong correction blocks implicit relearning.
+
+        Ordinary deletion/forget permits genuinely new evidence to relearn the
+        key. A marked-wrong correction is stronger: behavioral signals for that
+        global key stay blocked until the user clears memory or explicitly
+        states the preference again. Explicit writes do not use this cutoff.
+        """
         reset_at = await self.session.scalar(select(User.memory_cleared_at).where(User.id == user_id))
         revoked = await self.session.execute(
             select(
@@ -168,7 +175,57 @@ class SqlAlchemyPreferenceMemoryRepository:
                 UserPreferenceMemory.scope == {},
             ).group_by(UserPreferenceMemory.preference_type, func.lower(UserPreferenceMemory.preference_value))
         )
-        return reset_at, {(ptype, value): stamp for ptype, value, stamp in revoked if stamp is not None}
+        cutoffs = {
+            (ptype, value): stamp
+            for ptype, value, stamp in revoked
+            if stamp is not None
+        }
+        marked_wrong = await self.session.execute(
+            select(
+                UserPreferenceMemory.preference_type,
+                func.lower(UserPreferenceMemory.preference_value),
+                func.max(UserPreferenceMemory.deleted_at),
+            ).where(
+                UserPreferenceMemory.user_id == user_id,
+                UserPreferenceMemory.deleted_at.is_not(None),
+                UserPreferenceMemory.deletion_reason == "marked_wrong",
+                UserPreferenceMemory.scope == {},
+            ).group_by(UserPreferenceMemory.preference_type, func.lower(UserPreferenceMemory.preference_value))
+        )
+        explicit_reassertions = await self.session.execute(
+            select(
+                UserPreferenceMemory.preference_type,
+                func.lower(UserPreferenceMemory.preference_value),
+                func.max(UserPreferenceMemory.evidence_at),
+            ).where(
+                UserPreferenceMemory.user_id == user_id,
+                UserPreferenceMemory.source == "explicit_user_statement",
+                UserPreferenceMemory.scope == {},
+                UserPreferenceMemory.evidence_at.is_not(None),
+            ).group_by(UserPreferenceMemory.preference_type, func.lower(UserPreferenceMemory.preference_value))
+        )
+        explicit_at_by_key = {
+            (preference_type, preference_value): evidence_at
+            for preference_type, preference_value, evidence_at in explicit_reassertions
+            if evidence_at is not None
+        }
+        blocked_forever = datetime.max.replace(tzinfo=UTC)
+        for preference_type, preference_value, corrected_at in marked_wrong:
+            key = (preference_type, preference_value)
+            explicit_at = explicit_at_by_key.get(key)
+            # A later explicit statement is an intentional override of the
+            # correction. It also lifts the behavioral-learning block if the
+            # user subsequently deletes that explicit memory.
+            explicitly_reasserted = (
+                explicit_at is not None and corrected_at is not None and explicit_at > corrected_at
+            )
+            if (
+                corrected_at is not None
+                and (reset_at is None or corrected_at > reset_at)
+                and not explicitly_reasserted
+            ):
+                cutoffs[key] = blocked_forever
+        return reset_at, cutoffs
 
     async def soft_delete_all_live(self, user_id: uuid.UUID) -> int:
         user = await self.lock_user(user_id)
@@ -177,7 +234,7 @@ class SqlAlchemyPreferenceMemoryRepository:
         ids = list(await self.session.scalars(
             update(UserPreferenceMemory)
             .where(UserPreferenceMemory.user_id == user_id, UserPreferenceMemory.deleted_at.is_(None))
-            .values(deleted_at=now)
+            .values(deleted_at=now, deletion_reason="cleared")
             .returning(UserPreferenceMemory.id)
         ))
         # Advance the watermark even when no rows exist: old events may not
@@ -186,7 +243,15 @@ class SqlAlchemyPreferenceMemoryRepository:
         await self.session.flush()
         return len(ids)
 
-    async def soft_delete(self, user_id: uuid.UUID, preference_id: uuid.UUID) -> bool:
+    async def soft_delete(
+        self,
+        user_id: uuid.UUID,
+        preference_id: uuid.UUID,
+        *,
+        deletion_reason: str = "deleted",
+    ) -> bool:
+        if deletion_reason not in {"deleted", "marked_wrong"}:
+            raise ValueError("unsupported preference deletion reason")
         # Foreign/unknown ids remain a no-op even for a nonexistent caller.
         owned = await self.session.scalar(select(UserPreferenceMemory.id).where(
             UserPreferenceMemory.id == preference_id, UserPreferenceMemory.user_id == user_id
@@ -205,6 +270,7 @@ class SqlAlchemyPreferenceMemoryRepository:
             return False
         now = datetime.now(UTC)
         row.deleted_at = now
+        row.deletion_reason = deletion_reason
         await self.reset_context(user, now)
         await self.session.flush()
         return True
@@ -238,7 +304,7 @@ class SqlAlchemyPreferenceMemoryRepository:
                 *key,
                 UserPreferenceMemory.deleted_at.is_(None),
                 or_(UserPreferenceMemory.evidence_at.is_(None), UserPreferenceMemory.evidence_at <= revoked_at),
-            ).values(deleted_at=revoked_at)
+            ).values(deleted_at=revoked_at, deletion_reason="forgotten")
             .returning(UserPreferenceMemory.id)
         ))
         new_fence = False
@@ -252,6 +318,7 @@ class SqlAlchemyPreferenceMemoryRepository:
                     user_id=user_id, preference_type=pref_type, preference_value=value,
                     polarity="neutral", confidence=0, source="explicit_user_statement",
                     scope=scope, evidence_at=revoked_at, deleted_at=revoked_at,
+                    deletion_reason="forgotten",
                 ))
                 new_fence = True
         if ids or new_fence:

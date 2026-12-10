@@ -260,6 +260,8 @@ async def test_soft_delete_excludes_from_read_and_allows_revival(
         source=SOURCE_EXPLICIT,
     )
     assert await repo.soft_delete(user_id, row.id) is True
+    await db_session.refresh(row)
+    assert row.deletion_reason == "deleted"
     memory = await read_preference_memory(repo, user_id)
     assert memory["negative"] == []
     # Foreign-id soft delete is a no-op.

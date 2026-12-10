@@ -187,6 +187,10 @@ async def test_delete_and_mark_wrong_remove_item_and_audit(
         listed = await client.get("/v1/profile/memory", headers={"X-User-Id": str(user_id)})
     assert del_resp.status_code == 200
     assert wrong_resp.status_code == 200
+    await db_session.refresh(row1)
+    await db_session.refresh(row2)
+    assert row1.deletion_reason == "deleted"
+    assert row2.deletion_reason == "marked_wrong"
     assert listed.json()["data"]["preferences"] == []
     actions = set(
         await db_session.scalars(select(AuditLog.action).where(AuditLog.user_id == user_id))
@@ -207,12 +211,16 @@ async def test_foreign_memory_id_is_404(db_session: AsyncSession, data_trust_on:
 
 async def test_clear_memory_only(db_session: AsyncSession, data_trust_on: None) -> None:
     user_id = await _seed_user(db_session)
-    await _seed_pref(db_session, user_id, "不喜欢亮色")
-    await _seed_pref(db_session, user_id, "不喜欢碎花", pref_type="style")
+    row1 = await _seed_pref(db_session, user_id, "不喜欢亮色")
+    row2 = await _seed_pref(db_session, user_id, "不喜欢碎花", pref_type="style")
     async with _client(db_session) as client:
         resp = await client.delete("/v1/profile/memory", headers={"X-User-Id": str(user_id)})
         listed = await client.get("/v1/profile/memory", headers={"X-User-Id": str(user_id)})
     assert resp.json()["data"]["deleted"] == 2
+    await db_session.refresh(row1)
+    await db_session.refresh(row2)
+    assert row1.deletion_reason == "cleared"
+    assert row2.deletion_reason == "cleared"
     assert listed.json()["data"]["preferences"] == []
 
 

@@ -951,10 +951,10 @@ async def test_designer_explicit_rejection_learns_negative_style_after_three_ses
         )
 
 
-async def test_designer_memory_correction_removes_stale_outcomes_and_requires_fresh_evidence(
+async def test_designer_memory_deletion_removes_stale_outcomes_and_requires_fresh_evidence(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A corrected memory stops steering Designer immediately; old outcomes cannot relearn it."""
+    """An ordinary delete stops steering Designer until genuinely fresh evidence arrives."""
     app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
     settings.ENABLE_FEEDBACK_LEARNING = True
     settings.ENABLE_DATA_TRUST = True
@@ -1033,58 +1033,59 @@ async def test_designer_memory_correction_removes_stale_outcomes_and_requires_fr
         )
         assert "bohemian" in model.seen_system_prompts[-1]
 
-        # Exercise the same mark-wrong endpoint used by the iOS Memory page.
-        wrong = await client.post(f"/v1/profile/memory/{learned_id}/mark-wrong")
-        assert wrong.status_code == 200, wrong.text
-        memory_after_wrong = await client.get("/v1/profile/memory")
-        assert memory_after_wrong.status_code == 200, memory_after_wrong.text
+        # Exercise the ordinary delete endpoint used by the iOS Memory page.
+        deleted = await client.delete(f"/v1/profile/memory/{learned_id}")
+        assert deleted.status_code == 200, deleted.text
+        memory_after_delete = await client.get("/v1/profile/memory")
+        assert memory_after_delete.status_code == 200, memory_after_delete.text
         assert not any(
             row["type"] == "style" and row["label"] == "bohemian"
-            for row in memory_after_wrong.json()["data"]["preferences"]
+            for row in memory_after_delete.json()["data"]["preferences"]
         )
-        after_wrong = await preference_repo.list_live(user_id)
+        after_delete = await preference_repo.list_live(user_id)
         assert not any(
             row.preference_type == "style" and row.preference_value == "bohemian"
-            for row in after_wrong
+            for row in after_delete
         )
         deleted_row = await db_session.get(UserPreferenceMemory, learned_id, populate_existing=True)
         assert deleted_row is not None and deleted_row.deleted_at is not None
+        assert deleted_row.deletion_reason == "deleted"
         revoked_at = deleted_row.deleted_at
 
-        # The next Designer turn no longer receives the corrected memory and
+        # The next Designer turn no longer receives the deleted memory and
         # returns to the unsteered choice. Old feedback remains in the event log,
-        # but the revocation fence prevents it from recreating the memory.
-        corrected = await client.post("/v1/ask", json={
+        # but the deletion fence prevents it from recreating the memory.
+        unsteered = await client.post("/v1/ask", json={
             "question": "重新设计一套通勤穿搭",
             "design_mode": True,
             "request_id": str(uuid.uuid4()),
         })
-        assert corrected.status_code == 200, corrected.text
-        corrected_ids = {
-            entry["item_id"] for entry in corrected.json()["styling"]["outfit"]["items"]
+        assert unsteered.status_code == 200, unsteered.text
+        unsteered_ids = {
+            entry["item_id"] for entry in unsteered.json()["styling"]["outfit"]["items"]
         }
-        assert str(items[0].id) in corrected_ids
+        assert str(items[0].id) in unsteered_ids
         assert not any(
             entry["type"] == "style" and entry["value"] == "bohemian"
             for entry in model.preferences_after_update["negative"]
         )
         assert "bohemian" not in model.seen_system_prompts[-1]
 
-        corrected_feedback = await client.post(
-            f"/v1/ask/{corrected.json()['ask_session_id']}/feedback",
+        unsteered_feedback = await client.post(
+            f"/v1/ask/{unsteered.json()['ask_session_id']}/feedback",
             json={"feedback_type": "dislike", "reason_tags": []},
         )
-        assert corrected_feedback.status_code == 200, corrected_feedback.text
+        assert unsteered_feedback.status_code == 200, unsteered_feedback.text
         assert not any(
             row.preference_type == "style" and row.preference_value == "bohemian"
             for row in await preference_repo.list_live(user_id)
         )
 
-        # One and two post-correction conversations are insufficient. The third
+        # One and two post-delete conversations are insufficient. The third
         # fresh independent outcome may legitimately teach the same trait again.
         for index in range(2):
             await design_and_reject(
-                client, f"纠正后的新反馈 {index + 1}", items[0],
+                client, f"删除后的新反馈 {index + 1}", items[0],
             )
             live = await preference_repo.list_live(user_id)
             current = [
