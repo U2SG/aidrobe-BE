@@ -1144,4 +1144,4 @@ async def test_designer_memory_correction_removes_stale_outcomes_and_requires_fr
                 assert current[0].polarity == "negative"
                 assert current[0].evidence_count == 3
                 assert current[0].evidence_at is not None
-                assert current[0].evidence_at > cleared_user.memory_cleared_at\n
+                assert current[0].evidence_at > cleared_user.memory_cleared_at
