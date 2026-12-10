@@ -468,10 +468,32 @@ class StylingService:
         )
         target_date = source_daily.recommendation_date if source_daily else constraints.target_date
         applied = AppliedOverride.from_snapshot(source_daily.context_json or {}) if source_daily else None
-        before_item_ids = [
-            str(item.item_id) for item in sorted(base.items, key=lambda entry: entry.display_order)
-        ]
-        after_item_ids = [str(item.id) for item in items]
+        event_metadata: dict[str, Any] = {
+            "revision_id": str(revision.id),
+            "before_outfit_id": str(base.id),
+            "replacement_item_id": str(replacement_item_id),
+            "role": next(item.role for item in base.items if item.item_id == item_id),
+            "target_date": target_date.isoformat() if target_date else None,
+            "formal_constraint": FORMAL if applied and FORMAL in applied.constraints else None,
+            "swap_reason": swap_reason,
+        }
+        if source is not None:
+            before_item_ids = [
+                str(item.item_id) for item in sorted(base.items, key=lambda entry: entry.display_order)
+            ]
+            after_item_ids = [str(item.id) for item in items]
+            event_metadata.update({
+                "designer_outcome": "modified",
+                "conversation_id": str(revision.conversation_id),
+                "source_conversation_id": str(source.conversation_id),
+                "source_styling_revision_id": str(source.id),
+                "source_revision": source.revision,
+                "styling_revision_id": str(revision.id),
+                "styling_revision": revision.revision,
+                "before_item_ids": before_item_ids,
+                "after_item_ids": after_item_ids,
+                "item_ids": after_item_ids,
+            })
         await self.recommendations.add_recommendation_event(RecommendationEvent(
             user_id=self.user_id,
             recommendation_id=source_daily.id if source_daily else None,
@@ -479,27 +501,7 @@ class StylingService:
             item_id=item_id,
             event_type=RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
             source="revision",
-            event_metadata={
-                "revision_id": str(revision.id),
-                "before_outfit_id": str(base.id),
-                "replacement_item_id": str(replacement_item_id),
-                "role": next(item.role for item in base.items if item.item_id == item_id),
-                "target_date": target_date.isoformat() if target_date else None,
-                "formal_constraint": FORMAL if applied and FORMAL in applied.constraints else None,
-                "swap_reason": swap_reason,
-                "before_item_ids": before_item_ids,
-                "after_item_ids": after_item_ids,
-                "item_ids": after_item_ids,
-                **({
-                    "designer_outcome": "modified",
-                    "conversation_id": str(revision.conversation_id),
-                    "source_conversation_id": str(source.conversation_id),
-                    "source_styling_revision_id": str(source.id),
-                    "source_revision": source.revision,
-                    "styling_revision_id": str(revision.id),
-                    "styling_revision": revision.revision,
-                } if source is not None else {}),
-            },
+            event_metadata=event_metadata,
             created_at=utc_now(),
         ))
         return revision
