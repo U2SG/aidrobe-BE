@@ -258,6 +258,44 @@ async def test_forget_commits_before_an_older_turn_first_writes_memory(postgres_
         await engine.dispose()
 
 
+async def test_mark_wrong_blocks_implicit_learning_until_memory_clear(
+    db_session: AsyncSession,
+) -> None:
+    user, repo = await _setup(db_session)
+    row = await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="red",
+        polarity="negative", confidence=0.4, source=SOURCE_FEEDBACK,
+        evidence_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    assert await repo.soft_delete(user.id, row.id, deletion_reason="marked_wrong")
+    reset_at, cutoffs = await repo.learning_cutoffs(user.id)
+    assert reset_at is None
+    assert cutoffs[("color", "red")] == datetime.max.replace(tzinfo=UTC)
+
+    # Clear-all advances a user-wide watermark beyond the correction, removing
+    # its implicit-learning block while retaining the ordinary timestamp fence.
+    await repo.soft_delete_all_live(user.id)
+    reset_at, cutoffs = await repo.learning_cutoffs(user.id)
+    assert reset_at is not None
+    assert cutoffs[("color", "red")] != datetime.max.replace(tzinfo=UTC)
+    assert cutoffs[("color", "red")] == row.deleted_at
+
+
+async def test_mark_wrong_scoped_memory_does_not_block_global_behavioral_learning(
+    db_session: AsyncSession,
+) -> None:
+    user, repo = await _setup(db_session)
+    row = await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="red",
+        polarity="negative", confidence=0.9, source=SOURCE_EXPLICIT,
+        scope={"occasion": "work"},
+    )
+    assert await repo.soft_delete(user.id, row.id, deletion_reason="marked_wrong")
+    reset_at, cutoffs = await repo.learning_cutoffs(user.id)
+    assert reset_at is None
+    assert cutoffs == {}
+
+
 async def test_expired_weak_memory_does_not_reach_any_reader(db_session: AsyncSession) -> None:
     user, repo = await _setup(db_session)
     row = await record_preference(

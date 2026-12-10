@@ -188,10 +188,16 @@ async def list_learned_memory(
 
 
 async def _delete_one(
-    session: AsyncSession, user_id: uuid.UUID, preference_id: uuid.UUID, action: str, redis_client: Redis
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    preference_id: uuid.UUID,
+    action: str,
+    redis_client: Redis,
+    *,
+    deletion_reason: str = "deleted",
 ) -> ResponseModel[MemoryMutationResponse]:
     deleted = await SqlAlchemyPreferenceMemoryRepository(session).soft_delete(
-        user_id, preference_id
+        user_id, preference_id, deletion_reason=deletion_reason
     )
     if not deleted:
         # Not yours / unknown → 404, never reveal existence.
@@ -233,11 +239,19 @@ async def mark_memory_item_wrong(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     redis_client: Annotated[Redis, Depends(get_redis_client)],
 ) -> ResponseModel[MemoryMutationResponse]:
-    """Same removal as DELETE, but audited distinctly — "this is wrong" is a
-    correction signal future learning can weigh, not just a removal."""
+    """Remove this memory and fence future behavioral inference for its global key.
+
+    A later explicit user statement or a full memory reset can intentionally
+    lift the correction; ordinary deletion retains its existing relearning path.
+    """
     _require_data_trust()
     return await _delete_one(
-        session, current_user.id, preference_id, audit.ACTION_MEMORY_MARKED_WRONG, redis_client
+        session,
+        current_user.id,
+        preference_id,
+        audit.ACTION_MEMORY_MARKED_WRONG,
+        redis_client,
+        deletion_reason="marked_wrong",
     )
 
 

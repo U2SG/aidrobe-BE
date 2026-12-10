@@ -657,6 +657,8 @@ Designer 颜色拒绝能够经由记忆改变后续 Today 排序。旧记录无�
 继续验证 clear-all 水位线能阻断全部清除前事件，且清除后的三次新证据可以重新学习。
 详见 `docs/memory-correction-e2e-v1.5.md`。
 
+**后端 / iOS 实施增量 1.6（PR 待 CI）：** 区分「这条不准」与普通删除：前者持久化为纠正限制，阻止同一全局偏好被行为信号再次推断；明确用户陈述仍可覆盖。普通删除仍允许全新证据达到阈值后重新学习；全部清空会重置旧纠正限制。iOS 不再把启发式 confidence_score 显示成概率百分比，并按明确表达、反馈、历史记录推断区分证据来源。详见 `docs/memory-correction-semantics-v1.6.md`。
+
 ### P1-3 室内 / 通勤气候
 
 BE #84 / #103 与 FE #90 已接入 `commute_exposure`、`indoor_climate_inference` 和 temperature mismatch telemetry；下一步开启 flag，以受控 case 验证阈值、可移除外层策略和误推断率。主动微问题仍只允许出现在 DepartureTime 触点，且必须可跳过。
