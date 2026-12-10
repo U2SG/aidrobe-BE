@@ -25,13 +25,14 @@ from app.infrastructure.cache.client import get_redis_client
 from app.infrastructure.persistence.models.ask_conversation import AskMessage
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.models.outfit_visual import OutfitVisualAsset
+from app.infrastructure.persistence.models.preference_memory import UserPreferenceMemory
 from app.infrastructure.persistence.models.recommendation import RecommendationEvent
 from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.preference_memory_repo import SqlAlchemyPreferenceMemoryRepository
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.infrastructure.persistence.session import get_db_session
-from app.presentation.api.v1.routers import ask, outfit_visual, packing_list, recommendations
+from app.presentation.api.v1.routers import ask, outfit_visual, packing_list, profile as profile_router, recommendations
 from app.presentation.middlewares.exception_handler import setup_exception_handlers
 
 
@@ -68,6 +69,7 @@ class _Designer:
         self.adapt_shoes_to_wear_feedback = False
         self.seen_briefs: list[dict[str, Any]] = []
         self.preferences_after_update: dict[str, Any] = {}
+        self.follow_learned_preferences = False
         self.seen_wear_feedback: list[list[dict[str, Any]]] = []
         self.seen_system_prompts: list[str] = []
 
@@ -121,7 +123,14 @@ class _Designer:
             return ToolAskAnswer(json.dumps({
                 "answer": "条件已经记下，想要更正式还是更轻松一点？", "reply_kind": "general", "referenced_items": [],
             }, ensure_ascii=False), 7)
-        top = "red" if self.explore or self.change_unrequested_top else "white"
+        if self.follow_learned_preferences:
+            avoids_bohemian = any(
+                entry.get("type") == "style" and entry.get("value") == "bohemian"
+                for entry in self.preferences_after_update.get("negative", [])
+            )
+            top = "red" if avoids_bohemian else "white"
+        else:
+            top = "red" if self.explore or self.change_unrequested_top else "white"
         selected = [position("top", top), position("bottom", "black"), position("shoes", shoes)]
         if self.add_outerwear and not self.omit_outerwear:
             selected.append(position("outerwear", "navy"))
@@ -939,3 +948,200 @@ async def test_designer_explicit_rejection_learns_negative_style_after_three_ses
             entry["type"] == "style" and entry["value"] == "bohemian"
             for entry in model.preferences_after_update["negative"]
         )
+
+
+async def test_designer_memory_correction_removes_stale_outcomes_and_requires_fresh_evidence(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A corrected memory stops steering Designer immediately; old outcomes cannot relearn it."""
+    app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
+    settings.ENABLE_FEEDBACK_LEARNING = True
+    settings.ENABLE_DATA_TRUST = True
+    monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
+    monkeypatch.setattr(profile_router, "get_settings", lambda: settings)
+    app.include_router(profile_router.router)
+    model.follow_learned_preferences = True
+
+    # The same learnable trait spans three independent garment categories/items.
+    # A rejected outfit therefore creates a durable negative style memory only
+    # after three separate Designer conversations.
+    for item in items[:3]:
+        item.style_tags = ["bohemian"]
+    await db_session.flush()
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+
+    headers = {"X-User-Id": str(user_id)}
+    preference_repo = SqlAlchemyPreferenceMemoryRepository(db_session)
+
+    async def design_and_reject(
+        client: AsyncClient, question: str, expected_top: WardrobeItem,
+    ) -> dict[str, Any]:
+        response = await client.post("/v1/ask", json={
+            "question": question,
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["styling"] is not None
+        selected = {entry["item_id"] for entry in body["styling"]["outfit"]["items"]}
+        assert str(expected_top.id) in selected
+        rejected = await client.post(
+            f"/v1/ask/{body['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": []},
+        )
+        assert rejected.status_code == 200, rejected.text
+        return body
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
+    ) as client:
+        # Three old rejections teach the model to avoid bohemian styling.
+        for index in range(3):
+            await design_and_reject(client, f"设计一套通勤穿搭，旧反馈 {index + 1}", items[0])
+            live = await preference_repo.list_live(user_id)
+            learned = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index < 2:
+                assert learned == []
+            else:
+                assert len(learned) == 1
+                assert learned[0].polarity == "negative"
+                assert learned[0].evidence_count == 3
+
+        learned_id = learned[0].id
+        # The next Designer turn receives the memory and chooses the non-bohemian
+        # red top. This checks the actual tool-driven Designer path, not just DB state.
+        guided = await client.post("/v1/ask", json={
+            "question": "再设计一套通勤穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert guided.status_code == 200, guided.text
+        guided_ids = {
+            entry["item_id"] for entry in guided.json()["styling"]["outfit"]["items"]
+        }
+        assert str(items[4].id) in guided_ids
+        assert any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+        assert "bohemian" in model.seen_system_prompts[-1]
+
+        # Exercise the same mark-wrong endpoint used by the iOS Memory page.
+        wrong = await client.post(f"/v1/profile/memory/{learned_id}/mark-wrong")
+        assert wrong.status_code == 200, wrong.text
+        memory_after_wrong = await client.get("/v1/profile/memory")
+        assert memory_after_wrong.status_code == 200, memory_after_wrong.text
+        assert not any(
+            row["type"] == "style" and row["label"] == "bohemian"
+            for row in memory_after_wrong.json()["data"]["preferences"]
+        )
+        after_wrong = await preference_repo.list_live(user_id)
+        assert not any(
+            row.preference_type == "style" and row.preference_value == "bohemian"
+            for row in after_wrong
+        )
+        deleted_row = await db_session.get(UserPreferenceMemory, learned_id, populate_existing=True)
+        assert deleted_row is not None and deleted_row.deleted_at is not None
+        revoked_at = deleted_row.deleted_at
+
+        # The next Designer turn no longer receives the corrected memory and
+        # returns to the unsteered choice. Old feedback remains in the event log,
+        # but the revocation fence prevents it from recreating the memory.
+        corrected = await client.post("/v1/ask", json={
+            "question": "重新设计一套通勤穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert corrected.status_code == 200, corrected.text
+        corrected_ids = {
+            entry["item_id"] for entry in corrected.json()["styling"]["outfit"]["items"]
+        }
+        assert str(items[0].id) in corrected_ids
+        assert not any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+        assert "bohemian" not in model.seen_system_prompts[-1]
+
+        corrected_feedback = await client.post(
+            f"/v1/ask/{corrected.json()['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": []},
+        )
+        assert corrected_feedback.status_code == 200, corrected_feedback.text
+        assert not any(
+            row.preference_type == "style" and row.preference_value == "bohemian"
+            for row in await preference_repo.list_live(user_id)
+        )
+
+        # One and two post-correction conversations are insufficient. The third
+        # fresh independent outcome may legitimately teach the same trait again.
+        for index in range(2):
+            await design_and_reject(
+                client, f"纠正后的新反馈 {index + 1}", items[0],
+            )
+            live = await preference_repo.list_live(user_id)
+            current = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index == 0:
+                assert current == []
+            else:
+                assert len(current) == 1
+                assert current[0].id != learned_id
+                assert current[0].polarity == "negative"
+                assert current[0].evidence_count == 3
+                assert current[0].evidence_at is not None and current[0].evidence_at > revoked_at
+                relearned_after_correction_id = current[0].id
+
+        # Clear-all advances a user-wide watermark. It must not resurrect any
+        # of the pre-clear outcomes, even when the learner runs again.
+        cleared = await client.delete("/v1/profile/memory")
+        assert cleared.status_code == 200, cleared.text
+        assert await preference_repo.list_live(user_id) == []
+        memory_after_clear = await client.get("/v1/profile/memory")
+        assert memory_after_clear.status_code == 200, memory_after_clear.text
+        assert memory_after_clear.json()["data"]["preferences"] == []
+        after_clear = await client.post("/v1/ask", json={
+            "question": "清空记忆后重新设计一套",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert after_clear.status_code == 200, after_clear.text
+        assert not any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+        assert "bohemian" not in model.seen_system_prompts[-1]
+        one_post_clear_feedback = await client.post(
+            f"/v1/ask/{after_clear.json()['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": []},
+        )
+        assert one_post_clear_feedback.status_code == 200, one_post_clear_feedback.text
+        assert await preference_repo.list_live(user_id) == []
+        cleared_user = await db_session.get(User, user_id, populate_existing=True)
+        assert cleared_user is not None and cleared_user.memory_cleared_at is not None
+        for index in range(2):
+            await design_and_reject(
+                client, f"清空后的新反馈 {index + 1}", items[0],
+            )
+            live = await preference_repo.list_live(user_id)
+            current = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index == 0:
+                assert current == []
+            else:
+                assert len(current) == 1
+                assert current[0].id != relearned_after_correction_id
+                assert current[0].polarity == "negative"
+                assert current[0].evidence_count == 3
+                assert current[0].evidence_at is not None
+                assert current[0].evidence_at > cleared_user.memory_cleared_at\n
