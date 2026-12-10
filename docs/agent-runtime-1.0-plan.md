@@ -118,6 +118,22 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
   evidence only; it does not turn one-off actions into durable preferences.
 - See `docs/designer-outcome-attribution-v1.md` for the event contract and boundaries.
 
+### Post-1.1 increment · Designer Outcome Learning 1.2
+
+- Snapshot only allowlisted item traits on Designer acceptance/rejection and before/after modifications.
+- Learn positive/negative color and style signals only after three distinct conversations,
+  two distinct items, and two categories; respect reset/forget fences and abstain on
+  conflicting evidence.
+- Treat casual swaps as category flexibility cues only. Explicit allowlisted swap
+  reasons reuse the existing reason-learning path.
+- Surface repeatedly adjusted categories to Designer as non-binding flexibility cues,
+  never as dislike or a standing constraint.
+- Reuse `recommendation_events` and `UserPreferenceMemory`; no schema migration or new memory store.
+- See `docs/designer-outcome-learning-v1.2.md` for thresholds, privacy boundary, and holdout evaluation.
+
 ### Rollout status
 
-All four planned implementation slices are present. Production rollout remains separate: the stacked branch still requires full CI, migration round-trip, review of the resulting PR and explicit rollout approval.
+All four Runtime 1.0 implementation slices are present. The 1.1 outcome-attribution
+and 1.2 outcome-learning increments are stacked follow-ons, not production rollout
+approval. Each still requires full GitHub CI, PR review, and explicit rollout approval;
+1.2 must also pass its separate synthetic holdout gate.

@@ -19,7 +19,7 @@ import re
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 import structlog
@@ -63,6 +63,10 @@ from app.application.preferences.memory import (
     record_preference,
 )
 from app.application.purchase.choose_purchase import choose_purchase
+from app.application.recommendations.feedback_learning import (
+    DEFAULT_SUPPRESSION_DAYS,
+    derive_learning_signals,
+)
 from app.application.safety.copy_guard import find_forbidden_terms, sanitize_generated_copy
 from app.application.style.inspiration_analysis import apply_visual_style, learn_from_image
 from app.common import error_codes
@@ -1179,6 +1183,25 @@ async def answer_question(
     for past in await SqlAlchemyAskRepository(session).list_for_user(user_id, limit=5, offset=0):
         recent_refs.update(str(ref) for ref in (past.item_refs or []))
     recent_positions = [pos + 1 for pos, it in enumerate(items) if str(it.id) in recent_refs]
+    modified_category_tendencies: list[tuple[str, int]] = []
+    if designing and settings.ENABLE_FEEDBACK_LEARNING:
+        learning_now = datetime.now(UTC)
+        preference_repo = SqlAlchemyPreferenceMemoryRepository(session)
+        reset_at, forgotten_before = await preference_repo.learning_cutoffs(user_id)
+        recent_events = await SqlAlchemyRecommendationRepository(session).list_recommendation_events(
+            user_id, since=learning_now - timedelta(days=DEFAULT_SUPPRESSION_DAYS),
+        )
+        behavior_signals = derive_learning_signals(
+            recent_events,
+            now=learning_now,
+            reset_at=reset_at,
+            forgotten_before=forgotten_before,
+        )
+        modified_category_tendencies = [
+            (entry.category, entry.conversation_count)
+            for entry in behavior_signals.modified_categories
+        ]
+
     butler = None
     if tooling and not inspiration_only and packing_answer is None:
         butler = AskButler(
@@ -1201,6 +1224,7 @@ async def answer_question(
             question=question,
             preference_memory_enabled=settings.ENABLE_PREFERENCE_MEMORY,
             reference_styles=set(inspiration_styles),
+            modified_category_tendencies=modified_category_tendencies,
         )
     system_prompt = _build_system_prompt(
         user_id,
