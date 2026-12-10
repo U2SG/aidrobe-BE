@@ -109,6 +109,16 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - Extended the opt-in live provider acceptance tests to emit JSONL records for verified Designer continuity and stored-response recovery. The report tool aggregates verified completion, unwanted slot changes, recovery correctness, budget observations, latency, request counts and input/output/total tokens.
 - Estimated cost is calculated only when the operator supplies explicit per-million-token prices for one exact model per provider and complete input/output usage is available for every round. Mixed-model prices, missing rates or incomplete usage never produce a guessed cost; unmeasured quality metrics remain null. Normal CI never calls paid providers.
 
+### Post-1.0 validation · Live tool-round recovery
+
+**Added as an opt-in acceptance increment on the stacked validation branch; it is not a fifth production feature slice.**
+
+- Exercise both Qwen and OpenAI with a synthetic Designer wardrobe and the real provider tool loop.
+- Inject a worker interruption immediately after the first tool receipt has been independently checkpointed. The Run must remain in flight, with no domain AskSession committed before recovery.
+- On retry, rebuild the same tool round from its journal, re-execute only the declared replay-safe setup tool, restore the pinned provider/model and budget, and complete the same Run.
+- Verify the first round becomes `tools_completed`, all tool calls have bounded hash-only receipts, the pinned task plan is unchanged, the final outfit satisfies locked-item and slot constraints, and exactly one AskSession / user-assistant message pair is committed.
+- The test is gated by `AIDROBE_LIVE_PROVIDER_ACCEPTANCE=1`; ordinary CI performs no paid provider calls. It uses a fresh testcontainer and synthetic wardrobe, does not change cost guards, and emits measured token/latency data without guessing missing usage or prices.
+
 ### Rollout status
 
-All four planned implementation slices are present. Production rollout remains separate: the stacked branch still requires full CI, migration round-trip, review of the resulting PR and explicit rollout approval.
+All four planned implementation slices are present. This post-1.0 acceptance increment validates the most failure-sensitive tool-round recovery boundary before rollout. Production rollout remains separate: the stacked branches still require full CI, migration round-trip, review of the resulting PRs and explicit rollout approval.
