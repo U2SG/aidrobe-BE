@@ -267,3 +267,232 @@ async def test_live_designer_provider_comparison(
             """), {"conversation": conversation}) == 4
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize("provider", ["qwen", "openai"])
+async def test_live_designer_tool_round_recovers_after_checkpointed_receipt(
+    postgres_url: str, monkeypatch: pytest.MonkeyPatch, provider: str,
+) -> None:
+    """A real tool-call round survives interruption after its first durable receipt."""
+    from app.application.ask.butler import AskButler
+    from app.application.ports.llm_context import ProviderRequestLedgerError
+    from app.infrastructure.llm import tool_loop
+
+    _configure(monkeypatch, provider, tools=True)
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    runtime = RuntimeActivities(factory, AidrobePlugin(llm_service, lambda: None))
+    env = ActivityEnvironment()
+    owner, conversation, top, jeans, shoes = (uuid4() for _ in range(5))
+    thread = str(uuid4())
+    provider_logger = openai_llm.logger if provider == "openai" else qwen_llm.logger
+    original_info = provider_logger.info
+    rounds: list[dict[str, Any]] = []
+
+    def collect_usage(event: str, **fields: Any) -> None:
+        if event == "ask.tool_loop.round":
+            rounds.append(fields)
+        original_info(event, **fields)
+
+    monkeypatch.setattr(provider_logger, "info", collect_usage)
+    original_update = AskButler.update_design_brief
+    brief_update_calls = 0
+
+    async def count_brief_update(self: AskButler, raw: dict[str, Any]) -> Any:
+        nonlocal brief_update_calls
+        brief_update_calls += 1
+        return await original_update(self, raw)
+
+    monkeypatch.setattr(AskButler, "update_design_brief", count_brief_update)
+    original_receipt = tool_loop.record_provider_tool_receipt
+    interrupted = False
+
+    async def interrupt_after_receipt(
+        request_attempt_id: UUID | None, *, call_id: str, receipt: dict[str, Any],
+    ) -> None:
+        nonlocal interrupted
+        await original_receipt(request_attempt_id, call_id=call_id, receipt=receipt)
+        if not interrupted:
+            interrupted = True
+            raise ProviderRequestLedgerError(
+                "live injected worker interruption after durable tool receipt"
+            )
+
+    question = "保留已锁定的白色上衣，选蓝色牛仔裤和白色运动鞋搭配，设计一套日常通勤穿搭。"
+    try:
+        async with factory.begin() as session:
+            session.add(User(id=owner))
+            await session.flush()
+            session.add(UserSettings(user_id=owner, timezone="Asia/Shanghai", locale="zh-CN"))
+            for item_id, title, category, color, formality in [
+                (top, "白色棉质上衣", "top", "white", 30),
+                (jeans, "蓝色直筒牛仔裤", "bottom", "blue", 30),
+                (shoes, "白色运动鞋", "shoes", "white", 10),
+            ]:
+                session.add(WardrobeItem(
+                    id=item_id, user_id=owner, title=title, category=category, color_main=color,
+                    status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
+                    formality_score=formality,
+                ))
+            session.add(AskConversation(
+                id=conversation, user_id=owner, title="Synthetic tool-round recovery acceptance",
+                styling_revision=1,
+                design_constraints=StylingConstraints(
+                    locked_item_ids=[top], goal="简洁通勤", scene="commute",
+                ).model_dump(mode="json"),
+            ))
+
+        ref = await _admit_live(factory, owner, thread, question, [{
+            "aggregate_type": "ask_conversation",
+            "aggregate_id": str(conversation),
+            "expected_revision": 1,
+        }])
+        assert await env.run(runtime.prepare, ref) == "ready"
+
+        with monkeypatch.context() as crash_patch:
+            crash_patch.setattr(tool_loop, "record_provider_tool_receipt", interrupt_after_receipt)
+            with pytest.raises(
+                ProviderRequestLedgerError,
+                match="live injected worker interruption after durable tool receipt",
+            ):
+                await env.run(runtime.decide, ref)
+
+        assert interrupted is True
+        assert brief_update_calls == 1
+        async with runtime.transaction(ref) as session:
+            pending_rows = (await session.execute(text("""
+                SELECT provider,model,response_id,stored,round_number,round_status,
+                       assistant_message,tool_receipts
+                FROM agent_provider_requests
+                WHERE tenant_id=:owner AND run_id=:run AND operation='tool_round'
+                ORDER BY round_number
+            """), {"owner": owner, "run": ref.run_id})).mappings().all()
+            effect_before = await session.scalar(text("""
+                SELECT status FROM agent_tool_executions
+                WHERE tenant_id=:owner AND run_id=:run AND tool_name='aidrobe.ask'
+            """), {"owner": owner, "run": ref.run_id})
+            sessions_before = await session.scalar(text("""
+                SELECT count(*) FROM ask_sessions WHERE user_id=:owner
+            """), {"owner": owner})
+        assert len(pending_rows) == 1
+        pending = pending_rows[0]
+        assert pending["provider"] == provider
+        assert pending["round_number"] == 1
+        assert pending["round_status"] == "tool_calls_pending"
+        assert isinstance(pending["assistant_message"], dict)
+        pending_calls = pending["assistant_message"]["tool_calls"]
+        assert pending_calls and pending_calls[0]["function"]["name"] == "update_design_brief"
+        pending_receipts = pending["tool_receipts"]
+        assert isinstance(pending_receipts, dict) and pending_receipts
+        assert pending_calls[0]["id"] in pending_receipts
+        assert pending_receipts[pending_calls[0]["id"]]["replay_policy"] == "reexecute"
+        assert effect_before == "in_flight" and sessions_before == 0
+        if provider == "openai":
+            assert pending["stored"] is True and pending["response_id"]
+        else:
+            assert pending["stored"] is False and pending["response_id"] is None
+
+        started = monotonic()
+        assert await env.run(runtime.decide, ref) == "committed"
+        recovery_ms = round((monotonic() - started) * 1000)
+        assert brief_update_calls == 2
+        assert await env.run(runtime.decide, ref) == "committed"
+        assert await env.run(runtime.narrate, ref) == "committed"
+        assert await env.run(runtime.settle, ref, "committed") == "completed"
+
+        async with runtime.transaction(ref) as session:
+            row = (await session.execute(text("""
+                SELECT s.item_refs,s.context FROM ask_sessions s
+                JOIN ask_messages m ON m.ask_session_id=s.id AND m.role='assistant'
+                WHERE m.conversation_id=:conversation ORDER BY s.created_at DESC LIMIT 1
+            """), {"conversation": conversation})).mappings().one()
+            usage = (await session.execute(text("""
+                SELECT count(*) AS requests,coalesce(sum(tokens_used),0) AS tokens,
+                       array_agg(DISTINCT provider) AS providers,
+                       array_agg(DISTINCT model) AS pinned_models
+                FROM agent_provider_requests
+                WHERE tenant_id=:owner AND run_id=:run AND operation='tool_round'
+            """), {"owner": owner, "run": ref.run_id})).mappings().one()
+            tool_rounds = (await session.execute(text("""
+                SELECT provider,model,round_number,round_status,assistant_message,tool_receipts
+                FROM agent_provider_requests
+                WHERE tenant_id=:owner AND run_id=:run AND operation='tool_round'
+                ORDER BY round_number
+            """), {"owner": owner, "run": ref.run_id})).mappings().all()
+            actual_revision = await session.scalar(text("""
+                SELECT styling_revision FROM ask_conversations WHERE id=:conversation
+            """), {"conversation": conversation})
+            session_count = await session.scalar(text("""
+                SELECT count(*) FROM ask_sessions WHERE user_id=:owner
+            """), {"owner": owner})
+            message_count = await session.scalar(text("""
+                SELECT count(*) FROM ask_messages WHERE conversation_id=:conversation
+            """), {"conversation": conversation})
+            effect_after = await session.scalar(text("""
+                SELECT status FROM agent_tool_executions
+                WHERE tenant_id=:owner AND run_id=:run AND tool_name='aidrobe.ask'
+            """), {"owner": owner, "run": ref.run_id})
+            task_plan = await session.scalar(text("""
+                SELECT design_plan FROM agent_designer_task_plans
+                WHERE tenant_id=:owner AND run_id=:run
+            """), {"owner": owner, "run": ref.run_id})
+
+        expected_items = {str(item_id) for item_id in (top, jeans, shoes)}
+        actual_items = set(row["item_refs"])
+        brief = row["context"]["design_brief"]
+        first_round = tool_rounds[0]
+        first_calls = first_round["assistant_message"]["tool_calls"]
+        first_receipts = first_round["tool_receipts"]
+        assert first_round["round_status"] == "tools_completed"
+        assert len(first_receipts) == len(first_calls)
+        assert all(
+            set(receipt) == {"tool", "status", "replay_policy", "result_sha256"}
+            and receipt["replay_policy"] == "reexecute"
+            for receipt in first_receipts.values()
+        )
+        assert len(tool_rounds) >= 2
+        assert usage["requests"] == len(tool_rounds) and usage["requests"] >= 2
+        assert usage["tokens"] > 0
+        assert usage["providers"] == [provider]
+        assert len(usage["pinned_models"]) == 1
+        assert task_plan["budget"]["provider"] == provider
+        assert task_plan["budget"]["model"] == usage["pinned_models"][0]
+        assert all(
+            item["provider"] == provider and item["model"] == usage["pinned_models"][0]
+            for item in tool_rounds
+        )
+        assert actual_items == expected_items
+        assert str(top) in brief["constraints"]["locked_item_ids"]
+        assert brief["needs_outfit_update"] is False
+        assert actual_revision == 2
+        assert session_count == 1 and message_count == 2 and effect_after == "completed"
+        assert brief_update_calls == 2
+
+        input_tokens, output_tokens = token_breakdown(rounds)
+        recovery_correct = (
+            actual_items == expected_items
+            and first_round["round_status"] == "tools_completed"
+            and len(first_receipts) == len(first_calls)
+            and brief_update_calls == 2
+            and session_count == 1
+            and message_count == 2
+            and actual_revision == 2
+            and effect_after == "completed"
+        )
+        emit_live_eval_record({
+            "scenario": "designer-tool-round-crash-recovery",
+            "provider": provider,
+            "model": str(usage["pinned_models"][0]),
+            "duration_ms": recovery_ms,
+            "provider_requests": int(usage["requests"]),
+            "total_tokens": int(usage["tokens"]),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "crash_phase": "after_first_tool_receipt",
+            "replayed_tool_calls": brief_update_calls - 1,
+            "recovery_correct": recovery_correct,
+        })
+        assert recovery_correct
+        assert sum(int(entry.get("total_tokens", 0)) for entry in rounds) == usage["tokens"]
+    finally:
+        await engine.dispose()
