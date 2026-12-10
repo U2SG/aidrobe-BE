@@ -386,3 +386,62 @@ def test_designer_reason_tags_are_deduped_by_conversation() -> None:
     ]
     independent_signals = derive_learning_signals(independent, now=_NOW)
     assert WeakPreference("formality", "too_casual", "negative") in independent_signals.weak_preferences
+
+
+def test_designer_learning_tracks_distinct_evidence_and_confidence() -> None:
+    events = [
+        _designer_event("accepted", "evidence-1", age_days=5, item_traits=_traits("1")),
+        _designer_event("accepted", "evidence-2", age_days=3, item_traits=_traits("2")),
+        _designer_event("accepted", "evidence-3", age_days=1, item_traits=_traits("3")),
+    ]
+    first = derive_learning_signals(events, now=_NOW)
+    minimal = next(
+        row for row in first.weak_preferences
+        if row.preference_type == "style" and row.preference_value == "minimal"
+    )
+    assert minimal.evidence_count == 3
+    assert minimal.evidence_at == _NOW - timedelta(days=5)
+    assert minimal.last_observed_at == _NOW - timedelta(days=1)
+    assert minimal.confidence == 0.3
+
+    fourth = _designer_event(
+        "accepted", "evidence-4", age_days=0, item_traits=_traits("4"),
+    )
+    updated = derive_learning_signals(events + [fourth], now=_NOW)
+    reinforced = next(
+        row for row in updated.weak_preferences
+        if row.preference_type == "style" and row.preference_value == "minimal"
+    )
+    assert reinforced.evidence_count == 4
+    assert reinforced.evidence_at == minimal.evidence_at
+    assert reinforced.last_observed_at == _NOW
+    assert reinforced.confidence == 0.32
+
+    additional = [
+        _designer_event("accepted", f"evidence-{index}", item_traits=_traits(str(index)))
+        for index in range(5, 11)
+    ]
+    capped = derive_learning_signals(events + [fourth] + additional, now=_NOW)
+    assert next(
+        row for row in capped.weak_preferences
+        if row.preference_type == "style" and row.preference_value == "minimal"
+    ).confidence == 0.4
+
+    aged_out = [
+        _designer_event(
+            "accepted", f"aged-{index}", age_days=15, item_traits=_traits(f"aged-{index}"),
+        )
+        for index in range(6)
+    ]
+    recent = [
+        _designer_event(
+            "accepted", f"recent-{index}", age_days=2 - index,
+            item_traits=_traits(f"recent-{index}"),
+        )
+        for index in range(3)
+    ]
+    decayed = derive_learning_signals(aged_out + recent, now=_NOW)
+    assert next(
+        row for row in decayed.weak_preferences
+        if row.preference_type == "style" and row.preference_value == "minimal"
+    ).confidence == 0.3

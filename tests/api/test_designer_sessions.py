@@ -829,7 +829,12 @@ async def test_designer_acceptance_learns_style_only_after_three_independent_ses
                 assert len(minimal) == 1
                 assert minimal[0].polarity == "positive"
                 assert minimal[0].source == "feedback_signal"
-                assert float(minimal[0].confidence) <= 0.4
+                assert float(minimal[0].confidence) == 0.3
+                assert minimal[0].evidence_count == 3
+                assert minimal[0].evidence_at is not None
+                assert minimal[0].last_observed_at is not None
+                assert minimal[0].last_observed_at >= minimal[0].evidence_at
+                assert minimal[0].expires_at == minimal[0].last_observed_at + timedelta(days=14)
         next_turn = await client.post("/v1/ask", json={
             "question": "再设计一套适合今天的穿搭",
             "design_mode": True,

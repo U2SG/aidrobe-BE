@@ -13081,6 +13081,40 @@
             "type": "string",
             "title": "Confidence"
           },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "evidence_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Count"
+          },
+          "last_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Observed At"
+          },
           "created_at": {
             "type": "string",
             "title": "Created At"
@@ -13119,6 +13153,8 @@
           "polarity",
           "source",
           "confidence",
+          "evidence_count",
+          "last_observed_at",
           "created_at"
         ],
         "title": "MemoryItemResponse"
