@@ -336,6 +336,7 @@ class AskButler:
         question: str = "",
         preference_memory_enabled: bool = False,
         reference_styles: set[str] | None = None,
+        modified_category_tendencies: list[tuple[str, int]] | None = None,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -350,6 +351,10 @@ class AskButler:
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
         self.preference_memory_enabled = preference_memory_enabled
+        self.modified_category_tendencies = [
+            (category, count) for category, count in (modified_category_tendencies or ())
+            if category in {"top", "bottom", "outerwear", "dress", "shoes"} and count >= 3
+        ]
         self.reference_styles = set(normalize_style_tags(list(reference_styles or ())))
         self.effective_preferences: dict[str, list[dict[str, Any]]] = {}
         self.brief_updated = False
@@ -473,6 +478,21 @@ class AskButler:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
         if self.requested_occasion is not None:
             details += f" Requested occasion: {self.requested_occasion.value}."
+        if self.design_constraints is not None and self.modified_category_tendencies:
+            category_labels = {
+                "top": "上装", "bottom": "下装", "outerwear": "外套",
+                "dress": "连衣裙", "shoes": "鞋履",
+            }
+            repeated = [
+                f"{category_labels[category]}（{count} 次独立设计）"
+                for category, count in self.modified_category_tendencies
+            ]
+            details += (
+                "\nRepeated Designer adjustments in the last 14 days (behavioral flexibility cue only, not a dislike): "
+                + "、".join(repeated)
+                + "。当本轮目标和衣橱条件允许时，可以为这些类别准备更有区分度的备选；"
+                "这不是负面偏好，不得覆盖当前请求、保留项或锁定项。"
+            )
         if self.design_constraints is not None:
             brief = self.design_constraints.model_dump(mode="json", exclude={
                 "inspiration_id", "locked_item_ids", "excluded_item_ids", "preference_overrides"

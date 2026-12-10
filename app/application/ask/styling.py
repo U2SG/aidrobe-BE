@@ -16,7 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.design_types import DesignBrief, StylingConstraints
 from app.application.recommendations.context_override import FORMAL, AppliedOverride
+from app.application.recommendations.designer_outcome_snapshots import (
+    changed_categories,
+    load_item_trait_snapshots,
+)
 from app.application.recommendations.feasibility import missing_first_outfit_slots
+from app.application.recommendations.feedback_learning_service import apply_feedback_learning
 from app.common import error_codes
 from app.common.enums import Category, RecommendationEventType, RecommendationGenerationSource
 from app.common.exceptions import FriendlyException
@@ -250,6 +255,12 @@ class StylingService:
             before_item_ids = [str(item_id) for item_id in before_rows]
             after_item_ids = [str(item_id) for item_id in after_rows]
             if before_item_ids != after_item_ids:
+                before_traits = await load_item_trait_snapshots(
+                    self.session, self.user_id, before_rows,
+                )
+                after_traits = await load_item_trait_snapshots(
+                    self.session, self.user_id, after_rows,
+                )
                 await self.recommendations.add_recommendation_event(RecommendationEvent(
                     user_id=self.user_id,
                     recommendation_id=None,
@@ -268,6 +279,9 @@ class StylingService:
                         "before_item_ids": before_item_ids,
                         "after_item_ids": after_item_ids,
                         "item_ids": after_item_ids,
+                        "before_item_traits": before_traits,
+                        "after_item_traits": after_traits,
+                        "modified_categories": changed_categories(before_traits, after_traits),
                     },
                     created_at=utc_now(),
                 ))
@@ -378,6 +392,9 @@ class StylingService:
         )
         if replay := await self.replay(request_id, request_hash):
             return replay
+        # Keep lock ordering consistent with manual outfit swaps: preference/user
+        # lock precedes conversation and daily-recommendation locks.
+        await SqlAlchemyPreferenceMemoryRepository(self.session).lock_user(self.user_id)
         conversation = await self.lock_conversation(conversation_id, expected_revision)
         current = await self.current(conversation_id)
         if current is None:
@@ -396,6 +413,10 @@ class StylingService:
             })
         daily = await self._adopt_outfit(outfit, constraints, target, conversation.design_base_outfit_id)
         revision = await self._save(conversation, outfit, constraints, request_id, request_hash, daily)
+        accepted_item_ids = [item.item_id for item in outfit.items]
+        item_traits = await load_item_trait_snapshots(
+            self.session, self.user_id, accepted_item_ids,
+        )
         await self.recommendations.add_recommendation_event(RecommendationEvent(
             user_id=self.user_id,
             recommendation_id=daily.id,
@@ -407,10 +428,12 @@ class StylingService:
                 "conversation_id": str(conversation.id),
                 "styling_revision_id": str(revision.id),
                 "styling_revision": revision.revision,
-                "item_ids": [str(item.item_id) for item in outfit.items],
+                "item_ids": [str(item_id) for item_id in accepted_item_ids],
+                "item_traits": item_traits,
             },
             created_at=utc_now(),
         ))
+        await apply_feedback_learning(self.session, self.user_id, user_locked=True)
         return revision
 
     async def revise_outfit(
@@ -482,6 +505,12 @@ class StylingService:
                 str(item.item_id) for item in sorted(base.items, key=lambda entry: entry.display_order)
             ]
             after_item_ids = [str(item.id) for item in items]
+            before_traits = await load_item_trait_snapshots(
+                self.session, self.user_id, before_item_ids,
+            )
+            after_traits = await load_item_trait_snapshots(
+                self.session, self.user_id, after_item_ids,
+            )
             event_metadata.update({
                 "designer_outcome": "modified",
                 "conversation_id": str(revision.conversation_id),
@@ -493,6 +522,9 @@ class StylingService:
                 "before_item_ids": before_item_ids,
                 "after_item_ids": after_item_ids,
                 "item_ids": after_item_ids,
+                "before_item_traits": before_traits,
+                "after_item_traits": after_traits,
+                "modified_categories": changed_categories(before_traits, after_traits),
             })
         await self.recommendations.add_recommendation_event(RecommendationEvent(
             user_id=self.user_id,

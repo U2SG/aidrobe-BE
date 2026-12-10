@@ -9,8 +9,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.outfits import feedback as feedback_module
 from app.application.preferences.memory import forget_preference
+from app.application.recommendations import feedback_learning_service as learning_service
 from app.common.enums import ItemStatus, RecommendationStatus
 from app.config.settings import Settings
 from app.infrastructure.persistence.models.preference_memory import UserPreferenceMemory
@@ -77,7 +77,7 @@ async def test_repeated_feedback_writes_weak_preference_but_one_off_does_not(
 ) -> None:
     # Flag gates the WRITE; patch the consuming module's lru_cached get_settings.
     monkeypatch.setattr(
-        feedback_module,
+        learning_service,
         "get_settings",
         lambda: Settings(APP_ENV="dev", ENABLE_FEEDBACK_LEARNING=True),
     )
@@ -117,7 +117,7 @@ async def test_preference_write_db_error_does_not_fail_feedback(
     DBAPI error) must be swallowed via the per-row savepoint — the user's feedback
     still persists and the request stays 200, not 500."""
     monkeypatch.setattr(
-        feedback_module,
+        learning_service,
         "get_settings",
         lambda: Settings(APP_ENV="dev", ENABLE_FEEDBACK_LEARNING=True),
     )
@@ -125,7 +125,7 @@ async def test_preference_write_db_error_does_not_fail_feedback(
     async def _boom(*args, **kwargs):  # noqa: ANN002, ANN003
         raise RuntimeError("simulated DBAPI failure")
 
-    monkeypatch.setattr(feedback_module, "record_preference", _boom)
+    monkeypatch.setattr(learning_service, "record_preference", _boom)
 
     user_id = uuid.uuid4()
     outfit_id = await _seed_outfit(db_session, user_id)
@@ -151,7 +151,7 @@ async def test_deleting_learned_preference_requires_fresh_feedback_to_learn_agai
     db_session: AsyncSession, monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        feedback_module, "get_settings",
+        learning_service, "get_settings",
         lambda: Settings(APP_ENV="dev", ENABLE_FEEDBACK_LEARNING=True),
     )
     user_id = uuid.uuid4()
@@ -186,7 +186,7 @@ async def test_forgetting_before_learning_threshold_requires_only_new_feedback(
     db_session: AsyncSession, monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        feedback_module, "get_settings",
+        learning_service, "get_settings",
         lambda: Settings(APP_ENV="dev", ENABLE_FEEDBACK_LEARNING=True),
     )
     user_id = uuid.uuid4()

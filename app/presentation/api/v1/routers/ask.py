@@ -25,6 +25,8 @@ from app.application.ask.styling import StylingService
 from app.application.packing.generate import load_conversation_packing_list
 from app.application.ports.llm import LlmPort
 from app.application.ports.weather import WeatherPort
+from app.application.recommendations.designer_outcome_snapshots import load_item_trait_snapshots
+from app.application.recommendations.feedback_learning_service import apply_feedback_learning
 from app.bootstrap.container import llm_service, weather_service
 from app.common import error_codes
 from app.common.enums import FeedbackType, RecommendationEventType
@@ -34,7 +36,7 @@ from app.config.settings import get_settings
 from app.infrastructure.cache.client import get_redis_client, invalidate_daily_recommendation_cache
 from app.infrastructure.persistence.models.ask_conversation import AskMessage, AskStylingRevision
 from app.infrastructure.persistence.models.ask_session import AskSession
-from app.infrastructure.persistence.models.recommendation import RecommendationEvent
+from app.infrastructure.persistence.models.recommendation import OutfitItem, RecommendationEvent
 from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.repositories.ask_conversation_repo import SqlAlchemyAskConversationRepository
 from app.infrastructure.persistence.repositories.import_task_repo import SqlAlchemyImportTaskRepository
@@ -557,8 +559,18 @@ async def ask_feedback(
                     AskStylingRevision.user_id == current_user.id,
                     AskStylingRevision.conversation_id == assistant_message.conversation_id,
                 ))
+    designer_item_ids: list[uuid.UUID] = []
+    item_traits: list[dict[str, Any]] = []
     if styling_revision is not None:
         conversation_id = str(styling_revision.conversation_id)
+        designer_item_ids = list(await session.scalars(
+            select(OutfitItem.item_id).where(OutfitItem.outfit_id == styling_revision.outfit_id)
+            .order_by(OutfitItem.display_order)
+        ))
+        item_traits = await load_item_trait_snapshots(
+            session, current_user.id, designer_item_ids,
+        )
+        item_refs = [str(item_id) for item_id in designer_item_ids]
 
     event_metadata: dict[str, Any] = {
         "ask_session_id": str(ask_session_id),
@@ -580,6 +592,7 @@ async def ask_feedback(
             "styling_revision_id": str(styling_revision.id),
             "styling_revision": styling_revision.revision,
             "outfit_id": str(styling_revision.outfit_id),
+            "item_traits": item_traits,
         })
         if designer_outcome is not None:
             event_metadata["designer_outcome"] = designer_outcome
@@ -596,4 +609,6 @@ async def ask_feedback(
             created_at=datetime.now(UTC),
         )
     )
+    if styling_revision is not None:
+        await apply_feedback_learning(session, current_user.id)
     return FeedbackResponse(success=True)
