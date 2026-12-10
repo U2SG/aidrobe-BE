@@ -32,7 +32,8 @@ from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.preference_memory_repo import SqlAlchemyPreferenceMemoryRepository
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.infrastructure.persistence.session import get_db_session
-from app.presentation.api.v1.routers import ask, outfit_visual, packing_list, profile as profile_router, recommendations
+from app.presentation.api.v1.routers import ask, outfit_visual, packing_list, recommendations
+from app.presentation.api.v1.routers.profile import router as profile_router
 from app.presentation.middlewares.exception_handler import setup_exception_handlers
 
 
@@ -958,8 +959,8 @@ async def test_designer_memory_correction_removes_stale_outcomes_and_requires_fr
     settings.ENABLE_FEEDBACK_LEARNING = True
     settings.ENABLE_DATA_TRUST = True
     monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
-    monkeypatch.setattr(profile_router, "get_settings", lambda: settings)
-    app.include_router(profile_router.router)
+    monkeypatch.setattr("app.presentation.api.v1.routers.profile.get_settings", lambda: settings)
+    app.include_router(profile_router)
     model.follow_learned_preferences = True
 
     # The same learnable trait spans three independent garment categories/items.
