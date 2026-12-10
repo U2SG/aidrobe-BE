@@ -4,7 +4,7 @@ no-over-infer + sanitization. DB-backed (testcontainers Postgres)."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -361,3 +361,88 @@ def test_negative_values_by_type_helper() -> None:
     assert negative_values_by_type(memory, "color") == {"red"}
     assert negative_values_by_type(memory, "fit") == {"oversized"}
     assert negative_values_by_type(memory, "brand") == set()
+
+
+async def test_weak_preference_expiry_tracks_latest_observation_not_oldest_evidence(
+    db_session: AsyncSession,
+) -> None:
+    user_id = await _seed_user(db_session)
+    repo = SqlAlchemyPreferenceMemoryRepository(db_session)
+    first_seen = datetime.now(UTC) - timedelta(days=13)
+    latest_seen = datetime.now(UTC) - timedelta(days=1)
+    first = await record_preference(
+        repo,
+        user_id=user_id,
+        preference_type="style",
+        preference_value="minimal",
+        polarity="positive",
+        confidence=0.3,
+        source=SOURCE_FEEDBACK,
+        evidence_at=first_seen,
+        evidence_count=3,
+        last_observed_at=latest_seen,
+    )
+    assert first.evidence_at == first_seen
+    assert first.evidence_count == 3
+    assert first.last_observed_at == latest_seen
+    assert first.expires_at == latest_seen + timedelta(days=14)
+
+    reinforced_at = datetime.now(UTC)
+    reinforced = await record_preference(
+        repo,
+        user_id=user_id,
+        preference_type="style",
+        preference_value="minimal",
+        polarity="positive",
+        confidence=0.32,
+        source=SOURCE_FEEDBACK,
+        evidence_at=first_seen,
+        evidence_count=4,
+        last_observed_at=reinforced_at,
+    )
+    assert reinforced.id == first.id
+    assert reinforced.evidence_count == 4
+    assert reinforced.last_observed_at == reinforced_at
+    assert reinforced.expires_at == reinforced_at + timedelta(days=14)
+
+    stale = await record_preference(
+        repo,
+        user_id=user_id,
+        preference_type="style",
+        preference_value="minimal",
+        polarity="positive",
+        confidence=0.3,
+        source=SOURCE_FEEDBACK,
+        evidence_at=first_seen,
+        evidence_count=3,
+        last_observed_at=latest_seen,
+    )
+    assert stale.evidence_count == 4
+    assert stale.last_observed_at == reinforced_at
+    assert stale.expires_at == reinforced_at + timedelta(days=14)
+
+
+async def test_preference_evidence_metadata_rejects_invalid_counts_and_timestamps(
+    db_session: AsyncSession,
+) -> None:
+    user_id = await _seed_user(db_session)
+    repo = SqlAlchemyPreferenceMemoryRepository(db_session)
+    now = datetime.now(UTC)
+    with pytest.raises(PreferenceMemoryError):
+        await record_preference(
+            repo, user_id=user_id, preference_type="style", preference_value="minimal",
+            polarity="positive", confidence=0.3, source=SOURCE_FEEDBACK,
+            evidence_at=now - timedelta(days=1), evidence_count=0,
+        )
+    with pytest.raises(PreferenceMemoryError):
+        await record_preference(
+            repo, user_id=user_id, preference_type="style", preference_value="minimal",
+            polarity="positive", confidence=0.3, source=SOURCE_FEEDBACK,
+            evidence_at=now - timedelta(days=1), last_observed_at=now + timedelta(days=1),
+        )
+    with pytest.raises(PreferenceMemoryError):
+        await record_preference(
+            repo, user_id=user_id, preference_type="style", preference_value="minimal",
+            polarity="positive", confidence=0.3, source=SOURCE_FEEDBACK,
+            evidence_at=now - timedelta(days=1), last_observed_at=now - timedelta(days=2),
+        )

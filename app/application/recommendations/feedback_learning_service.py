@@ -27,7 +27,6 @@ from app.infrastructure.persistence.repositories.recommendation_repo import (
 )
 
 logger = structlog.get_logger(__name__)
-_FEEDBACK_PREFERENCE_CONFIDENCE = 0.3
 
 
 async def apply_feedback_learning(
@@ -71,9 +70,11 @@ async def apply_feedback_learning(
                     preference_type=preference.preference_type,
                     preference_value=preference.preference_value,
                     polarity=preference.polarity,
-                    confidence=_FEEDBACK_PREFERENCE_CONFIDENCE,
+                    confidence=preference.confidence,
                     source=SOURCE_FEEDBACK,
                     evidence_at=preference.evidence_at,
+                    evidence_count=preference.evidence_count,
+                    last_observed_at=preference.last_observed_at,
                 )
         except PreferenceMemoryError as exc:
             logger.warning(

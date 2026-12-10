@@ -111,9 +111,11 @@ class WeakPreference:
     preference_type: str
     preference_value: str
     polarity: str
-    # Oldest supporting observation: the complete threshold must be newer than
-    # a correction, and replaying a batch must not extend its lifetime.
+    # Oldest supporting observation remains the correction/forget fence.
     evidence_at: datetime | None = field(default=None, compare=False)
+    evidence_count: int = field(default=1, compare=False)
+    last_observed_at: datetime | None = field(default=None, compare=False)
+    confidence: float = field(default=0.3, compare=False)
 
 
 @dataclass(frozen=True)
@@ -291,7 +293,9 @@ def _derive_designer_outcomes(
             (stamp, item_categories)
         )
 
-    candidates: dict[tuple[str, str], dict[str, tuple[int, datetime]]] = {}
+    candidates: dict[
+        tuple[str, str], dict[str, tuple[int, datetime, datetime]]
+    ] = {}
     for (preference_type, preference_value, polarity), rows in evidence.items():
         conversations = len(rows)
         item_ids = {item_id for _, items in rows for item_id in items}
@@ -301,8 +305,9 @@ def _derive_designer_outcomes(
         if conversations < durable_min_count or len(item_ids) < 2 or len(categories) < 2:
             continue
         evidence_at = min(stamp for stamp, _ in rows)
+        last_observed_at = max(stamp for stamp, _ in rows)
         candidates.setdefault((preference_type, preference_value), {})[polarity] = (
-            conversations, evidence_at
+            conversations, evidence_at, last_observed_at
         )
 
     weak: list[WeakPreference] = []
@@ -315,9 +320,21 @@ def _derive_designer_outcomes(
             winner = "positive" if positive[0] > negative[0] else "negative"
         else:
             winner = "positive" if positive is not None else "negative"
-        count, evidence_at = polarities[winner]
+        count, evidence_at, last_observed_at = polarities[winner]
         if count >= durable_min_count:
-            weak.append(WeakPreference(preference_type, preference_value, winner, evidence_at))
+            # Three independent sessions start at low confidence (0.30). Each
+            # additional independent session adds 0.02, capped by the existing
+            # weak-source ceiling of 0.40.
+            confidence = min(0.4, 0.3 + 0.02 * (count - durable_min_count))
+            weak.append(WeakPreference(
+                preference_type,
+                preference_value,
+                winner,
+                evidence_at,
+                evidence_count=count,
+                last_observed_at=last_observed_at,
+                confidence=confidence,
+            ))
 
     tendencies = [
         ModifiedCategoryTendency(category, len(conversations))
@@ -344,13 +361,15 @@ def derive_learning_signals(
     contribute. Suppression collects item-set signatures of dismissed/disliked
     outfits; weak preferences require a signal to recur `>= durable_min_count`
     times so a single interaction never becomes a durable preference. Designer
-    trait evidence is conversation-deduped and requires cross-item/category support;
-    modified categories are returned as flexibility cues, not negative preferences.
+    trait evidence is conversation-deduped and requires cross-item/category support.
+    Its evidence count and last observation are retained for bounded confidence/expiry;
+    modified categories are flexibility cues, not negative preferences.
     """
     event_list = list(events)
     cutoff = now - timedelta(days=suppression_days)
     signal_counts: Counter[str] = Counter()
     evidence_times: dict[str, datetime] = {}
+    last_evidence_times: dict[str, datetime] = {}
     seen_designer_reasons: set[tuple[str, str]] = set()
     thermal_net = 0
     formality_net = 0
@@ -424,6 +443,7 @@ def derive_learning_signals(
             if signal in _SIGNAL_TO_PREFERENCE:
                 signal_counts[signal] += 1
                 evidence_times[signal] = min(evidence_times.get(signal, stamp), stamp)
+                last_evidence_times[signal] = max(last_evidence_times.get(signal, stamp), stamp)
 
     suppressed = [
         sig
@@ -435,7 +455,14 @@ def derive_learning_signals(
     for signal, count in signal_counts.items():
         if count >= durable_min_count:
             ptype, pvalue, polarity = _SIGNAL_TO_PREFERENCE[signal]
-            weak.append(WeakPreference(ptype, pvalue, polarity, evidence_times[signal]))
+            weak.append(WeakPreference(
+                ptype,
+                pvalue,
+                polarity,
+                evidence_times[signal],
+                evidence_count=count,
+                last_observed_at=last_evidence_times[signal],
+            ))
 
     designer_preferences, modified_categories = _derive_designer_outcomes(
         event_list,

@@ -131,6 +131,15 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - Reuse `recommendation_events` and `UserPreferenceMemory`; no schema migration or new memory store.
 - See `docs/designer-outcome-learning-v1.2.md` for thresholds, privacy boundary, and holdout evaluation.
 
+### Post-1.2 increment · Preference Evidence Metadata 1.3
+
+- Add `evidence_count` and `last_observed_at` to preference memory; keep `evidence_at` as the earliest supporting observation and correction fence.
+- Derive Designer confidence from independent conversations: 0.30 at threshold, +0.02 per additional conversation, capped at 0.40.
+- Expire weak memories 14 days after the latest supporting observation, not the oldest event. Serialize writes and reject stale evidence batches.
+- Expose numeric confidence, evidence count, latest observation, and expiry through the existing profile memory API. Legacy unknown metadata remains null rather than fabricated.
+- Add a database integration case proving repeated Designer color rejection changes subsequent Today ranking when alternatives exist.
+- See `docs/preference-evidence-metadata-v1.3.md` for the contract and rollout boundaries.
+
 ### Rollout status
 
 All four Runtime 1.0 implementation slices are present. The 1.1 outcome-attribution

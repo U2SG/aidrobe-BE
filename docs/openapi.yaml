@@ -8095,6 +8095,20 @@ components:
         confidence:
           type: string
           title: Confidence
+        confidence_score:
+          type: number
+          title: Confidence Score
+        evidence_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Evidence Count
+        last_observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Observed At
         created_at:
           type: string
           title: Created At
@@ -8122,6 +8136,9 @@ components:
       - polarity
       - source
       - confidence
+      - confidence_score
+      - evidence_count
+      - last_observed_at
       - created_at
       title: MemoryItemResponse
     MemoryListResponse:

@@ -55,10 +55,13 @@ class SqlAlchemyPreferenceMemoryRepository:
         scope: dict[str, str] | None = None,
         expires_at: datetime | None = None,
         evidence_at: datetime | None = None,
+        evidence_count: int = 1,
+        last_observed_at: datetime | None = None,
     ) -> UserPreferenceMemory:
         user = await self.lock_user(user_id)
         now = datetime.now(UTC)
         incoming_at = evidence_at or now
+        incoming_last_observed_at = last_observed_at or incoming_at
         scope = scope or {}
         revoked_at = await self.session.scalar(
             select(func.max(UserPreferenceMemory.deleted_at)).where(
@@ -75,7 +78,7 @@ class SqlAlchemyPreferenceMemoryRepository:
         ):
             raise PreferenceEvidenceRevoked("Preference evidence was revoked")
         if source != "explicit_user_statement" and expires_at is None:
-            expires_at = incoming_at + timedelta(days=14)
+            expires_at = incoming_last_observed_at + timedelta(days=14)
         insert_stmt = pg_insert(UserPreferenceMemory).values(
             user_id=user_id,
             preference_type=preference_type,
@@ -87,11 +90,19 @@ class SqlAlchemyPreferenceMemoryRepository:
             scope=scope,
             expires_at=expires_at,
             evidence_at=incoming_at,
+            evidence_count=evidence_count,
+            last_observed_at=incoming_last_observed_at,
         )
         explicit = source == "explicit_user_statement"
-        newer_evidence = or_(
-            UserPreferenceMemory.evidence_at.is_(None),
-            UserPreferenceMemory.evidence_at <= incoming_at,
+        newer_evidence = and_(
+            or_(
+                UserPreferenceMemory.evidence_at.is_(None),
+                UserPreferenceMemory.evidence_at <= incoming_at,
+            ),
+            or_(
+                UserPreferenceMemory.last_observed_at.is_(None),
+                UserPreferenceMemory.last_observed_at <= incoming_last_observed_at,
+            ),
         )
         stmt = insert_stmt.on_conflict_do_update(
             index_elements=["user_id", "preference_type", "preference_value", "scope"],
@@ -103,6 +114,8 @@ class SqlAlchemyPreferenceMemoryRepository:
                 "source_message_id": source_message_id,
                 "expires_at": expires_at,
                 "evidence_at": incoming_at,
+                "evidence_count": evidence_count,
+                "last_observed_at": incoming_last_observed_at,
                 "updated_at": now,
             },
             where=newer_evidence if explicit else and_(
