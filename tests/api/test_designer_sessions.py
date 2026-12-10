@@ -1064,7 +1064,7 @@ async def test_designer_memory_deletion_removes_stale_outcomes_and_requires_fres
         unsteered_ids = {
             entry["item_id"] for entry in unsteered.json()["styling"]["outfit"]["items"]
         }
-        assert str(items[0].id) in corrected_ids
+        assert str(items[0].id) in unsteered_ids
         assert not any(
             entry["type"] == "style" and entry["value"] == "bohemian"
             for entry in model.preferences_after_update["negative"]

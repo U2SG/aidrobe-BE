@@ -239,11 +239,8 @@ async def mark_memory_item_wrong(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     redis_client: Annotated[Redis, Depends(get_redis_client)],
 ) -> ResponseModel[MemoryMutationResponse]:
-    """Remove this memory and fence future behavioral inference for its global key.
-
-    A later explicit user statement or a full memory reset can intentionally
-    lift the correction; ordinary deletion retains its existing relearning path.
-    """
+    """Same removal as DELETE, but audited distinctly — "this is wrong" is a
+    correction signal future learning can weigh, not just a removal."""
     _require_data_trust()
     return await _delete_one(
         session,
