@@ -288,7 +288,7 @@ async def test_mark_wrong_scoped_memory_does_not_block_global_behavioral_learnin
     row = await record_preference(
         repo, user_id=user.id, preference_type="color", preference_value="red",
         polarity="negative", confidence=0.9, source=SOURCE_EXPLICIT,
-        scope={"occasion": "work"},
+        scope={"scene": "commute"},
     )
     assert await repo.soft_delete(user.id, row.id, deletion_reason="marked_wrong")
     reset_at, cutoffs = await repo.learning_cutoffs(user.id)
