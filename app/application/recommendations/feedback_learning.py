@@ -449,8 +449,11 @@ def derive_learning_signals(
         (preference.preference_type, preference.preference_value): preference
         for preference in weak
     }
-    for preference in designer_preferences:
-        weak_by_key[(preference.preference_type, preference.preference_value)] = preference
+    for designer_preference in designer_preferences:
+        weak_by_key[(
+            designer_preference.preference_type,
+            designer_preference.preference_value,
+        )] = designer_preference
     weak = sorted(
         weak_by_key.values(),
         key=lambda row: (row.preference_type, row.preference_value, row.polarity),
