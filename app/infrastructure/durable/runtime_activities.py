@@ -43,6 +43,7 @@ from app.application.ports.llm_context import (
     AskExecutionPolicy,
     ToolReplayUnsafe,
     ask_execution_policy,
+    designer_task_plan_recording,
     provider_correlation,
     provider_request_recording,
 )
@@ -476,6 +477,7 @@ class RuntimeActivities:
                 ),
                 provider_correlation(str(execution)),
                 provider_request_recording(recorder),
+                designer_task_plan_recording(recorder),
                 ask_execution_policy(execution_policy),
             ):
                 try:

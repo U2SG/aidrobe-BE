@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -16,9 +17,17 @@ from sqlalchemy import Select, func, nulls_last, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
+from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.llm_prompts.self_critique import negative_preference_violations
 from app.application.ports.llm import ToolResult, ToolSpec
+from app.application.ports.llm_context import (
+    ToolReplayUnsafe,
+    current_ask_execution_policy,
+    current_provider_correlation_id,
+    load_designer_task_plan,
+    record_designer_task_plan,
+)
 from app.application.ports.weather import WeatherInfo, WeatherPort
 from app.application.preferences.memory import read_preference_memory
 from app.application.recommendations.engine import (
@@ -367,7 +376,9 @@ class AskButler:
                 (scene for scene in FitScene if scene.value == design_constraints.scene), self.requested_occasion
             )
         self.item_ids = [item.id for item in items]
+        self._item_categories = {item.id: str(item.category) for item in items}
         self._known_positions = {item_id: pos for pos, item_id in enumerate(self.item_ids, start=1)}
+        self.task_plan: DesignerTaskPlan | None = None
         self._weather: dict[tuple[date, bool, str], tuple[WeatherInfo, bool] | None] = {}
         self._weather_context: list[tuple[date, bool, str]] = []
         # get_weather shows a display name next to the lookup key (e.g. coordinates);
@@ -419,10 +430,18 @@ class AskButler:
             ))
         if design_constraints is not None:
             tools.insert(0, AskTool(
-                spec=_spec("update_design_brief", "Apply this turn's explicit goal and temporary exceptions first. "
-                           "When changing only certain pieces, list change_positions; all other current pieces stay. "
-                           "This never writes long-term memory. Quote only the CURRENT user message.", _BriefArgs,
-                           stage="setup", replay_policy="reexecute"),
+                spec=replace(
+                    _spec(
+                        "update_design_brief",
+                        "Apply this turn's explicit goal and temporary exceptions first. "
+                        "When changing only certain pieces, list change_positions; all other current pieces stay. "
+                        "This never writes long-term memory. Quote only the CURRENT user message.",
+                        _BriefArgs,
+                        stage="setup",
+                        replay_policy="reexecute",
+                    ),
+                    max_successful_calls=1,
+                ),
                 handler=self.update_design_brief,
             ))
         self.registry = ToolRegistry(
@@ -471,8 +490,12 @@ class AskButler:
             details += ("\nFor a design, call update_design_brief first, before weather, search or validation. "
                         "Use a quote from the current user message. Set when only if this turn requests a new date. "
                         "Treat earlier trip dates as history and use the current design date for this outfit. "
-                        "Preserve existing pieces except "
-                        "change_positions; never change a locked piece. Use the wardrobe positions already "
+                        "The task_plan returned by update_design_brief is binding. Preserve preserved_positions "
+                        "and locked_positions; replace change_positions; flexible_positions may be retained or "
+                        "replaced only inside target_slots. Include a new wearable item for every "
+                        "required_target_slots entry. When minimum_replacement_count is positive, include at least "
+                        "that many new items from target_slots. Never change a locked piece. "
+                        "Use the wardrobe positions already "
                         "provided and search only if they are insufficient. When validate_outfit is the only "
                         "offered tool, check the exact set now if you have a candidate. If validation rejects "
                         "it, use the reason to adjust the affected slots with eligible wardrobe pieces and "
@@ -521,6 +544,74 @@ class AskButler:
             candidate = StylingConstraints.model_validate(values)
         except ValidationError:
             return ToolResult({"error": "invalid design brief"}, "")
+        selected_change_ids = [self.item_ids[position - 1] for position in changes]
+        pinned_payload = await load_designer_task_plan()
+        if pinned_payload is not None:
+            try:
+                plan = DesignerTaskPlan.model_validate(pinned_payload)
+            except ValidationError as exc:
+                raise ToolReplayUnsafe("pinned Designer task plan does not match its schema") from exc
+            expected_request = hashlib.sha256(self.question.encode("utf-8")).hexdigest()
+            pinned_source_ids = {uuid.UUID(item_id) for item_id in plan.source_item_ids}
+            pinned_locked_ids = {uuid.UUID(item_id) for item_id in plan.locked_item_ids}
+            if not (pinned_source_ids | pinned_locked_ids).issubset(self._item_categories):
+                raise ToolReplayUnsafe("a pinned Designer wardrobe item is no longer available")
+            current_source_categories = {
+                str(item_id): self._item_categories[item_id] for item_id in pinned_source_ids
+            }
+            current_locked_categories = {
+                str(item_id): self._item_categories[item_id] for item_id in pinned_locked_ids
+            }
+            policy = current_ask_execution_policy()
+            expected_budget = (
+                DesignerPlanBudget(
+                    provider=policy.provider,
+                    model=policy.model,
+                    route_mode=policy.route_mode,
+                    route_reason=policy.route_reason,
+                    complexity_score=policy.complexity_score,
+                    policy_version=policy.policy_version,
+                    max_rounds=policy.max_rounds,
+                    max_total_tokens=policy.max_total_tokens,
+                    max_output_tokens_per_round=policy.max_output_tokens_per_round,
+                    timeout_seconds=policy.timeout_seconds,
+                )
+                if policy is not None else None
+            )
+            if (
+                plan.request_sha256 != expected_request
+                or plan.execution_id != current_provider_correlation_id()
+                or plan.budget != expected_budget
+                or pinned_source_ids != self.current_outfit_ids
+                or plan.source_item_categories != current_source_categories
+                or set(plan.locked_item_ids) != {str(item_id) for item_id in candidate.locked_item_ids}
+                or plan.locked_item_categories != current_locked_categories
+                or set(plan.excluded_item_ids) != {str(item_id) for item_id in candidate.excluded_item_ids}
+                or not set(selected_change_ids).issubset(
+                    {uuid.UUID(item_id) for item_id in plan.change_item_ids}
+                )
+            ):
+                raise ToolReplayUnsafe("pinned Designer task plan no longer matches the replayed request")
+            candidate = candidate.model_copy(update={
+                "locked_item_ids": [uuid.UUID(item_id) for item_id in plan.locked_item_ids],
+                "excluded_item_ids": [uuid.UUID(item_id) for item_id in plan.excluded_item_ids],
+            })
+        else:
+            try:
+                plan = build_designer_task_plan(
+                    question=self.question,
+                    item_categories=self._item_categories,
+                    current_outfit_ids=list(self.current_outfit_ids),
+                    selected_change_ids=selected_change_ids,
+                    locked_item_ids=list(candidate.locked_item_ids),
+                    excluded_item_ids=list(candidate.excluded_item_ids),
+                    redesign_all=args.redesign_all,
+                    execution_id=current_provider_correlation_id(),
+                    budget=current_ask_execution_policy(),
+                )
+            except ValueError as exc:
+                return ToolResult({"error": "task_plan_conflicts_with_user_scope", "reason": str(exc)}, "")
+        await record_designer_task_plan(plan.model_dump(mode="json"))
         if self.preference_memory_enabled:
             async with self._tool_read_session() as tool_session:
                 preferences = await read_preference_memory(
@@ -532,18 +623,40 @@ class AskButler:
                 )
             self.effective_preferences = preferences
         self.design_constraints = candidate
-        self.preserved_ids = set() if args.redesign_all else self.current_outfit_ids.difference(
-            self.item_ids[pos - 1] for pos in changes
-        )
+        self.task_plan = plan
+        self.preserved_ids = {uuid.UUID(item_id) for item_id in plan.preserved_item_ids}
         self.excluded_ids = set(candidate.excluded_item_ids)
         self.requested_date = candidate.target_date
         self.requested_occasion = next((scene for scene in FitScene if scene.value == candidate.scene), None)
         self._checked.clear()
         self.brief_updated = True
-        return ToolResult({"updated": True, "preferences": self.effective_preferences,
-                           "retained_positions": [self._known_positions[ident] for ident in self.preserved_ids
-                                                  if ident in self._known_positions]},
-                          "Updated your design brief" if self.lang == "en" else "更新了本次穿搭目标")
+        return ToolResult({
+            "updated": True,
+            "preferences": self.effective_preferences,
+            "task_plan": {
+                "mode": plan.mode,
+                "target_slots": plan.target_slots,
+                "change_positions": [
+                    self._known_positions[uuid.UUID(item_id)] for item_id in plan.change_item_ids
+                    if uuid.UUID(item_id) in self._known_positions
+                ],
+                "preserved_positions": [
+                    self._known_positions[uuid.UUID(item_id)] for item_id in plan.preserved_item_ids
+                    if uuid.UUID(item_id) in self._known_positions
+                ],
+                "flexible_positions": [
+                    self._known_positions[uuid.UUID(item_id)] for item_id in plan.flexible_item_ids
+                    if uuid.UUID(item_id) in self._known_positions
+                ],
+                "required_target_slots": plan.required_target_slots,
+                "minimum_replacement_count": plan.minimum_replacement_count,
+                "locked_positions": [
+                    self._known_positions[uuid.UUID(item_id)] for item_id in plan.locked_item_ids
+                    if uuid.UUID(item_id) in self._known_positions
+                ],
+                "verification_required": plan.verification_required,
+            },
+        }, "Updated your design brief" if self.lang == "en" else "更新了本次穿搭目标")
 
     def _tool_read_session(self) -> AsyncSession:
         # A provider's total deadline may cancel a DB query. Use an independent
@@ -758,6 +871,41 @@ class AskButler:
         by_id = {item.id: item for item in rows}
         return [by_id[item_id] for item_id in ids] if len(by_id) == len(ids) else None
 
+    def _task_plan_violation(self, items: list[WardrobeItem]) -> str | None:
+        plan = self.task_plan
+        if plan is None or not plan.verification_required:
+            return "designer task plan is missing"
+        selected_ids = {item.id for item in items}
+        category_snapshot = plan.source_item_categories | plan.locked_item_categories
+        if any(
+            category_snapshot.get(str(item.id)) != item.category
+            for item in items if str(item.id) in category_snapshot
+        ):
+            return "a pinned wardrobe item's category changed after the plan was created"
+        required_ids = self.preserved_ids | {uuid.UUID(item_id) for item_id in plan.locked_item_ids}
+        if not required_ids.issubset(selected_ids):
+            return "retain unchanged and locked pieces"
+        if selected_ids & {uuid.UUID(item_id) for item_id in plan.excluded_item_ids}:
+            return "excluded pieces cannot be selected"
+        if selected_ids & {uuid.UUID(item_id) for item_id in plan.change_item_ids}:
+            return "replace the pieces marked for change"
+        target_slots = set(plan.target_slots)
+        if any(item.id not in required_ids and item.category not in target_slots for item in items):
+            return "only planned wardrobe slots may change"
+        for slot in plan.required_target_slots:
+            if not any(
+                item.category == slot and item.id not in self.preserved_ids for item in items
+            ):
+                return f"include an eligible item for the required {slot} slot"
+        source_ids = {uuid.UUID(item_id) for item_id in plan.source_item_ids}
+        new_target_items = [
+            item for item in items
+            if item.id not in source_ids and item.category in plan.target_slots
+        ]
+        if len(new_target_items) < plan.minimum_replacement_count:
+            return "replace at least one eligible piece to deliver the requested style refinement"
+        return None
+
     async def validate_outfit(self, raw: dict[str, Any]) -> ToolResult:
         if self.single_piece_only:
             return ToolResult({"valid": False, "error": "single_piece_only"}, "")
@@ -791,9 +939,9 @@ class AskButler:
         if items is None:
             return ToolResult({"valid": False, "error": "one or more pieces cannot be worn"}, "")
         if self.design_constraints is not None:
-            required = self.preserved_ids | set(self.design_constraints.locked_item_ids)
-            if not required.issubset(item.id for item in items):
-                return ToolResult({"valid": False, "error": "retain unchanged and locked pieces"}, "")
+            violation = self._task_plan_violation(items)
+            if violation is not None:
+                return ToolResult({"valid": False, "error": violation}, "")
         weather = self._checked_weather(args, day)
         issues = _outfit_issues(items, day, args.occasion, weather)
         if issues:
@@ -826,6 +974,10 @@ class AskButler:
             return None
         if reply_kind == "general":
             return [] if not positions else None
+        if self.design_constraints is not None and (
+            self.task_plan is None or not self.task_plan.verification_required
+        ):
+            return None
         if reply_kind not in ("item_advice", "outfit") or not positions:
             return None
         if self.single_piece_only and (reply_kind != "item_advice" or len(positions) != 1):
@@ -833,6 +985,9 @@ class AskButler:
         items = await self._fetch_wearable(positions)
         if items is None:
             return None
+        if reply_kind == "outfit" and self.design_constraints is not None:
+            if self._task_plan_violation(items) is not None:
+                return None
         if reply_kind == "item_advice":
             return items if not has_first_outfit_core(item.category for item in items) else None
         if self.focused_item_id is not None and not focus_rejected:

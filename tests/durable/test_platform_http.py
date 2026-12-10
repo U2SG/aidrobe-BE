@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -8,15 +9,23 @@ from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.application.ask.task_plan import DesignerTaskPlan
 from app.application.durable.control import CONTRACTS, Refusal, path_id
 from app.application.durable.runtime import RunRef
 from app.application.users.durable_data import erase_durable_data
 from app.config.settings import get_settings
 from app.infrastructure.durable.domain_inbox import ingest_receipt
 from app.infrastructure.durable.domain_sync import advance_sync_run, ensure_sync_run
-from app.infrastructure.durable.ledger import PendingEvent, ThreadUnavailable, append, set_tenant
+from app.infrastructure.durable.ledger import (
+    PendingEvent,
+    ThreadUnavailable,
+    append,
+    canonical_bytes,
+    set_tenant,
+)
 from app.infrastructure.durable.observations import ObservationActivities
 from app.infrastructure.durable.region import transfer_quiescent_thread
 from app.infrastructure.durable.run_reconciliation import Execution, reconcile
@@ -531,3 +540,119 @@ async def test_if_match_is_bound_to_conversation_and_retries_use_original_precon
         assert await db.scalar(text("""
             SELECT count(*) FROM agent_command_outbox WHERE tenant_id=:owner AND thread_id=:thread
         """), args) == 2
+
+
+async def test_designer_task_plan_rows_obey_tenant_scope_with_non_owner_role(platform):
+    client, owner, factory = platform
+    other = uuid4()
+    thread = "designer-plan-rls"
+    for user in [owner, other]:
+        headers = {"X-User-Id": str(user), "Idempotency-Key": "designer-plan"}
+        assert (await client.post(
+            "/platform/v1/threads", json={"thread_id": thread}, headers=headers,
+        )).is_success
+        assert (await client.post(
+            f"/platform/v1/threads/{thread}/runs",
+            headers=headers,
+            json=request_for(thread, "same-run"),
+        )).is_success
+
+    execution_id = uuid4()
+    plan = DesignerTaskPlan(
+        execution_id=str(execution_id),
+        request_sha256="a" * 64,
+        mode="local_adjustment",
+        target_slots=[],
+        source_item_ids=[],
+        source_item_categories={},
+        change_item_ids=[],
+        preserved_item_ids=[],
+        flexible_item_ids=[],
+        required_target_slots=[],
+        locked_item_ids=[],
+        locked_item_categories={},
+        excluded_item_ids=[],
+        minimum_replacement_count=0,
+        verification_required=True,
+        budget=None,
+    ).model_dump(mode="json")
+    digest = hashlib.sha256(canonical_bytes(plan)).digest()
+    role = "designer_plan_reader_" + uuid4().hex
+    async with factory() as db:
+        async with db.begin():
+            for user in [owner, other]:
+                await set_tenant(db, user)
+                await db.execute(text("""
+                    INSERT INTO agent_designer_task_plans (
+                        tenant_id,run_id,tool_execution_id,design_plan,design_plan_sha256
+                    ) VALUES (:tenant,:run,:execution,CAST(:plan AS jsonb),:digest)
+                """), {
+                    "tenant": user, "run": "same-run", "execution": execution_id,
+                    "plan": canonical_bytes(plan).decode(), "digest": digest,
+                })
+            await db.execute(text(f"CREATE ROLE {role} NOLOGIN NOBYPASSRLS"))
+            await db.execute(text(f"GRANT SELECT ON agent_designer_task_plans TO {role}"))
+            await db.execute(text(f"SET LOCAL ROLE {role}"))
+            query = text("""
+                SELECT tenant_id FROM agent_designer_task_plans
+                WHERE run_id='same-run' AND tool_execution_id=:execution
+            """)
+            await db.execute(text("SELECT set_config('durable.tenant_id','',true)"))
+            assert not list(await db.scalars(query, {"execution": execution_id}))
+            for user in [owner, other]:
+                await set_tenant(db, user)
+                assert list(await db.scalars(query, {"execution": execution_id})) == [user]
+            await db.rollback()
+
+
+async def test_designer_plan_update_is_rejected_by_database_trigger(platform):
+    client, owner, factory = platform
+    thread = "designer-plan-immutable"
+    assert (await client.post(
+        "/platform/v1/threads", json={"thread_id": thread},
+    )).is_success
+    assert (await client.post(
+        f"/platform/v1/threads/{thread}/runs",
+        headers={"Idempotency-Key": "designer-plan-immutable"},
+        json=request_for(thread, "immutable-run"),
+    )).is_success
+
+    execution_id = uuid4()
+    plan = DesignerTaskPlan(
+        execution_id=str(execution_id),
+        request_sha256="c" * 64,
+        mode="local_adjustment",
+        target_slots=[],
+        source_item_ids=[],
+        source_item_categories={},
+        change_item_ids=[],
+        preserved_item_ids=[],
+        flexible_item_ids=[],
+        required_target_slots=[],
+        locked_item_ids=[],
+        locked_item_categories={},
+        excluded_item_ids=[],
+        minimum_replacement_count=0,
+        verification_required=True,
+        budget=None,
+    ).model_dump(mode="json")
+    digest = hashlib.sha256(canonical_bytes(plan)).digest()
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        await db.execute(text("""
+            INSERT INTO agent_designer_task_plans (
+                tenant_id,run_id,tool_execution_id,design_plan,design_plan_sha256
+            ) VALUES (:tenant,:run,:execution,CAST(:plan AS jsonb),:digest)
+        """), {
+            "tenant": owner, "run": "immutable-run", "execution": execution_id,
+            "plan": canonical_bytes(plan).decode(), "digest": digest,
+        })
+        with pytest.raises(DBAPIError, match="Designer task plans are immutable"):
+            async with db.begin_nested():
+                await db.execute(text("""
+                    UPDATE agent_designer_task_plans
+                    SET design_plan_sha256=:digest
+                    WHERE tenant_id=:tenant AND tool_execution_id=:execution
+                """), {
+                    "tenant": owner, "execution": execution_id, "digest": b"x" * 32,
+                })

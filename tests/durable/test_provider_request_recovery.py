@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -12,10 +13,13 @@ from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmAnswer
 from app.application.ports.llm_context import (
     AskExecutionPolicy,
+    ToolReplayUnsafe,
     complete_provider_tool_round,
     current_ask_execution_policy,
+    load_designer_task_plan,
     load_provider_tool_rounds,
     provider_request_recording,
+    record_designer_task_plan,
     record_provider_request_failed,
     record_provider_request_started,
     record_provider_response_received,
@@ -560,6 +564,10 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
         def __init__(self) -> None:
             self.policy: AskExecutionPolicy | None = None
             self.rounds: list[dict[str, Any]] = []
+            self.expected_plan: dict[str, Any] = {}
+            self.reloaded_plan: dict[str, Any] | None = None
+            self.plan_was_missing_before_pin = False
+            self.conflicting_plan_rejected = False
 
         async def decide(
             self, session: AsyncSession, ref: RunRef, principal_id: UUID, question: str,
@@ -569,6 +577,17 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
             self.rounds = await load_provider_tool_rounds()
             assert self.policy is not None
             assert self.rounds and self.rounds[0]["round_status"] == "tools_completed"
+            self.reloaded_plan = await load_designer_task_plan()
+            self.plan_was_missing_before_pin = self.reloaded_plan is None
+            assert self.plan_was_missing_before_pin
+            await record_designer_task_plan(self.expected_plan)
+            self.reloaded_plan = await load_designer_task_plan()
+            assert self.reloaded_plan == self.expected_plan
+            conflicting_plan = {**self.expected_plan, "target_slots": ["shoes", "top"]}
+            try:
+                await record_designer_task_plan(conflicting_plan)
+            except ToolReplayUnsafe:
+                self.conflicting_plan_rejected = True
             answer_id = str(uuid4())
             return VerifiedDecision(
                 answer_id, [str(uuid4())],
@@ -582,6 +601,7 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
     runtime = RuntimeActivities(factory, plugin)
     activity_env = ActivityEnvironment()
     ref = await _admit(factory)
+    pinned_plan: dict[str, Any] = {}
     try:
         assert await activity_env.run(runtime.prepare, ref) == "ready"
         async with runtime.transaction(ref) as session:
@@ -607,6 +627,37 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
                 ),
             )
             assert policy is not None and policy.provider == "qwen"
+            pinned_plan = {
+                "version": 1,
+                "execution_id": str(effect["tool_execution_id"]),
+                "request_sha256": hashlib.sha256(question.encode("utf-8")).hexdigest(),
+                "mode": "local_adjustment",
+                "target_slots": ["shoes"],
+                "source_item_ids": [],
+                "source_item_categories": {},
+                "change_item_ids": [],
+                "preserved_item_ids": [],
+                "flexible_item_ids": [],
+                "required_target_slots": ["shoes"],
+                "locked_item_ids": [],
+                "locked_item_categories": {},
+                "excluded_item_ids": [],
+                "minimum_replacement_count": 0,
+                "verification_required": True,
+                "budget": {
+                    "provider": policy.provider,
+                    "model": policy.model,
+                    "route_mode": policy.route_mode,
+                    "route_reason": policy.route_reason,
+                    "complexity_score": policy.complexity_score,
+                    "policy_version": policy.policy_version,
+                    "max_rounds": policy.max_rounds,
+                    "max_total_tokens": policy.max_total_tokens,
+                    "max_output_tokens_per_round": policy.max_output_tokens_per_round,
+                    "timeout_seconds": policy.timeout_seconds,
+                },
+            }
+            plugin.expected_plan = pinned_plan
             node = await read_ask_node(session, ref)
             assert node is not None and node.status == "scheduled"
             await transition_ask_node(session, ref, node, "running", attempt=1)
@@ -647,6 +698,9 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
 
         assert await activity_env.run(runtime.decide, ref) == "committed"
         assert plugin.policy == policy
+        assert plugin.plan_was_missing_before_pin is True
+        assert plugin.reloaded_plan == pinned_plan
+        assert plugin.conflicting_plan_rejected is True
         assert len(plugin.rounds) == 1
         assert plugin.rounds[0]["round_number"] == 1
         assert plugin.rounds[0]["assistant_message"]["tool_calls"][0]["id"] == "call-search-1"
@@ -655,6 +709,17 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
                 SELECT status FROM agent_provider_requests
                 WHERE tenant_id=:tenant AND request_attempt_id=:attempt
             """), {"tenant": UUID(ref.tenant_id), "attempt": attempt_id})
+            stored_plan = await session.scalar(text("""
+                SELECT design_plan FROM agent_designer_task_plans
+                WHERE tenant_id=:tenant AND run_id=:run AND tool_execution_id=:execution
+            """), {
+                "tenant": UUID(ref.tenant_id), "run": ref.run_id,
+                "execution": effect["tool_execution_id"],
+            })
         assert status == "consumed"
+        assert stored_plan["mode"] == "local_adjustment"
+        assert stored_plan["target_slots"] == ["shoes"]
+        assert stored_plan["execution_id"] == str(effect["tool_execution_id"])
+        assert stored_plan["budget"]["provider"] == "qwen"
     finally:
         await engine.dispose()

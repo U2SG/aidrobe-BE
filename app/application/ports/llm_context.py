@@ -72,6 +72,12 @@ class ProviderRequestRecorder(Protocol):
     async def mark_retrieved(self, request_attempt_id: UUID) -> None: ...
 
 
+class DesignerTaskPlanRecorder(Protocol):
+    async def load_designer_task_plan(self) -> dict[str, Any] | None: ...
+
+    async def save_designer_task_plan(self, plan: dict[str, Any]) -> None: ...
+
+
 class ProviderRequestLedgerError(RuntimeError):
     """A durable provider request could not be journaled safely."""
 
@@ -86,6 +92,38 @@ _provider_correlation_id: ContextVar[str | None] = ContextVar(
 _provider_request_recorder: ContextVar[ProviderRequestRecorder | None] = ContextVar(
     "aidrobe_provider_request_recorder", default=None,
 )
+_designer_task_plan_recorder: ContextVar[DesignerTaskPlanRecorder | None] = ContextVar(
+    "aidrobe_designer_task_plan_recorder", default=None,
+)
+
+
+@contextmanager
+def designer_task_plan_recording(recorder: DesignerTaskPlanRecorder | None) -> Iterator[None]:
+    token: Token[DesignerTaskPlanRecorder | None] = _designer_task_plan_recorder.set(recorder)
+    try:
+        yield
+    finally:
+        _designer_task_plan_recorder.reset(token)
+
+
+async def load_designer_task_plan() -> dict[str, Any] | None:
+    recorder = _designer_task_plan_recorder.get()
+    if recorder is None:
+        return None
+    try:
+        return await recorder.load_designer_task_plan()
+    except Exception as exc:
+        raise ToolReplayUnsafe("pinned Designer task plan could not be loaded safely") from exc
+
+
+async def record_designer_task_plan(plan: dict[str, Any]) -> None:
+    recorder = _designer_task_plan_recorder.get()
+    if recorder is None:
+        return
+    try:
+        await recorder.save_designer_task_plan(plan)
+    except Exception as exc:
+        raise ToolReplayUnsafe("Designer task plan could not be pinned to the Durable Run") from exc
 
 
 @contextmanager

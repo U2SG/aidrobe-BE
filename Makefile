@@ -1,4 +1,4 @@
-.PHONY: install dev test lint format migrate-create migrate-apply openapi recommendation-eval
+.PHONY: install dev test lint format migrate-create migrate-apply openapi recommendation-eval designer-eval
 
 install:
 	uv sync
@@ -27,3 +27,6 @@ openapi:
 
 recommendation-eval:
 	uv run python -m evals.recommendations
+
+designer-eval:
+	uv run python -m evals.designer

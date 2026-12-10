@@ -1,5 +1,6 @@
 """Independent, tenant-scoped journal for external LLM request attempts."""
 
+import hashlib
 import json
 from typing import Any
 from uuid import UUID
@@ -7,9 +8,10 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.application.ask.task_plan import DesignerTaskPlan
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm_context import ProviderRequestRecorder
-from app.infrastructure.durable.ledger import set_tenant
+from app.infrastructure.durable.ledger import canonical_bytes, set_tenant
 
 
 class DurableProviderRequestRecorder(ProviderRequestRecorder):
@@ -27,6 +29,81 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
         self.tenant_id = UUID(ref.tenant_id)
         self.run_id = ref.run_id
         self.execution_id = execution_id
+
+    async def load_designer_task_plan(self) -> dict[str, Any] | None:
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            row = (await session.execute(text("""
+                SELECT e.run_id,p.design_plan,p.design_plan_sha256
+                FROM agent_tool_executions e
+                LEFT JOIN agent_designer_task_plans p
+                  ON p.tenant_id=e.tenant_id
+                 AND p.tool_execution_id=e.tool_execution_id
+                 AND p.run_id=e.run_id
+                WHERE e.tenant_id=:tenant AND e.tool_execution_id=:execution
+                  AND e.run_id=:run AND e.product_code='aidrobe' AND e.tool_name='aidrobe.ask'
+            """), {
+                "tenant": self.tenant_id, "execution": self.execution_id, "run": self.run_id,
+            })).mappings().one_or_none()
+        if row is None:
+            raise RuntimeError("Designer task plan owner is missing")
+        plan = row["design_plan"]
+        digest = row["design_plan_sha256"]
+        if plan is None and digest is None:
+            return None
+        if not isinstance(plan, dict) or not isinstance(digest, bytes) or len(digest) != 32:
+            raise RuntimeError("pinned Designer task plan is incomplete")
+        if hashlib.sha256(canonical_bytes(plan)).digest() != digest:
+            raise RuntimeError("pinned Designer task plan checksum does not match")
+        try:
+            validated = DesignerTaskPlan.model_validate(plan)
+        except Exception as exc:
+            raise RuntimeError("pinned Designer task plan does not match its schema") from exc
+        if validated.execution_id != str(self.execution_id):
+            raise RuntimeError("pinned Designer task plan belongs to another execution")
+        return validated.model_dump(mode="json")
+
+    async def save_designer_task_plan(self, plan: dict[str, Any]) -> None:
+        try:
+            validated = DesignerTaskPlan.model_validate(plan)
+        except Exception as exc:
+            raise ValueError("Designer task plan schema is invalid") from exc
+        if validated.execution_id != str(self.execution_id):
+            raise ValueError("Designer task plan belongs to another execution")
+        plan = validated.model_dump(mode="json")
+        plan_bytes = canonical_bytes(plan)
+        plan_json = plan_bytes.decode("utf-8")
+        if len(plan_bytes) > 16_384:
+            raise ValueError("Designer task plan exceeds storage limits")
+        plan_sha256 = hashlib.sha256(plan_bytes).digest()
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            await session.execute(text("""
+                INSERT INTO agent_designer_task_plans (
+                    tenant_id,run_id,tool_execution_id,design_plan,design_plan_sha256
+                )
+                SELECT :tenant,:run,:execution,CAST(:plan AS jsonb),:digest
+                FROM agent_tool_executions e
+                WHERE e.tenant_id=:tenant AND e.tool_execution_id=:execution AND e.run_id=:run
+                  AND e.product_code='aidrobe' AND e.tool_name='aidrobe.ask' AND e.status='in_flight'
+                ON CONFLICT (tenant_id,tool_execution_id) DO NOTHING
+            """), {
+                "tenant": self.tenant_id, "run": self.run_id, "execution": self.execution_id,
+                "plan": plan_json, "digest": plan_sha256,
+            })
+            stored = await session.scalar(text("""
+                SELECT p.design_plan_sha256
+                FROM agent_designer_task_plans p
+                JOIN agent_tool_executions e
+                  ON e.tenant_id=p.tenant_id AND e.tool_execution_id=p.tool_execution_id
+                 AND e.run_id=p.run_id
+                WHERE p.tenant_id=:tenant AND p.run_id=:run AND p.tool_execution_id=:execution
+                  AND e.product_code='aidrobe' AND e.tool_name='aidrobe.ask' AND e.status='in_flight'
+            """), {
+                "tenant": self.tenant_id, "run": self.run_id, "execution": self.execution_id,
+            })
+            if stored != plan_sha256:
+                raise RuntimeError("a different Designer task plan is already pinned to this Run")
 
     async def started(
         self, request_attempt_id: UUID, *, provider: str, model: str, operation: str,

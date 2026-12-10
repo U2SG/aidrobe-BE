@@ -1,0 +1,230 @@
+{
+  "$defs": {
+    "DesignerScenario": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Coverage",
+          "type": "array"
+        },
+        "current_outfit_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Current Outfit Ids",
+          "type": "array"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "excluded_item_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Item Ids",
+          "type": "array"
+        },
+        "expected": {
+          "$ref": "#/$defs/ExpectedPlan"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "locked_item_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Locked Item Ids",
+          "type": "array"
+        },
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "redesign_all": {
+          "default": false,
+          "title": "Redesign All",
+          "type": "boolean"
+        },
+        "selected_change_item_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Selected Change Item Ids",
+          "type": "array"
+        },
+        "wardrobe": {
+          "items": {
+            "$ref": "#/$defs/WardrobeFixture"
+          },
+          "minItems": 1,
+          "title": "Wardrobe",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "coverage",
+        "question",
+        "wardrobe",
+        "expected"
+      ],
+      "title": "DesignerScenario",
+      "type": "object"
+    },
+    "ExpectedPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted": {
+          "title": "Accepted",
+          "type": "boolean"
+        },
+        "change_item_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Change Item Ids",
+          "type": "array"
+        },
+        "error_contains": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Contains"
+        },
+        "flexible_item_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flexible Item Ids",
+          "type": "array"
+        },
+        "minimum_replacement_count": {
+          "default": 0,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Minimum Replacement Count",
+          "type": "integer"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "local_adjustment",
+                "additive_refinement",
+                "full_redesign"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "preserved_item_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Preserved Item Ids",
+          "type": "array"
+        },
+        "required_target_slots": {
+          "items": {
+            "enum": [
+              "top",
+              "bottom",
+              "outerwear",
+              "dress",
+              "shoes"
+            ],
+            "type": "string"
+          },
+          "title": "Required Target Slots",
+          "type": "array"
+        },
+        "target_slots": {
+          "items": {
+            "enum": [
+              "top",
+              "bottom",
+              "outerwear",
+              "dress",
+              "shoes"
+            ],
+            "type": "string"
+          },
+          "title": "Target Slots",
+          "type": "array"
+        }
+      },
+      "required": [
+        "accepted"
+      ],
+      "title": "ExpectedPlan",
+      "type": "object"
+    },
+    "WardrobeFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "minLength": 1,
+          "title": "Category",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "category"
+      ],
+      "title": "WardrobeFixture",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/U2SG/aidrobe-BE/evals/designer/schema.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "scenarios": {
+      "items": {
+        "$ref": "#/$defs/DesignerScenario"
+      },
+      "minItems": 20,
+      "title": "Scenarios",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "scenarios"
+  ],
+  "title": "DesignerCorpus",
+  "type": "object"
+}
