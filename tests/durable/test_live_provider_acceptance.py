@@ -361,7 +361,7 @@ async def test_live_designer_tool_round_recovers_after_checkpointed_receipt(
         assert brief_update_calls == 1
         async with runtime.transaction(ref) as session:
             pending_rows = (await session.execute(text("""
-                SELECT provider,model,response_id,stored,round_number,round_status,
+                SELECT provider,model,status,response_id,stored,round_number,round_status,
                        assistant_message,tool_receipts
                 FROM agent_provider_requests
                 WHERE tenant_id=:owner AND run_id=:run AND operation='tool_round'
@@ -377,6 +377,7 @@ async def test_live_designer_tool_round_recovers_after_checkpointed_receipt(
         assert len(pending_rows) == 1
         pending = pending_rows[0]
         assert pending["provider"] == provider
+        assert pending["status"] == "response_received"
         assert pending["round_number"] == 1
         assert pending["round_status"] == "tool_calls_pending"
         assert isinstance(pending["assistant_message"], dict)
@@ -455,6 +456,8 @@ async def test_live_designer_tool_round_recovers_after_checkpointed_receipt(
         assert usage["tokens"] > 0
         assert usage["providers"] == [provider]
         assert len(usage["pinned_models"]) == 1
+        assert len(tool_rounds) <= task_plan["budget"]["max_rounds"]
+        assert usage["tokens"] <= task_plan["budget"]["max_total_tokens"]
         assert task_plan["budget"]["provider"] == provider
         assert task_plan["budget"]["model"] == usage["pinned_models"][0]
         assert all(
