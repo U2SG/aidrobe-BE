@@ -15,8 +15,8 @@ uv run python -m evals.indoor_climate_real_world --schema
 Evaluate a prepared dataset:
 
 ```bash
-uv run python -m evals.indoor_climate_real_world \\
-  --input /secure/path/indoor-climate-cases.jsonl \\
+uv run python -m evals.indoor_climate_real_world
+  --input /secure/path/indoor-climate-cases.jsonl
   --output /secure/path/indoor-climate-report.json
 ```
 
