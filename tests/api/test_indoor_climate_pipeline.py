@@ -65,25 +65,17 @@ async def _seed_user_and_wardrobe(
     return user_id, {item.category: item.id for item in items}
 
 
-async def _post_temperature_mismatches(
+async def _post_temperature_feedback(
     client: AsyncClient,
     user_id: uuid.UUID,
-    strengths: tuple[str, ...],
-    recommendation_ids: tuple[uuid.UUID, ...] | None = None,
+    outfit_ids: tuple[uuid.UUID, ...],
+    reason_tags: tuple[str, ...] = ("too_cold",),
 ) -> None:
-    for index, strength in enumerate(strengths):
-        payload = {
-            "event_type": "temperature_mismatch_reported",
-            "signal_strength": strength,
-            "source_surface": "today",
-            "metadata": {"reason": "too_cold"},
-        }
-        if recommendation_ids is not None:
-            payload["recommendation_id"] = str(recommendation_ids[index])
+    for outfit_id in outfit_ids:
         response = await client.post(
-            "/v1/recommendations/events",
+            f"/v1/recommendations/outfits/{outfit_id}/feedback",
             headers={"X-User-Id": str(user_id)},
-            json=payload,
+            json={"feedback_type": "dislike", "reason_tags": list(reason_tags)},
         )
         assert response.status_code == 200, response.text
 
@@ -103,20 +95,26 @@ def _set_climate_flag(
     return settings
 
 
-async def _seed_prior_recommendation_ids(
+async def _seed_prior_recommendations(
     session: AsyncSession,
     user_id: uuid.UUID,
     target_date: date,
     days_ago: tuple[int, ...],
-) -> tuple[uuid.UUID, ...]:
+) -> tuple[tuple[uuid.UUID, uuid.UUID], ...]:
     generator = RecommendationGenerator(SqlAlchemyRecommendationRepository(session))
-    recommendation_ids = []
+    recommendation_pairs = []
     for offset in days_ago:
         daily = await generator.generate_for_user(
             user_id, target_date - timedelta(days=offset), "manual"
         )
-        recommendation_ids.append(daily.id)
-    return tuple(recommendation_ids)
+        outfit = await session.scalar(
+            select(Outfit)
+            .where(Outfit.daily_recommendation_id == daily.id)
+            .order_by(Outfit.rank_order)
+        )
+        assert outfit is not None
+        recommendation_pairs.append((daily.id, outfit.id))
+    return tuple(recommendation_pairs)
 
 
 async def test_two_less_outdoor_reports_reach_saved_recommendation(
@@ -128,23 +126,24 @@ async def test_two_less_outdoor_reports_reach_saved_recommendation(
     today = date.today()
 
     _set_climate_flag(monkeypatch, enabled=False)
-    prior_ids = await _seed_prior_recommendation_ids(
+    prior_pairs = await _seed_prior_recommendations(
         db_session, user_id, today, (2, 1)
     )
+    prior_ids = tuple(recommendation_id for recommendation_id, _ in prior_pairs)
+    prior_outfit_ids = tuple(outfit_id for _, outfit_id in prior_pairs)
     settings = _set_climate_flag(monkeypatch, enabled=True)
     app = build_recommendations_app(db_session, settings, monkeypatch)
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        await _post_temperature_mismatches(
-            client, user_id, ("medium", "strong"), prior_ids
-        )
+        await _post_temperature_feedback(client, user_id, prior_outfit_ids)
 
     stored_recommendation_ids = set(
         await db_session.scalars(
             select(RecommendationEvent.recommendation_id).where(
-                RecommendationEvent.user_id == user_id
+                RecommendationEvent.user_id == user_id,
+                RecommendationEvent.source == "outfit_feedback",
             )
         )
     )
@@ -208,23 +207,24 @@ async def test_more_outdoor_requires_three_independent_reports(
     today = date.today()
 
     _set_climate_flag(monkeypatch, enabled=False)
-    prior_ids = await _seed_prior_recommendation_ids(
+    prior_pairs = await _seed_prior_recommendations(
         db_session, user_id, today, (3, 2, 1)
     )
+    prior_ids = tuple(recommendation_id for recommendation_id, _ in prior_pairs)
+    prior_outfit_ids = tuple(outfit_id for _, outfit_id in prior_pairs)
     settings = _set_climate_flag(monkeypatch, enabled=True)
     app = build_recommendations_app(db_session, settings, monkeypatch)
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        await _post_temperature_mismatches(
-            client, user_id, ("medium", "strong"), prior_ids[:2]
-        )
+        await _post_temperature_feedback(client, user_id, prior_outfit_ids[:2])
 
     stored_recommendation_ids = set(
         await db_session.scalars(
             select(RecommendationEvent.recommendation_id).where(
-                RecommendationEvent.user_id == user_id
+                RecommendationEvent.user_id == user_id,
+                RecommendationEvent.source == "outfit_feedback",
             )
         )
     )
@@ -238,9 +238,7 @@ async def test_more_outdoor_requires_three_independent_reports(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        await _post_temperature_mismatches(
-            client, user_id, ("strong",), (prior_ids[2],)
-        )
+        await _post_temperature_feedback(client, user_id, (prior_outfit_ids[2],))
 
     at_threshold = await generator.generate_for_user(
         user_id, today + timedelta(days=1), "manual"
@@ -252,21 +250,76 @@ async def test_more_outdoor_requires_three_independent_reports(
     }
 
 
+async def test_feedback_edit_clears_or_replaces_the_previous_temperature_vote(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id, _ = await _seed_user_and_wardrobe(db_session, "less_outdoor")
+    today = date.today()
+    _set_climate_flag(monkeypatch, enabled=False)
+    prior_pairs = await _seed_prior_recommendations(
+        db_session, user_id, today, (2, 1)
+    )
+    settings = _set_climate_flag(monkeypatch, enabled=True)
+    app = build_recommendations_app(db_session, settings, monkeypatch)
+    outfit_ids = tuple(outfit_id for _, outfit_id in prior_pairs)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        await _post_temperature_feedback(client, user_id, outfit_ids)
+
+    generator = RecommendationGenerator(SqlAlchemyRecommendationRepository(db_session))
+    initial = await generator.generate_for_user(user_id, today, "manual")
+    assert initial.trace is not None
+    assert initial.trace.payload["context"]["indoor_climate"]["tendency"] == "indoor_cold"
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        # Clearing the selected temperature tag retracts the earlier vote.
+        await _post_temperature_feedback(client, user_id, (outfit_ids[1],), ())
+    cleared = await generator.generate_for_user(
+        user_id, today + timedelta(days=1), "manual"
+    )
+    assert cleared.trace is not None
+    assert cleared.trace.payload["context"]["indoor_climate"] is None
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        # Replacing cold with warm leaves one vote in each direction, not two.
+        await _post_temperature_feedback(
+            client, user_id, (outfit_ids[1],), ("too_warm",)
+        )
+    replaced = await generator.generate_for_user(
+        user_id, today + timedelta(days=2), "manual"
+    )
+    assert replaced.trace is not None
+    assert replaced.trace.payload["context"]["indoor_climate"] is None
+
+
 async def test_flag_off_keeps_legacy_trace_and_ranking(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user_id, _ = await _seed_user_and_wardrobe(db_session, "less_outdoor")
+    today = date.today()
+    _set_climate_flag(monkeypatch, enabled=False)
+    prior_pairs = await _seed_prior_recommendations(
+        db_session, user_id, today, (2, 1)
+    )
     settings = _set_climate_flag(monkeypatch, enabled=False)
     app = build_recommendations_app(db_session, settings, monkeypatch)
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        await _post_temperature_mismatches(client, user_id, ("medium", "strong"))
+        await _post_temperature_feedback(
+            client, user_id, tuple(outfit_id for _, outfit_id in prior_pairs)
+        )
 
     daily = await RecommendationGenerator(
         SqlAlchemyRecommendationRepository(db_session)
-    ).generate_for_user(user_id, date.today(), "manual")
+    ).generate_for_user(user_id, today, "manual")
 
     assert daily.trace is not None
     assert daily.trace.payload["context"]["indoor_climate"] is None

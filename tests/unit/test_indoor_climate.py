@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -19,12 +20,34 @@ _NOW = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
 
 
 def _mismatch(
-    reason: str, *, days_ago: int = 0, signal_strength: str | None = "medium"
+    reason: str,
+    *,
+    days_ago: int = 0,
+    signal_strength: str | None = "medium",
+    recommendation_id: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         event_type=RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value,
         event_metadata={"reason": reason},
         signal_strength=signal_strength,
+        source="event_api",
+        recommendation_id=recommendation_id or str(uuid4()),
+        created_at=_NOW - timedelta(days=days_ago),
+    )
+
+
+def _feedback_event(
+    reason_tags: list[str],
+    *,
+    recommendation_id: str,
+    days_ago: int = 0,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        event_type=RecommendationEventType.DISLIKED.value,
+        event_metadata={"reason_tags": reason_tags},
+        signal_strength=None,
+        source="outfit_feedback",
+        recommendation_id=recommendation_id,
         created_at=_NOW - timedelta(days=days_ago),
     )
 
@@ -61,6 +84,51 @@ def test_non_explicit_signal_strengths_ignored(signal_strength: str | None) -> N
     # Confidence-gating fails closed for weak, legacy NULL, and unknown values.
     events = [_mismatch("too_cold", signal_strength=signal_strength) for _ in range(5)]
     assert infer_indoor_climate(events, "less_outdoor", now=_NOW) is None
+
+
+def test_feedback_tags_are_climate_evidence() -> None:
+    events = [
+        _feedback_event(["too_cold"], recommendation_id="daily-1"),
+        _feedback_event(["too_cold"], recommendation_id="daily-2"),
+    ]
+    signal = infer_indoor_climate(events, "less_outdoor", now=_NOW)
+    assert signal is not None
+    assert signal.tendency == INDOOR_COLD
+
+
+def test_latest_feedback_edit_replaces_the_previous_temperature_vote() -> None:
+    events = [
+        _feedback_event(["too_cold"], recommendation_id="daily-1", days_ago=2),
+        _feedback_event(["too_warm"], recommendation_id="daily-1", days_ago=1),
+        _feedback_event(["too_warm"], recommendation_id="daily-2"),
+    ]
+    signal = infer_indoor_climate(events, "less_outdoor", now=_NOW)
+    assert signal is not None
+    assert signal.tendency == INDOOR_WARM
+
+
+def test_clearing_temperature_tag_retracts_previous_vote() -> None:
+    events = [
+        _feedback_event(["too_cold"], recommendation_id="daily-1", days_ago=2),
+        _feedback_event([], recommendation_id="daily-1"),
+        _feedback_event(["too_cold"], recommendation_id="daily-2"),
+    ]
+    assert infer_indoor_climate(events, "less_outdoor", now=_NOW) is None
+
+
+def test_repeated_feedback_for_one_recommendation_counts_once() -> None:
+    events = [
+        _feedback_event(["too_cold"], recommendation_id="daily-1", days_ago=3),
+        _feedback_event(["too_cold"], recommendation_id="daily-1", days_ago=2),
+        _feedback_event(["too_cold"], recommendation_id="daily-1"),
+    ]
+    assert infer_indoor_climate(events, "less_outdoor", now=_NOW) is None
+
+
+def test_unattributed_temperature_events_do_not_infer() -> None:
+    event = _mismatch("too_cold")
+    del event.recommendation_id
+    assert infer_indoor_climate([event, event, event], "less_outdoor", now=_NOW) is None
 
 
 def test_mixed_noise_does_not_infer() -> None:

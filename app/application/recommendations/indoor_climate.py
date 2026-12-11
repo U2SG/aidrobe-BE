@@ -47,6 +47,8 @@ class _EventLike(Protocol):
     event_type: str
     event_metadata: dict[str, Any] | None
     signal_strength: str | None
+    source: str | None
+    recommendation_id: Any
     created_at: datetime
 
 
@@ -66,19 +68,58 @@ def infer_indoor_climate(
     cutoff = now - timedelta(days=window_days)
     cold = 0
     warm = 0
-    for event in events:
-        if event.event_type != RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value:
-            continue
-        # Fail closed: only explicit medium/strong reports can drive a
-        # tendency. Legacy NULLs and unknown future values are not evidence.
-        if getattr(event, "signal_strength", None) not in {"medium", "strong"}:
-            continue
+    seen_recommendations: set[str] = set()
+
+    def event_time(event: _EventLike) -> datetime:
         created = event.created_at
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=now.tzinfo)
-        if created < cutoff:
+        if created.tzinfo is None and now.tzinfo is not None:
+            return created.replace(tzinfo=now.tzinfo)
+        if created.tzinfo is not None and now.tzinfo is None:
+            return created.replace(tzinfo=None)
+        return created
+
+    direct_event_type = RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value
+    outfit_feedback_types = {
+        RecommendationEventType.LIKED.value,
+        RecommendationEventType.DISLIKED.value,
+        RecommendationEventType.NEUTRAL.value,
+    }
+    # A daily recommendation is one independent observation. Feedback edits
+    # append new events, so the newest outfit-feedback event is the current
+    # state: changing a tag replaces it; clearing/conflicting tags retract it.
+    for event in sorted(events, key=event_time, reverse=True):
+        metadata = event.event_metadata or {}
+        if event.event_type == direct_event_type:
+            reason = metadata.get("reason")
+            signal_strength = getattr(event, "signal_strength", None)
+        elif (
+            getattr(event, "source", None) == "outfit_feedback"
+            and event.event_type in outfit_feedback_types
+        ):
+            reasons = set(metadata.get("reason_tags") or []) & {"too_cold", "too_warm"}
+            reason = next(iter(reasons)) if len(reasons) == 1 else None
+            # A user-selected feedback tag is explicit evidence. Keep it at
+            # medium strength; the independent-recommendation threshold still
+            # prevents one report from creating a tendency.
+            signal_strength = "medium" if reason is not None else None
+        else:
             continue
-        reason = (event.event_metadata or {}).get("reason")
+
+        if event_time(event) < cutoff:
+            continue
+        recommendation_id = getattr(event, "recommendation_id", None)
+        # Unattributed events cannot prove independence and must fail closed.
+        if recommendation_id is None:
+            continue
+        recommendation_key = str(recommendation_id)
+        if recommendation_key in seen_recommendations:
+            continue
+        # Mark before validating the signal: a newer empty/weak/unknown edit
+        # supersedes an older temperature tag for the same daily recommendation.
+        seen_recommendations.add(recommendation_key)
+
+        if signal_strength not in {"medium", "strong"}:
+            continue
         if reason == "too_cold":
             cold += 1
         elif reason == "too_warm":
