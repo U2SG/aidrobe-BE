@@ -15,9 +15,7 @@ uv run python -m evals.indoor_climate_real_world --schema
 Evaluate a prepared dataset:
 
 ```bash
-uv run python -m evals.indoor_climate_real_world
-  --input /secure/path/indoor-climate-cases.jsonl
-  --output /secure/path/indoor-climate-report.json
+uv run python -m evals.indoor_climate_real_world --input /secure/path/indoor-climate-cases.jsonl --output /secure/path/indoor-climate-report.json
 ```
 
 The command is descriptive: it never returns a pass/fail decision and never
