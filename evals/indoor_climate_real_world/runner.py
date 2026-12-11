@@ -289,13 +289,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.input is None:
                 parser.error("--input is required unless --schema is used")
             report = evaluate_cases(load_cases(args.input))
-        serialized = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\\n"
+        serialized = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         if args.output is None:
             sys.stdout.write(serialized)
         else:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(serialized, encoding="utf-8")
     except (OSError, ValueError, ValidationError) as exc:
-        sys.stderr.write(f"indoor-climate-eval: {exc}\\n")
+        sys.stderr.write(f"indoor-climate-eval: {exc}\n")
         return 2
     return 0
