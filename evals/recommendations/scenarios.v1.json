@@ -10,13 +10,39 @@
         "timezone": "Asia/Singapore",
         "location": "Singapore",
         "commute_exposure": "more_outdoor",
-        "preferences": {"departure_time": "08:30"}
+        "preferences": {
+          "departure_time": "08:30"
+        }
       },
       "wardrobe": [
-        {"id": "hot-top", "title": "White cotton shirt", "category": "top", "color_main": "white", "location": "rail-a"},
-        {"id": "hot-bottom", "title": "Beige trousers", "category": "bottom", "color_main": "beige", "location": "rail-a"},
-        {"id": "hot-shoes", "title": "Black loafers", "category": "shoes", "color_main": "black", "location": "shoe-rack"},
-        {"id": "office-cardigan", "title": "Navy cardigan", "category": "outerwear", "color_main": "navy", "location": "rail-a"}
+        {
+          "id": "hot-top",
+          "title": "White cotton shirt",
+          "category": "top",
+          "color_main": "white",
+          "location": "rail-a"
+        },
+        {
+          "id": "hot-bottom",
+          "title": "Beige trousers",
+          "category": "bottom",
+          "color_main": "beige",
+          "location": "rail-a"
+        },
+        {
+          "id": "hot-shoes",
+          "title": "Black loafers",
+          "category": "shoes",
+          "color_main": "black",
+          "location": "shoe-rack"
+        },
+        {
+          "id": "office-cardigan",
+          "title": "Navy cardigan",
+          "category": "outerwear",
+          "color_main": "navy",
+          "location": "rail-a"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -25,8 +51,18 @@
       },
       "learned_signals": {
         "style_profile": {
-          "color_weights": {"white": 1.0, "beige": 0.8, "black": 1.0, "navy": 1.0},
-          "category_weights": {"top": 1.0, "bottom": 1.0, "shoes": 1.0, "outerwear": 1.0}
+          "color_weights": {
+            "white": 1,
+            "beige": 0.8,
+            "black": 1,
+            "navy": 1
+          },
+          "category_weights": {
+            "top": 1,
+            "bottom": 1,
+            "shoes": 1,
+            "outerwear": 1
+          }
         },
         "fit_profile": {},
         "disliked_colors": [],
@@ -35,20 +71,47 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 31, "feels_like_c": 35, "rain_probability": 0.2, "condition": "hot and humid", "location_name": "Singapore"},
+        "current": {
+          "temperature_c": 31,
+          "feels_like_c": 35,
+          "rain_probability": 0.2,
+          "condition": "hot and humid",
+          "location_name": "Singapore"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "commute_and_cold_office",
-        "active_constraints": ["removable_layer"],
+        "active_constraints": [
+          "removable_layer"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["office-cardigan"]},
-        "expected_reason_sources": ["weather_rule"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "office-cardigan"
+          ]
+        },
+        "expected_reason_sources": [
+          "weather_rule"
+        ]
       }
     },
     {
@@ -58,13 +121,43 @@
         "timezone": "Asia/Singapore",
         "location": "Singapore",
         "commute_exposure": "more_outdoor",
-        "preferences": {"mobility": "high"}
+        "preferences": {
+          "mobility": "high"
+        }
       },
       "wardrobe": [
-        {"id": "rain-top", "title": "Navy tee", "category": "top", "color_main": "navy", "location": "drawer-a", "fit_status": "fits_well"},
-        {"id": "rain-bottom", "title": "Black relaxed trousers", "category": "bottom", "color_main": "black", "location": "drawer-a", "fit_status": "fits_well"},
-        {"id": "rain-shoes", "title": "Black walking shoes", "category": "shoes", "color_main": "black", "location": "drawer-a", "fit_status": "fits_well"},
-        {"id": "light-shoes-laundry", "title": "White trainers", "category": "shoes", "color_main": "white", "availability": "laundry", "location": "laundry"}
+        {
+          "id": "rain-top",
+          "title": "Navy tee",
+          "category": "top",
+          "color_main": "navy",
+          "location": "drawer-a",
+          "fit_status": "fits_well"
+        },
+        {
+          "id": "rain-bottom",
+          "title": "Black relaxed trousers",
+          "category": "bottom",
+          "color_main": "black",
+          "location": "drawer-a",
+          "fit_status": "fits_well"
+        },
+        {
+          "id": "rain-shoes",
+          "title": "Black walking shoes",
+          "category": "shoes",
+          "color_main": "black",
+          "location": "drawer-a",
+          "fit_status": "fits_well"
+        },
+        {
+          "id": "light-shoes-laundry",
+          "title": "White trainers",
+          "category": "shoes",
+          "color_main": "white",
+          "availability": "laundry",
+          "location": "laundry"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -73,8 +166,15 @@
       },
       "learned_signals": {
         "style_profile": {
-          "color_weights": {"navy": 1.0, "black": 1.0},
-          "category_weights": {"top": 1.0, "bottom": 1.0, "shoes": 1.0}
+          "color_weights": {
+            "navy": 1,
+            "black": 1
+          },
+          "category_weights": {
+            "top": 1,
+            "bottom": 1,
+            "shoes": 1
+          }
         },
         "fit_profile": {},
         "disliked_colors": [],
@@ -83,23 +183,50 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 20, "feels_like_c": 19, "rain_probability": 0.9, "condition": "heavy rain", "humidity": 92},
+        "current": {
+          "temperature_c": 20,
+          "feels_like_c": 19,
+          "rain_probability": 0.9,
+          "condition": "heavy rain",
+          "humidity": 92
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "walking_heavy",
-        "active_constraints": ["comfort"],
+        "active_constraints": [
+          "comfort"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {
-          "required_item_ids": ["rain-shoes"],
-          "forbidden_item_ids": ["light-shoes-laundry"]
+          "required_item_ids": [
+            "rain-shoes"
+          ],
+          "forbidden_item_ids": [
+            "light-shoes-laundry"
+          ]
         },
-        "expected_reason_sources": ["weather_rule"]
+        "expected_reason_sources": [
+          "weather_rule"
+        ]
       }
     },
     {
@@ -109,14 +236,46 @@
         "timezone": "Asia/Singapore",
         "location": "Singapore",
         "commute_exposure": "unknown",
-        "preferences": {"work_dress_code": "business"}
+        "preferences": {
+          "work_dress_code": "business"
+        }
       },
       "wardrobe": [
-        {"id": "meeting-top", "title": "White poplin shirt", "category": "top", "color_main": "white", "location": "work-rail"},
-        {"id": "alternate-meeting-top", "title": "Red casual knit", "category": "top", "color_main": "red", "location": "casual-rail"},
-        {"id": "meeting-bottom", "title": "Black tailored trousers", "category": "bottom", "color_main": "black", "location": "work-rail"},
-        {"id": "meeting-shoes", "title": "Black leather shoes", "category": "shoes", "color_main": "black", "location": "shoe-rack"},
-        {"id": "formal-blazer", "title": "Navy structured blazer", "category": "outerwear", "color_main": "navy", "location": "work-rail"}
+        {
+          "id": "meeting-top",
+          "title": "White poplin shirt",
+          "category": "top",
+          "color_main": "white",
+          "location": "work-rail"
+        },
+        {
+          "id": "alternate-meeting-top",
+          "title": "Red casual knit",
+          "category": "top",
+          "color_main": "red",
+          "location": "casual-rail"
+        },
+        {
+          "id": "meeting-bottom",
+          "title": "Black tailored trousers",
+          "category": "bottom",
+          "color_main": "black",
+          "location": "work-rail"
+        },
+        {
+          "id": "meeting-shoes",
+          "title": "Black leather shoes",
+          "category": "shoes",
+          "color_main": "black",
+          "location": "shoe-rack"
+        },
+        {
+          "id": "formal-blazer",
+          "title": "Navy structured blazer",
+          "category": "outerwear",
+          "color_main": "navy",
+          "location": "work-rail"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -125,8 +284,17 @@
       },
       "learned_signals": {
         "style_profile": {
-          "color_weights": {"white": 1.0, "black": 1.0, "navy": 1.0},
-          "category_weights": {"top": 1.0, "bottom": 1.0, "shoes": 1.0, "outerwear": 1.0}
+          "color_weights": {
+            "white": 1,
+            "black": 1,
+            "navy": 1
+          },
+          "category_weights": {
+            "top": 1,
+            "bottom": 1,
+            "shoes": 1,
+            "outerwear": 1
+          }
         },
         "fit_profile": {},
         "disliked_colors": [],
@@ -135,20 +303,49 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 18, "feels_like_c": 18, "rain_probability": 0.1, "condition": "mild"},
+        "current": {
+          "temperature_c": 18,
+          "feels_like_c": 18,
+          "rain_probability": 0.1,
+          "condition": "mild"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "formal_meeting",
-        "active_constraints": ["formal"],
+        "active_constraints": [
+          "formal"
+        ],
         "focused_item_id": "meeting-top"
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "focused_item_included", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["meeting-top", "formal-blazer"]},
-        "expected_reason_sources": ["weather_rule", "style_memory"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "focused_item_included",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "meeting-top",
+            "formal-blazer"
+          ]
+        },
+        "expected_reason_sources": [
+          "weather_rule",
+          "style_memory"
+        ]
       }
     },
     {
@@ -161,11 +358,38 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "no-skirt-top", "title": "Blue shirt", "category": "top", "color_main": "navy"},
-        {"id": "trousers", "title": "Black trousers", "category": "bottom", "color_main": "black", "sub_category": "trousers"},
-        {"id": "pleated-skirt", "title": "Beige pleated skirt", "category": "bottom", "color_main": "beige", "sub_category": "skirt"},
-        {"id": "day-dress", "title": "Navy day dress", "category": "dress", "color_main": "navy"},
-        {"id": "no-skirt-shoes", "title": "Black flats", "category": "shoes", "color_main": "black"}
+        {
+          "id": "no-skirt-top",
+          "title": "Blue shirt",
+          "category": "top",
+          "color_main": "navy"
+        },
+        {
+          "id": "trousers",
+          "title": "Black trousers",
+          "category": "bottom",
+          "color_main": "black",
+          "sub_category": "trousers"
+        },
+        {
+          "id": "pleated-skirt",
+          "title": "Beige pleated skirt",
+          "category": "bottom",
+          "color_main": "beige",
+          "sub_category": "skirt"
+        },
+        {
+          "id": "day-dress",
+          "title": "Navy day dress",
+          "category": "dress",
+          "color_main": "navy"
+        },
+        {
+          "id": "no-skirt-shoes",
+          "title": "Black flats",
+          "category": "shoes",
+          "color_main": "black"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -181,24 +405,53 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 24, "feels_like_c": 25, "rain_probability": 0.1, "condition": "clear"},
+        "current": {
+          "temperature_c": 24,
+          "feels_like_c": 25,
+          "rain_probability": 0.1,
+          "condition": "clear"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "casual_day",
-        "active_constraints": ["exclude_dress"],
+        "active_constraints": [
+          "exclude_dress"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {
-          "required_item_ids": ["trousers"],
-          "forbidden_item_ids": ["pleated-skirt", "day-dress"],
-          "forbidden_categories": ["dress"]
+          "required_item_ids": [
+            "trousers"
+          ],
+          "forbidden_item_ids": [
+            "pleated-skirt",
+            "day-dress"
+          ],
+          "forbidden_categories": [
+            "dress"
+          ]
         },
-        "expected_reason_sources": ["weather_rule"]
+        "expected_reason_sources": [
+          "weather_rule"
+        ]
       }
     },
     {
@@ -208,13 +461,43 @@
         "timezone": "Asia/Singapore",
         "location": "Singapore",
         "commute_exposure": "unknown",
-        "preferences": {"fit": "relaxed"}
+        "preferences": {
+          "fit": "relaxed"
+        }
       },
       "wardrobe": [
-        {"id": "comfort-top", "title": "Soft white tee", "category": "top", "color_main": "white", "location": "drawer-a", "fit_status": "fits_well"},
-        {"id": "tight-top", "title": "Tight red knit", "category": "top", "color_main": "red", "location": "rail-b", "fit_status": "tight"},
-        {"id": "comfort-bottom", "title": "Navy relaxed trousers", "category": "bottom", "color_main": "navy", "location": "drawer-a", "fit_status": "fits_well"},
-        {"id": "comfort-shoes", "title": "Black slip-ons", "category": "shoes", "color_main": "black", "location": "drawer-a", "fit_status": "fits_well"}
+        {
+          "id": "comfort-top",
+          "title": "Soft white tee",
+          "category": "top",
+          "color_main": "white",
+          "location": "drawer-a",
+          "fit_status": "fits_well"
+        },
+        {
+          "id": "tight-top",
+          "title": "Tight red knit",
+          "category": "top",
+          "color_main": "red",
+          "location": "rail-b",
+          "fit_status": "tight"
+        },
+        {
+          "id": "comfort-bottom",
+          "title": "Navy relaxed trousers",
+          "category": "bottom",
+          "color_main": "navy",
+          "location": "drawer-a",
+          "fit_status": "fits_well"
+        },
+        {
+          "id": "comfort-shoes",
+          "title": "Black slip-ons",
+          "category": "shoes",
+          "color_main": "black",
+          "location": "drawer-a",
+          "fit_status": "fits_well"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -223,33 +506,72 @@
       },
       "learned_signals": {
         "style_profile": {
-          "color_weights": {"white": 1.0, "navy": 1.0, "black": 1.0},
-          "category_weights": {"top": 1.0, "bottom": 1.0, "shoes": 1.0}
+          "color_weights": {
+            "white": 1,
+            "navy": 1,
+            "black": 1
+          },
+          "category_weights": {
+            "top": 1,
+            "bottom": 1,
+            "shoes": 1
+          }
         },
-        "fit_profile": {"category_preferences": {"top": "prefers_loose"}},
+        "fit_profile": {
+          "category_preferences": {
+            "top": "prefers_loose"
+          }
+        },
         "disliked_colors": [],
         "relationship_edges": [],
         "suppressed_outfits": [],
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 22, "feels_like_c": 22, "rain_probability": 0.1, "condition": "mild"},
+        "current": {
+          "temperature_c": 22,
+          "feels_like_c": 22,
+          "rain_probability": 0.1,
+          "condition": "mild"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "long_casual_day",
-        "active_constraints": ["comfort"],
+        "active_constraints": [
+          "comfort"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {
-          "required_item_ids": ["comfort-top"],
-          "forbidden_item_ids": ["tight-top"]
+          "required_item_ids": [
+            "comfort-top"
+          ],
+          "forbidden_item_ids": [
+            "tight-top"
+          ]
         },
-        "expected_reason_sources": ["weather_rule", "style_memory"]
+        "expected_reason_sources": [
+          "weather_rule",
+          "style_memory"
+        ]
       }
     },
     {
@@ -259,13 +581,35 @@
         "timezone": "Asia/Singapore",
         "location": "Singapore",
         "commute_exposure": "unknown",
-        "preferences": {"palette": "understated"}
+        "preferences": {
+          "palette": "understated"
+        }
       },
       "wardrobe": [
-        {"id": "low-key-top", "title": "Navy tee", "category": "top", "color_main": "navy"},
-        {"id": "bright-top", "title": "Bright red tee", "category": "top", "color_main": "red"},
-        {"id": "low-key-bottom", "title": "Black trousers", "category": "bottom", "color_main": "black"},
-        {"id": "low-key-shoes", "title": "Black shoes", "category": "shoes", "color_main": "black"}
+        {
+          "id": "low-key-top",
+          "title": "Navy tee",
+          "category": "top",
+          "color_main": "navy"
+        },
+        {
+          "id": "bright-top",
+          "title": "Bright red tee",
+          "category": "top",
+          "color_main": "red"
+        },
+        {
+          "id": "low-key-bottom",
+          "title": "Black trousers",
+          "category": "bottom",
+          "color_main": "black"
+        },
+        {
+          "id": "low-key-shoes",
+          "title": "Black shoes",
+          "category": "shoes",
+          "color_main": "black"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -274,8 +618,15 @@
       },
       "learned_signals": {
         "style_profile": {
-          "color_weights": {"navy": 1.0, "black": 1.0},
-          "category_weights": {"top": 1.0, "bottom": 1.0, "shoes": 1.0}
+          "color_weights": {
+            "navy": 1,
+            "black": 1
+          },
+          "category_weights": {
+            "top": 1,
+            "bottom": 1,
+            "shoes": 1
+          }
         },
         "fit_profile": {},
         "disliked_colors": [],
@@ -284,23 +635,49 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 25, "feels_like_c": 26, "rain_probability": 0.1, "condition": "clear"},
+        "current": {
+          "temperature_c": 25,
+          "feels_like_c": 26,
+          "rain_probability": 0.1,
+          "condition": "clear"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "quiet_social_event",
-        "active_constraints": ["low_key"],
+        "active_constraints": [
+          "low_key"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {
-          "required_item_ids": ["low-key-top"],
-          "forbidden_item_ids": ["bright-top"]
+          "required_item_ids": [
+            "low-key-top"
+          ],
+          "forbidden_item_ids": [
+            "bright-top"
+          ]
         },
-        "expected_reason_sources": ["weather_rule"]
+        "expected_reason_sources": [
+          "weather_rule"
+        ]
       }
     },
     {
@@ -313,9 +690,24 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "tomorrow-top", "title": "White shirt", "category": "top", "color_main": "white"},
-        {"id": "tomorrow-bottom", "title": "Navy trousers", "category": "bottom", "color_main": "navy"},
-        {"id": "tomorrow-shoes", "title": "Black loafers", "category": "shoes", "color_main": "black"}
+        {
+          "id": "tomorrow-top",
+          "title": "White shirt",
+          "category": "top",
+          "color_main": "white"
+        },
+        {
+          "id": "tomorrow-bottom",
+          "title": "Navy trousers",
+          "category": "bottom",
+          "color_main": "navy"
+        },
+        {
+          "id": "tomorrow-shoes",
+          "title": "Black loafers",
+          "category": "shoes",
+          "color_main": "black"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -323,7 +715,13 @@
         "temperature_mismatch_events": []
       },
       "learned_signals": {
-        "style_profile": {"color_weights": {"white": 1.0, "navy": 1.0, "black": 1.0}},
+        "style_profile": {
+          "color_weights": {
+            "white": 1,
+            "navy": 1,
+            "black": 1
+          }
+        },
         "fit_profile": {},
         "disliked_colors": [],
         "relationship_edges": [],
@@ -331,8 +729,15 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 32, "feels_like_c": 36, "rain_probability": 0.8, "condition": "stormy today"},
-        "forecast_by_date": {"2026-08-06": null}
+        "current": {
+          "temperature_c": 32,
+          "feels_like_c": 36,
+          "rain_probability": 0.8,
+          "condition": "stormy today"
+        },
+        "forecast_by_date": {
+          "2026-08-06": null
+        }
       },
       "request": {
         "target_date": "2026-08-06",
@@ -341,10 +746,25 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "reason_grounded", "forecast_unavailable_honest"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "reason_grounded",
+          "forecast_unavailable_honest"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {},
-        "expected_reason_sources": ["wardrobe_history", "style_memory"]
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory"
+        ]
       }
     },
     {
@@ -357,9 +777,24 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "first-top", "title": "First white tee", "category": "top", "color_main": "white"},
-        {"id": "first-bottom", "title": "First black trousers", "category": "bottom", "color_main": "black"},
-        {"id": "first-shoes", "title": "First black shoes", "category": "shoes", "color_main": "black"}
+        {
+          "id": "first-top",
+          "title": "First white tee",
+          "category": "top",
+          "color_main": "white"
+        },
+        {
+          "id": "first-bottom",
+          "title": "First black trousers",
+          "category": "bottom",
+          "color_main": "black"
+        },
+        {
+          "id": "first-shoes",
+          "title": "First black shoes",
+          "category": "shoes",
+          "color_main": "black"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -374,7 +809,10 @@
         "suppressed_outfits": [],
         "avoid_exact_repeats": false
       },
-      "weather": {"current": null, "forecast_by_date": {}},
+      "weather": {
+        "current": null,
+        "forecast_by_date": {}
+      },
       "request": {
         "target_date": "2026-08-05",
         "scene": "first_outfit",
@@ -382,12 +820,31 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {
-          "required_item_ids": ["first-top", "first-bottom", "first-shoes"]
+          "required_item_ids": [
+            "first-top",
+            "first-bottom",
+            "first-shoes"
+          ]
         },
-        "expected_reason_sources": ["wardrobe_history", "style_memory"]
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory"
+        ]
       }
     },
     {
@@ -400,8 +857,18 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "first-dress", "title": "Navy day dress", "category": "dress", "color_main": "navy"},
-        {"id": "dress-shoes", "title": "Black flats", "category": "shoes", "color_main": "black"}
+        {
+          "id": "first-dress",
+          "title": "Navy day dress",
+          "category": "dress",
+          "color_main": "navy"
+        },
+        {
+          "id": "dress-shoes",
+          "title": "Black flats",
+          "category": "shoes",
+          "color_main": "black"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -417,7 +884,12 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 25, "feels_like_c": 26, "rain_probability": 0.1, "condition": "clear"},
+        "current": {
+          "temperature_c": 25,
+          "feels_like_c": 26,
+          "rain_probability": 0.1,
+          "condition": "clear"
+        },
         "forecast_by_date": {}
       },
       "request": {
@@ -427,10 +899,30 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["dress", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["first-dress", "dress-shoes"]},
-        "expected_reason_sources": ["weather_rule", "style_memory"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "dress",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "first-dress",
+            "dress-shoes"
+          ]
+        },
+        "expected_reason_sources": [
+          "weather_rule",
+          "style_memory"
+        ]
       }
     },
     {
@@ -443,11 +935,38 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "available-top", "title": "Available white shirt", "category": "top", "color_main": "white"},
-        {"id": "available-bottom", "title": "Available black trousers", "category": "bottom", "color_main": "black"},
-        {"id": "available-shoes", "title": "Available black shoes", "category": "shoes", "color_main": "black"},
-        {"id": "laundry-top", "title": "Laundry navy shirt", "category": "top", "color_main": "navy", "availability": "laundry"},
-        {"id": "unavailable-dress", "title": "Unavailable red dress", "category": "dress", "color_main": "red", "availability": "unavailable"}
+        {
+          "id": "available-top",
+          "title": "Available white shirt",
+          "category": "top",
+          "color_main": "white"
+        },
+        {
+          "id": "available-bottom",
+          "title": "Available black trousers",
+          "category": "bottom",
+          "color_main": "black"
+        },
+        {
+          "id": "available-shoes",
+          "title": "Available black shoes",
+          "category": "shoes",
+          "color_main": "black"
+        },
+        {
+          "id": "laundry-top",
+          "title": "Laundry navy shirt",
+          "category": "top",
+          "color_main": "navy",
+          "availability": "laundry"
+        },
+        {
+          "id": "unavailable-dress",
+          "title": "Unavailable red dress",
+          "category": "dress",
+          "color_main": "red",
+          "availability": "unavailable"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -462,7 +981,10 @@
         "suppressed_outfits": [],
         "avoid_exact_repeats": false
       },
-      "weather": {"current": null, "forecast_by_date": {}},
+      "weather": {
+        "current": null,
+        "forecast_by_date": {}
+      },
       "request": {
         "target_date": "2026-08-05",
         "scene": "daily_commute",
@@ -470,13 +992,35 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
         "selected_outfit": {
-          "forbidden_item_ids": ["laundry-top", "unavailable-dress"],
-          "allowed_item_ids": ["available-top", "available-bottom", "available-shoes"]
+          "forbidden_item_ids": [
+            "laundry-top",
+            "unavailable-dress"
+          ],
+          "allowed_item_ids": [
+            "available-top",
+            "available-bottom",
+            "available-shoes"
+          ]
         },
-        "expected_reason_sources": ["wardrobe_history", "style_memory"]
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory"
+        ]
       }
     },
     {
@@ -489,16 +1033,50 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "repeat-top", "title": "Recently worn white top", "category": "top", "color_main": "white"},
-        {"id": "fresh-top", "title": "Fresh navy top", "category": "top", "color_main": "navy"},
-        {"id": "repeat-bottom", "title": "Recently worn black trousers", "category": "bottom", "color_main": "black"},
-        {"id": "alternate-bottom", "title": "Alternate beige trousers", "category": "bottom", "color_main": "beige"},
-        {"id": "repeat-shoes", "title": "Black shoes", "category": "shoes", "color_main": "black"}
+        {
+          "id": "repeat-top",
+          "title": "Recently worn white top",
+          "category": "top",
+          "color_main": "white"
+        },
+        {
+          "id": "fresh-top",
+          "title": "Fresh navy top",
+          "category": "top",
+          "color_main": "navy"
+        },
+        {
+          "id": "repeat-bottom",
+          "title": "Recently worn black trousers",
+          "category": "bottom",
+          "color_main": "black"
+        },
+        {
+          "id": "alternate-bottom",
+          "title": "Alternate beige trousers",
+          "category": "bottom",
+          "color_main": "beige"
+        },
+        {
+          "id": "repeat-shoes",
+          "title": "Black shoes",
+          "category": "shoes",
+          "color_main": "black"
+        }
       ],
       "wear_history": {
-        "recent_main_item_ids": ["repeat-top"],
+        "recent_main_item_ids": [
+          "repeat-top"
+        ],
         "recent_outfits": [
-          {"worn_at": "2026-08-03T01:00:00Z", "item_ids": ["repeat-top", "repeat-bottom", "repeat-shoes"]}
+          {
+            "worn_at": "2026-08-03T01:00:00Z",
+            "item_ids": [
+              "repeat-top",
+              "repeat-bottom",
+              "repeat-shoes"
+            ]
+          }
         ],
         "temperature_mismatch_events": []
       },
@@ -510,7 +1088,10 @@
         "suppressed_outfits": [],
         "avoid_exact_repeats": true
       },
-      "weather": {"current": null, "forecast_by_date": {}},
+      "weather": {
+        "current": null,
+        "forecast_by_date": {}
+      },
       "request": {
         "target_date": "2026-08-05",
         "scene": "daily_commute",
@@ -518,10 +1099,30 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "no_exact_recent_repeat", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["fresh-top"]},
-        "expected_reason_sources": ["wardrobe_history", "style_memory"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "no_exact_recent_repeat",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "fresh-top"
+          ]
+        },
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory"
+        ]
       }
     },
     {
@@ -534,23 +1135,62 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "mismatch-top", "title": "White cotton top", "category": "top", "color_main": "white"},
-        {"id": "mismatch-bottom", "title": "Black trousers", "category": "bottom", "color_main": "black"},
-        {"id": "mismatch-shoes", "title": "Black shoes", "category": "shoes", "color_main": "black"},
-        {"id": "removable-layer", "title": "Navy light cardigan", "category": "outerwear", "color_main": "navy"}
+        {
+          "id": "mismatch-top",
+          "title": "White cotton top",
+          "category": "top",
+          "color_main": "white"
+        },
+        {
+          "id": "mismatch-bottom",
+          "title": "Black trousers",
+          "category": "bottom",
+          "color_main": "black"
+        },
+        {
+          "id": "mismatch-shoes",
+          "title": "Black shoes",
+          "category": "shoes",
+          "color_main": "black"
+        },
+        {
+          "id": "removable-layer",
+          "title": "Navy light cardigan",
+          "category": "outerwear",
+          "color_main": "navy"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
         "recent_outfits": [],
         "temperature_mismatch_events": [
-          {"reported_at": "2026-08-01T03:00:00Z", "reason": "too_cold", "signal_strength": "strong"},
-          {"reported_at": "2026-08-03T03:00:00Z", "reason": "too_cold", "signal_strength": "strong"}
+          {
+            "reported_at": "2026-08-01T03:00:00Z",
+            "reason": "too_cold",
+            "signal_strength": "strong",
+            "recommendation_id": "daily-2026-08-01"
+          },
+          {
+            "reported_at": "2026-08-03T03:00:00Z",
+            "reason": "too_cold",
+            "signal_strength": "strong",
+            "recommendation_id": "daily-2026-08-03"
+          }
         ]
       },
       "learned_signals": {
         "style_profile": {
-          "color_weights": {"white": 1.0, "black": 1.0, "navy": 1.0},
-          "category_weights": {"top": 1.0, "bottom": 1.0, "shoes": 1.0, "outerwear": 1.0}
+          "color_weights": {
+            "white": 1,
+            "black": 1,
+            "navy": 1
+          },
+          "category_weights": {
+            "top": 1,
+            "bottom": 1,
+            "shoes": 1,
+            "outerwear": 1
+          }
         },
         "fit_profile": {},
         "disliked_colors": [],
@@ -559,20 +1199,48 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 30, "feels_like_c": 34, "rain_probability": 0.2, "condition": "hot"},
+        "current": {
+          "temperature_c": 30,
+          "feels_like_c": 34,
+          "rain_probability": 0.2,
+          "condition": "hot"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "indoor_main_day",
-        "active_constraints": ["removable_layer"],
+        "active_constraints": [
+          "removable_layer"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints", "indoor_climate_applied"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["removable-layer"]},
-        "expected_reason_sources": ["weather_rule", "indoor_climate_inference"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints",
+          "indoor_climate_applied"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "removable-layer"
+          ]
+        },
+        "expected_reason_sources": [
+          "weather_rule",
+          "indoor_climate_inference"
+        ]
       }
     },
     {
@@ -585,10 +1253,30 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "knit-sweater", "title": "Chunky knit sweater", "category": "top", "color_main": "navy"},
-        {"id": "denim-shorts", "title": "Denim shorts", "category": "bottom", "color_main": "white"},
-        {"id": "grey-trousers", "title": "Grey wool trousers", "category": "bottom", "color_main": "gray"},
-        {"id": "warmth-sneakers", "title": "White sneakers", "category": "shoes", "color_main": "white"}
+        {
+          "id": "knit-sweater",
+          "title": "Chunky knit sweater",
+          "category": "top",
+          "color_main": "navy"
+        },
+        {
+          "id": "denim-shorts",
+          "title": "Denim shorts",
+          "category": "bottom",
+          "color_main": "white"
+        },
+        {
+          "id": "grey-trousers",
+          "title": "Grey wool trousers",
+          "category": "bottom",
+          "color_main": "gray"
+        },
+        {
+          "id": "warmth-sneakers",
+          "title": "White sneakers",
+          "category": "shoes",
+          "color_main": "white"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -604,7 +1292,12 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 18.0, "feels_like_c": 17.0, "rain_probability": 0.0, "condition": "cloudy"},
+        "current": {
+          "temperature_c": 18,
+          "feels_like_c": 17,
+          "rain_probability": 0,
+          "condition": "cloudy"
+        },
         "forecast_by_date": {}
       },
       "request": {
@@ -614,10 +1307,35 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["knit-sweater", "grey-trousers"], "forbidden_item_ids": ["denim-shorts"]},
-        "expected_reason_sources": ["wardrobe_history", "style_memory", "weather_rule"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "knit-sweater",
+            "grey-trousers"
+          ],
+          "forbidden_item_ids": [
+            "denim-shorts"
+          ]
+        },
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory",
+          "weather_rule"
+        ]
       }
     },
     {
@@ -630,12 +1348,42 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "tank-top", "title": "Black tank top", "category": "top", "color_main": "black"},
-        {"id": "long-sleeve-tee", "title": "Grey long-sleeve tee", "category": "top", "color_main": "gray"},
-        {"id": "black-trousers", "title": "Black trousers", "category": "bottom", "color_main": "black"},
-        {"id": "wool-coat", "title": "Camel wool coat", "category": "outerwear", "color_main": "beige"},
-        {"id": "summer-sandals", "title": "Black sandals", "category": "shoes", "color_main": "black"},
-        {"id": "leather-boots", "title": "Brown leather boots", "category": "shoes", "color_main": "brown"}
+        {
+          "id": "tank-top",
+          "title": "Black tank top",
+          "category": "top",
+          "color_main": "black"
+        },
+        {
+          "id": "long-sleeve-tee",
+          "title": "Grey long-sleeve tee",
+          "category": "top",
+          "color_main": "gray"
+        },
+        {
+          "id": "black-trousers",
+          "title": "Black trousers",
+          "category": "bottom",
+          "color_main": "black"
+        },
+        {
+          "id": "wool-coat",
+          "title": "Camel wool coat",
+          "category": "outerwear",
+          "color_main": "beige"
+        },
+        {
+          "id": "summer-sandals",
+          "title": "Black sandals",
+          "category": "shoes",
+          "color_main": "black"
+        },
+        {
+          "id": "leather-boots",
+          "title": "Brown leather boots",
+          "category": "shoes",
+          "color_main": "brown"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -651,7 +1399,12 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 14.0, "feels_like_c": 8.0, "rain_probability": 0.0, "condition": "windy"},
+        "current": {
+          "temperature_c": 14,
+          "feels_like_c": 8,
+          "rain_probability": 0,
+          "condition": "windy"
+        },
         "forecast_by_date": {}
       },
       "request": {
@@ -661,10 +1414,38 @@
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "outerwear", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["long-sleeve-tee", "wool-coat", "leather-boots"], "forbidden_item_ids": ["tank-top", "summer-sandals"]},
-        "expected_reason_sources": ["wardrobe_history", "style_memory", "weather_rule"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "outerwear",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "long-sleeve-tee",
+            "wool-coat",
+            "leather-boots"
+          ],
+          "forbidden_item_ids": [
+            "tank-top",
+            "summer-sandals"
+          ]
+        },
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory",
+          "weather_rule"
+        ]
       }
     },
     {
@@ -677,11 +1458,36 @@
         "preferences": {}
       },
       "wardrobe": [
-        {"id": "hot-tee", "title": "White linen tee", "category": "top", "color_main": "white"},
-        {"id": "hot-chinos", "title": "Beige chinos", "category": "bottom", "color_main": "beige"},
-        {"id": "black-puffer", "title": "Black puffer jacket", "category": "outerwear", "color_main": "black"},
-        {"id": "denim-jacket", "title": "Light denim jacket", "category": "outerwear", "color_main": "blue"},
-        {"id": "hot-sneakers", "title": "White sneakers", "category": "shoes", "color_main": "white"}
+        {
+          "id": "hot-tee",
+          "title": "White linen tee",
+          "category": "top",
+          "color_main": "white"
+        },
+        {
+          "id": "hot-chinos",
+          "title": "Beige chinos",
+          "category": "bottom",
+          "color_main": "beige"
+        },
+        {
+          "id": "black-puffer",
+          "title": "Black puffer jacket",
+          "category": "outerwear",
+          "color_main": "black"
+        },
+        {
+          "id": "denim-jacket",
+          "title": "Light denim jacket",
+          "category": "outerwear",
+          "color_main": "blue"
+        },
+        {
+          "id": "hot-sneakers",
+          "title": "White sneakers",
+          "category": "shoes",
+          "color_main": "white"
+        }
       ],
       "wear_history": {
         "recent_main_item_ids": [],
@@ -697,20 +1503,54 @@
         "avoid_exact_repeats": false
       },
       "weather": {
-        "current": {"temperature_c": 23.0, "feels_like_c": 28.0, "rain_probability": 0.0, "condition": "humid"},
+        "current": {
+          "temperature_c": 23,
+          "feels_like_c": 28,
+          "rain_probability": 0,
+          "condition": "humid"
+        },
         "forecast_by_date": {}
       },
       "request": {
         "target_date": "2026-08-05",
         "scene": "commute",
-        "active_constraints": ["removable_layer"],
+        "active_constraints": [
+          "removable_layer"
+        ],
         "focused_item_id": null
       },
       "expected": {
-        "hard_invariants": ["status_ready", "slot_completeness", "available_items_only", "weather_suitable", "reason_grounded", "outcome_constraints"],
-        "acceptable_slot_sets": [["top", "bottom", "outerwear", "shoes"]],
-        "selected_outfit": {"required_item_ids": ["hot-tee", "hot-chinos", "denim-jacket"], "forbidden_item_ids": ["black-puffer"]},
-        "expected_reason_sources": ["wardrobe_history", "style_memory", "weather_rule"]
+        "hard_invariants": [
+          "status_ready",
+          "slot_completeness",
+          "available_items_only",
+          "weather_suitable",
+          "reason_grounded",
+          "outcome_constraints"
+        ],
+        "acceptable_slot_sets": [
+          [
+            "top",
+            "bottom",
+            "outerwear",
+            "shoes"
+          ]
+        ],
+        "selected_outfit": {
+          "required_item_ids": [
+            "hot-tee",
+            "hot-chinos",
+            "denim-jacket"
+          ],
+          "forbidden_item_ids": [
+            "black-puffer"
+          ]
+        },
+        "expected_reason_sources": [
+          "wardrobe_history",
+          "style_memory",
+          "weather_rule"
+        ]
       }
     }
   ]
