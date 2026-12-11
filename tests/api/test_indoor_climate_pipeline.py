@@ -313,6 +313,36 @@ async def test_feedback_edit_clears_or_replaces_the_previous_temperature_vote(
     assert replaced.trace.payload["context"]["indoor_climate"] is None
 
 
+async def test_memory_clear_retracts_historical_climate_feedback(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id, _ = await _seed_user_and_wardrobe(db_session, "less_outdoor")
+    today = date.today()
+    _set_climate_flag(monkeypatch, enabled=False)
+    prior_pairs = await _seed_prior_recommendations(
+        db_session, user_id, today, (2, 1)
+    )
+    settings = _set_climate_flag(monkeypatch, enabled=True)
+    app = build_recommendations_app(db_session, settings, monkeypatch)
+    outfit_ids = tuple(outfit_id for _, outfit_id in prior_pairs)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        await _post_temperature_feedback(client, user_id, outfit_ids)
+
+    user = await db_session.get(User, user_id)
+    assert user is not None
+    user.memory_cleared_at = datetime.now(UTC)
+    await db_session.flush()
+
+    daily = await RecommendationGenerator(
+        SqlAlchemyRecommendationRepository(db_session)
+    ).generate_for_user(user_id, today, "manual")
+    assert daily.trace is not None
+    assert daily.trace.payload["context"]["indoor_climate"] is None
+
+
 async def test_flag_off_keeps_legacy_trace_and_ranking(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

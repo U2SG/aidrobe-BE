@@ -653,6 +653,18 @@ class RecommendationGenerator:
         so it works in-transaction and under tests."""
         now = datetime.now(UTC)
         since = now - timedelta(days=30)
+        # Honor the same learning-reset watermark as preference learning:
+        # old feedback must not silently repopulate a cleared memory.
+        from app.infrastructure.persistence.repositories.preference_memory_repo import (
+            SqlAlchemyPreferenceMemoryRepository,
+        )
+
+        reset_at, _ = await SqlAlchemyPreferenceMemoryRepository(
+            self.repository.session
+        ).learning_cutoffs(user_id)
+        if reset_at is not None:
+            since = max(since, reset_at)
+
         # Read only evidence types. Unrelated impressions and other passive
         # events must not crowd temperature feedback out of the 30-day window.
         mismatch_events = await self.repository.list_recommendation_events(

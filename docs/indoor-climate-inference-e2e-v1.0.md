@@ -31,6 +31,7 @@
 | 清空温度标签 | 任意 | 最新反馈不再包含 too_cold / too_warm | 撤回该推荐之前的温度投票 |
 | 更正温度方向 | 任意 | 同一 recommendation_id 从 too_cold 改为 too_warm | 只按最新方向计一票 |
 | 未归因事件 | 任意 | 缺少 recommendation_id 的温度事件 | 不计入推断 |
+| 记忆清空 | 任意 | 用户清空学习记忆后仍保留旧反馈事件 | reset watermark 之前的反馈不再参与推断 |
 | 无可用外层 | 任意 | 已形成室内气候推断 | 不产生外层加分或外层理由 |
 | Feature Flag 关闭 | 任意 | 即使达到推断阈值 | trace 不推断、排序不加分、理由不出现 |
 
@@ -43,6 +44,7 @@ GitHub CI 必须覆盖：
 - 纯函数测试：阈值、方向冲突、30 天窗口、弱/NULL/未知强度。
 - PostgreSQL 集成测试：真实 iOS 已有反馈 API 写入 → source=outfit_feedback 事件持久化 → 下一次推荐生成 → trace、候选分数和选中搭配理由。
 - 同一 recommendation_id 的反馈更正、清空和重复提交测试；确认只有最新状态贡献一票。
+- 记忆清空回归：memory_cleared_at 之前的温度反馈不得重新生成室内气候倾向。
 - Feature Flag 关闭回归：保持旧 trace 结构、旧排序和旧理由。
 - 现有 recommendation eval、Ruff、Mypy、OpenAPI 与 Alembic 检查继续通过。
 
