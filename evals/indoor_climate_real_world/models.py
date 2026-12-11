@@ -17,7 +17,7 @@ class EvidenceEvent(StrictModel):
 
     recommendation_key: str = Field(pattern=_HMAC_KEY_PATTERN)
     event_type: Literal["liked", "disliked", "neutral", "temperature_mismatch_reported"]
-    source: Literal["outfit_feedback", "event_api"] | None = None
+    source: Literal["outfit_feedback"] | None = None
     signal_strength: Literal["weak", "medium", "strong"] | None = None
     reason: Literal["too_cold", "too_warm"] | None = None
     reason_tags: list[Literal["too_cold", "too_warm"]] = Field(default_factory=list, max_length=2)
