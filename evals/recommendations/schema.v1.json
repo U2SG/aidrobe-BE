@@ -176,8 +176,8 @@
       "additionalProperties": false,
       "properties": {
         "confidence": {
-          "maximum": 1,
-          "minimum": 0,
+          "maximum": 1.0,
+          "minimum": 0.0,
           "title": "Confidence",
           "type": "number"
         },
@@ -614,8 +614,8 @@
           "title": "Location Name"
         },
         "rain_probability": {
-          "maximum": 1,
-          "minimum": 0,
+          "maximum": 1.0,
+          "minimum": 0.0,
           "title": "Rain Probability",
           "type": "number"
         },
