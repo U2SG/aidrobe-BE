@@ -651,12 +651,16 @@ class RecommendationGenerator:
         """BE#82 — infer indoor-climate tendency from recent temperature-mismatch
         events + commute exposure. Uses the injected session (not AsyncSessionLocal)
         so it works in-transaction and under tests."""
+        now = datetime.now(UTC)
+        # Read the bounded event window, not only the dedicated mismatch event:
+        # Today feedback is persisted as LIKED / DISLIKED / NEUTRAL with
+        # source=outfit_feedback and the selected temperature tags in metadata.
         events = await self.repository.list_recommendation_events(
             user_id,
-            event_type=RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value,
-            limit=100,
+            since=now - timedelta(days=30),
+            limit=500,
         )
-        return infer_indoor_climate(events, commute_exposure, now=datetime.now(UTC))
+        return infer_indoor_climate(events, commute_exposure, now=now)
 
     async def _load_weather(
         self,
