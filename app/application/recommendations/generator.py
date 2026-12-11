@@ -653,15 +653,11 @@ class RecommendationGenerator:
         so it works in-transaction and under tests."""
         now = datetime.now(UTC)
         since = now - timedelta(days=30)
-        # Honor the same learning-reset watermark as preference learning:
-        # old feedback must not silently repopulate a cleared memory.
-        from app.infrastructure.persistence.repositories.preference_memory_repo import (
-            SqlAlchemyPreferenceMemoryRepository,
+        # Honor the global learning-reset watermark: old feedback must not
+        # silently repopulate a cleared memory. Read only the needed timestamp.
+        reset_at = await self.repository.session.scalar(
+            select(User.memory_cleared_at).where(User.id == user_id)
         )
-
-        reset_at, _ = await SqlAlchemyPreferenceMemoryRepository(
-            self.repository.session
-        ).learning_cutoffs(user_id)
         if reset_at is not None:
             since = max(since, reset_at)
 
