@@ -107,7 +107,7 @@ def test_direct_temperature_mismatch_events_are_supported() -> None:
             {
                 "recommendation_key": "hmac-sha256:" + (char * 64),
                 "event_type": "temperature_mismatch_reported",
-                "source": "event_api",
+                "source": None,
                 "signal_strength": "medium",
                 "reason": "too_warm",
                 "temperature_c": 5.0,
