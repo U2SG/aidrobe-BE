@@ -651,12 +651,40 @@ class RecommendationGenerator:
         """BE#82 — infer indoor-climate tendency from recent temperature-mismatch
         events + commute exposure. Uses the injected session (not AsyncSessionLocal)
         so it works in-transaction and under tests."""
-        events = await self.repository.list_recommendation_events(
+        now = datetime.now(UTC)
+        since = now - timedelta(days=30)
+        # Honor the global learning-reset watermark: old feedback must not
+        # silently repopulate a cleared memory. Read only the needed timestamp.
+        reset_at = await self.repository.session.scalar(
+            select(User.memory_cleared_at).where(User.id == user_id)
+        )
+        if reset_at is not None:
+            since = max(since, reset_at)
+
+        # Read only evidence types. Unrelated impressions and other passive
+        # events must not crowd temperature feedback out of the 30-day window.
+        mismatch_events = await self.repository.list_recommendation_events(
             user_id,
+            since=since,
             event_type=RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value,
             limit=100,
         )
-        return infer_indoor_climate(events, commute_exposure, now=datetime.now(UTC))
+        outfit_feedback_events = await self.repository.list_recommendation_events(
+            user_id,
+            since=since,
+            event_types=(
+                RecommendationEventType.LIKED.value,
+                RecommendationEventType.DISLIKED.value,
+                RecommendationEventType.NEUTRAL.value,
+            ),
+            source="outfit_feedback",
+            limit=500,
+        )
+        return infer_indoor_climate(
+            [*mismatch_events, *outfit_feedback_events],
+            commute_exposure,
+            now=now,
+        )
 
     async def _load_weather(
         self,

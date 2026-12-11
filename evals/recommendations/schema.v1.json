@@ -176,8 +176,8 @@
       "additionalProperties": false,
       "properties": {
         "confidence": {
-          "maximum": 1.0,
-          "minimum": 0.0,
+          "maximum": 1,
+          "minimum": 0,
           "title": "Confidence",
           "type": "number"
         },
@@ -348,11 +348,30 @@
           ],
           "title": "Signal Strength",
           "type": "string"
+        },
+        "recommendation_id": {
+          "title": "Recommendation Id",
+          "type": "string"
+        },
+        "temperature_c": {
+          "title": "Temperature C",
+          "type": "number"
+        },
+        "signal": {
+          "enum": [
+            "indoor_cold",
+            "indoor_warm"
+          ],
+          "title": "Signal",
+          "type": "string"
         }
       },
       "required": [
         "reported_at",
-        "reason"
+        "reason",
+        "temperature_c",
+        "signal",
+        "recommendation_id"
       ],
       "title": "TemperatureMismatchFixture",
       "type": "object"
@@ -602,8 +621,8 @@
           "title": "Location Name"
         },
         "rain_probability": {
-          "maximum": 1.0,
-          "minimum": 0.0,
+          "maximum": 1,
+          "minimum": 0,
           "title": "Rain Probability",
           "type": "number"
         },

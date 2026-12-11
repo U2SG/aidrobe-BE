@@ -374,7 +374,10 @@ class SqlAlchemyRecommendationRepository:
         self, outfit_id: uuid.UUID, user_id: uuid.UUID, *, for_update: bool = False,
     ) -> Outfit | None:
         query = (
-            select(Outfit).options(selectinload(Outfit.items))
+            select(Outfit).options(
+                selectinload(Outfit.items),
+                selectinload(Outfit.daily_recommendation),
+            )
             .where(Outfit.id == outfit_id, Outfit.user_id == user_id)
         )
         if for_update:
@@ -573,11 +576,15 @@ class SqlAlchemyRecommendationRepository:
         since: datetime | None = None,
         until: datetime | None = None,
         event_type: str | None = None,
+        event_types: tuple[str, ...] | None = None,
+        source: str | None = None,
         exclude_event_type: str | None = None,
         limit: int = 200,
     ) -> list[RecommendationEvent]:
-        """Query a user's events by time window (+ optional type), newest first —
-        backed by the (user_id, [event_type,] created_at) indexes."""
+        """Query a user's events by time window and optional type/source filters,
+        newest first — backed by the user/time and user/type/time indexes."""
+        if event_type is not None and event_types is not None:
+            raise ValueError("event_type and event_types are mutually exclusive")
         stmt = select(RecommendationEvent).where(RecommendationEvent.user_id == user_id)
         if since is not None:
             stmt = stmt.where(RecommendationEvent.created_at >= since)
@@ -585,6 +592,10 @@ class SqlAlchemyRecommendationRepository:
             stmt = stmt.where(RecommendationEvent.created_at <= until)
         if event_type is not None:
             stmt = stmt.where(RecommendationEvent.event_type == event_type)
+        if event_types is not None:
+            stmt = stmt.where(RecommendationEvent.event_type.in_(event_types))
+        if source is not None:
+            stmt = stmt.where(RecommendationEvent.source == source)
         if exclude_event_type is not None:
             stmt = stmt.where(RecommendationEvent.event_type != exclude_event_type)
         stmt = stmt.order_by(RecommendationEvent.created_at.desc()).limit(limit)

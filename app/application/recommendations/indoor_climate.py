@@ -47,6 +47,8 @@ class _EventLike(Protocol):
     event_type: str
     event_metadata: dict[str, Any] | None
     signal_strength: str | None
+    source: str | None
+    recommendation_id: Any
     created_at: datetime
 
 
@@ -57,31 +59,85 @@ def infer_indoor_climate(
     now: datetime,
     window_days: int = _WINDOW_DAYS,
 ) -> IndoorClimateSignal | None:
-    """Return a tendency when repeated same-direction temperature mismatches
-    cross the confidence threshold, else None.
+    """Return a tendency only after repeated weather-contradicting reports.
 
-    A `too_cold` report (user felt cold) means they run cold in their indoor-main
-    environment → INDOOR_COLD; `too_warm` → INDOOR_WARM.
+    FE#88's thresholds are deliberate: too_cold only means indoor_cold when
+    outdoor temperature was >= 22°C; too_warm only means indoor_warm when
+    outdoor temperature was <= 10°C. Generic dislikes without temperature are
+    not climate evidence.
     """
     cutoff = now - timedelta(days=window_days)
     cold = 0
     warm = 0
-    for event in events:
-        if event.event_type != RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value:
-            continue
-        # Confidence-gating: weak signals are implicit/inferred and must not drive
-        # a tendency on their own — only medium/strong reports are counted.
-        if getattr(event, "signal_strength", None) == "weak":
-            continue
+    seen_recommendations: set[str] = set()
+
+    def event_time(event: _EventLike) -> datetime:
         created = event.created_at
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=now.tzinfo)
-        if created < cutoff:
+        if created.tzinfo is None and now.tzinfo is not None:
+            return created.replace(tzinfo=now.tzinfo)
+        if created.tzinfo is not None and now.tzinfo is None:
+            return created.replace(tzinfo=None)
+        return created
+
+    direct_event_type = RecommendationEventType.TEMPERATURE_MISMATCH_REPORTED.value
+    outfit_feedback_types = {
+        RecommendationEventType.LIKED.value,
+        RecommendationEventType.DISLIKED.value,
+        RecommendationEventType.NEUTRAL.value,
+    }
+
+    def derive_tendency(reason: object, temperature_c: object) -> str | None:
+        if isinstance(temperature_c, bool) or not isinstance(temperature_c, (int, float)):
+            return None
+        if reason == "too_cold" and temperature_c >= 22:
+            return INDOOR_COLD
+        if reason == "too_warm" and temperature_c <= 10:
+            return INDOOR_WARM
+        return None
+
+    # A daily recommendation is one independent observation. Feedback edits
+    # append new events, so the newest outfit-feedback event is the current
+    # state: changing a tag replaces it; clearing/conflicting tags retract it.
+    for event in sorted(events, key=event_time, reverse=True):
+        metadata = event.event_metadata or {}
+        if event.event_type == direct_event_type:
+            reason = metadata.get("reason")
+            signal_strength = getattr(event, "signal_strength", None)
+            if signal_strength not in {"medium", "strong"}:
+                continue
+            temperature_c = metadata.get("temperatureC", metadata.get("temperature_c"))
+            tendency = derive_tendency(reason, temperature_c)
+            reported_signal = metadata.get("signal")
+            if reported_signal is not None and reported_signal != tendency:
+                continue
+            if tendency is None:
+                continue
+        elif (
+            getattr(event, "source", None) == "outfit_feedback"
+            and event.event_type in outfit_feedback_types
+        ):
+            reasons = set(metadata.get("reason_tags") or []) & {"too_cold", "too_warm"}
+            reason = next(iter(reasons)) if len(reasons) == 1 else None
+            tendency = derive_tendency(reason, metadata.get("temperature_c"))
+            signal_strength = "medium" if tendency is not None else None
+        else:
             continue
-        reason = (event.event_metadata or {}).get("reason")
-        if reason == "too_cold":
+
+        if event_time(event) < cutoff:
+            continue
+        recommendation_id = getattr(event, "recommendation_id", None)
+        if recommendation_id is None:
+            continue
+        recommendation_key = str(recommendation_id)
+        if recommendation_key in seen_recommendations:
+            continue
+        seen_recommendations.add(recommendation_key)
+
+        if signal_strength not in {"medium", "strong"} or tendency is None:
+            continue
+        if tendency == INDOOR_COLD:
             cold += 1
-        elif reason == "too_warm":
+        elif tendency == INDOOR_WARM:
             warm += 1
 
     threshold = (

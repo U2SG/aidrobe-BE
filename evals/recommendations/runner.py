@@ -109,6 +109,8 @@ class TemperatureMismatchEvent:
     event_type: str
     event_metadata: dict[str, Any] | None
     signal_strength: str | None
+    source: str | None
+    recommendation_id: str | None
     created_at: datetime
 
 
@@ -145,8 +147,14 @@ class InMemoryScenarioRepository:
         return [
             TemperatureMismatchEvent(
                 event_type=event_type,
-                event_metadata={"reason": event.reason},
+                event_metadata={
+                    "reason": event.reason,
+                    "temperatureC": event.temperature_c,
+                    "signal": event.signal,
+                },
                 signal_strength=event.signal_strength,
+                source="scenario",
+                recommendation_id=event.recommendation_id,
                 created_at=event.reported_at,
             )
             for event in self.scenario.wear_history.temperature_mismatch_events
