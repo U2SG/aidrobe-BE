@@ -98,6 +98,22 @@ def test_unrelated_dislike_events_are_not_temperature_evidence() -> None:
     assert infer_indoor_climate([event, event], "less_outdoor", now=_NOW) is None
 
 
+def test_weak_direct_event_does_not_retract_explicit_feedback() -> None:
+    events = [
+        _feedback_event(["too_cold"], recommendation_id="daily-1", days_ago=2),
+        _mismatch(
+            "too_cold",
+            days_ago=1,
+            signal_strength="weak",
+            recommendation_id="daily-1",
+        ),
+        _feedback_event(["too_cold"], recommendation_id="daily-2"),
+    ]
+    signal = infer_indoor_climate(events, "less_outdoor", now=_NOW)
+    assert signal is not None
+    assert signal.tendency == INDOOR_COLD
+
+
 def test_feedback_tags_are_climate_evidence() -> None:
     events = [
         _feedback_event(["too_cold"], recommendation_id="daily-1"),

@@ -92,6 +92,10 @@ def infer_indoor_climate(
         if event.event_type == direct_event_type:
             reason = metadata.get("reason")
             signal_strength = getattr(event, "signal_strength", None)
+            # Weak, unknown, or malformed passive reports are not edits to an
+            # explicit outfit-feedback state and must not retract that vote.
+            if reason not in {"too_cold", "too_warm"} or signal_strength not in {"medium", "strong"}:
+                continue
         elif (
             getattr(event, "source", None) == "outfit_feedback"
             and event.event_type in outfit_feedback_types
