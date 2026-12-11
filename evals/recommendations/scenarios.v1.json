@@ -543,8 +543,8 @@
         "recent_main_item_ids": [],
         "recent_outfits": [],
         "temperature_mismatch_events": [
-          {"reported_at": "2026-08-01T03:00:00Z", "reason": "too_cold", "signal_strength": "strong", "recommendation_id": "daily-2026-08-01"},
-          {"reported_at": "2026-08-03T03:00:00Z", "reason": "too_cold", "signal_strength": "strong", "recommendation_id": "daily-2026-08-03"}
+          {"reported_at": "2026-08-01T03:00:00Z", "reason": "too_cold", "temperature_c": 25.0, "signal": "indoor_cold", "signal_strength": "strong", "recommendation_id": "daily-2026-08-01"},
+          {"reported_at": "2026-08-03T03:00:00Z", "reason": "too_cold", "temperature_c": 25.0, "signal": "indoor_cold", "signal_strength": "strong", "recommendation_id": "daily-2026-08-03"}
         ]
       },
       "learned_signals": {

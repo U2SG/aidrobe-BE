@@ -75,8 +75,10 @@ class RecentOutfitFixture(StrictModel):
 class TemperatureMismatchFixture(StrictModel):
     reported_at: datetime
     reason: Literal["too_cold", "too_warm"]
+    temperature_c: float
+    signal: Literal["indoor_cold", "indoor_warm"]
     signal_strength: Literal["weak", "medium", "strong"] = "strong"
-    recommendation_id: str | None = None
+    recommendation_id: str
 
 
 class WearHistoryFixture(StrictModel):

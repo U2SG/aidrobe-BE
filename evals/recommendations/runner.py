@@ -147,7 +147,11 @@ class InMemoryScenarioRepository:
         return [
             TemperatureMismatchEvent(
                 event_type=event_type,
-                event_metadata={"reason": event.reason},
+                event_metadata={
+                    "reason": event.reason,
+                    "temperatureC": event.temperature_c,
+                    "signal": event.signal,
+                },
                 signal_strength=event.signal_strength,
                 source="scenario",
                 recommendation_id=event.recommendation_id,

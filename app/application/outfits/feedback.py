@@ -68,6 +68,24 @@ class FeedbackOutfit:
         # each day (events carry only outfit_id, which is fresh per generation).
         event_type = _FEEDBACK_EVENT_MAP.get(feedback_type)
         if event_type is not None:
+            event_metadata = {
+                "feedback_type": feedback_type,
+                "reason_tags": reason_tags or [],
+                "item_ids": [str(oi.item_id) for oi in outfit.items],
+            }
+            # Keep the outdoor temperature used when this outfit was
+            # recommended. Generic temperature dislikes are not indoor-climate
+            # evidence unless they contradict that recorded weather.
+            daily_context = (
+                outfit.daily_recommendation.context_json
+                if outfit.daily_recommendation is not None
+                else None
+            )
+            weather_context = daily_context.get("weather") if isinstance(daily_context, dict) else None
+            temperature_c = weather_context.get("temperature_c") if isinstance(weather_context, dict) else None
+            if isinstance(temperature_c, (int, float)) and not isinstance(temperature_c, bool):
+                event_metadata["temperature_c"] = float(temperature_c)
+
             await self.repository.add_recommendation_event(
                 RecommendationEvent(
                     user_id=user_id,
@@ -75,11 +93,7 @@ class FeedbackOutfit:
                     outfit_id=outfit_id,
                     event_type=event_type,
                     source="outfit_feedback",
-                    event_metadata={
-                        "feedback_type": feedback_type,
-                        "reason_tags": reason_tags or [],
-                        "item_ids": [str(oi.item_id) for oi in outfit.items],
-                    },
+                    event_metadata=event_metadata,
                     created_at=datetime.now(UTC),
                 )
             )

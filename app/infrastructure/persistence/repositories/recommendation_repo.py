@@ -374,7 +374,10 @@ class SqlAlchemyRecommendationRepository:
         self, outfit_id: uuid.UUID, user_id: uuid.UUID, *, for_update: bool = False,
     ) -> Outfit | None:
         query = (
-            select(Outfit).options(selectinload(Outfit.items))
+            select(Outfit).options(
+                selectinload(Outfit.items),
+                selectinload(Outfit.daily_recommendation),
+            )
             .where(Outfit.id == outfit_id, Outfit.user_id == user_id)
         )
         if for_update:

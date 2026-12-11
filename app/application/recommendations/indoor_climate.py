@@ -59,11 +59,12 @@ def infer_indoor_climate(
     now: datetime,
     window_days: int = _WINDOW_DAYS,
 ) -> IndoorClimateSignal | None:
-    """Return a tendency when repeated same-direction temperature mismatches
-    cross the confidence threshold, else None.
+    """Return a tendency only after repeated weather-contradicting reports.
 
-    A `too_cold` report (user felt cold) means they run cold in their indoor-main
-    environment → INDOOR_COLD; `too_warm` → INDOOR_WARM.
+    FE#88's thresholds are deliberate: too_cold only means indoor_cold when
+    outdoor temperature was >= 22°C; too_warm only means indoor_warm when
+    outdoor temperature was <= 10°C. Generic dislikes without temperature are
+    not climate evidence.
     """
     cutoff = now - timedelta(days=window_days)
     cold = 0
@@ -84,6 +85,16 @@ def infer_indoor_climate(
         RecommendationEventType.DISLIKED.value,
         RecommendationEventType.NEUTRAL.value,
     }
+
+    def derive_tendency(reason: object, temperature_c: object) -> str | None:
+        if isinstance(temperature_c, bool) or not isinstance(temperature_c, (int, float)):
+            return None
+        if reason == "too_cold" and temperature_c >= 22:
+            return INDOOR_COLD
+        if reason == "too_warm" and temperature_c <= 10:
+            return INDOOR_WARM
+        return None
+
     # A daily recommendation is one independent observation. Feedback edits
     # append new events, so the newest outfit-feedback event is the current
     # state: changing a tag replaces it; clearing/conflicting tags retract it.
@@ -92,9 +103,14 @@ def infer_indoor_climate(
         if event.event_type == direct_event_type:
             reason = metadata.get("reason")
             signal_strength = getattr(event, "signal_strength", None)
-            # Weak, unknown, or malformed passive reports are not edits to an
-            # explicit outfit-feedback state and must not retract that vote.
-            if reason not in {"too_cold", "too_warm"} or signal_strength not in {"medium", "strong"}:
+            if signal_strength not in {"medium", "strong"}:
+                continue
+            temperature_c = metadata.get("temperatureC", metadata.get("temperature_c"))
+            tendency = derive_tendency(reason, temperature_c)
+            reported_signal = metadata.get("signal")
+            if reported_signal is not None and reported_signal != tendency:
+                continue
+            if tendency is None:
                 continue
         elif (
             getattr(event, "source", None) == "outfit_feedback"
@@ -102,31 +118,26 @@ def infer_indoor_climate(
         ):
             reasons = set(metadata.get("reason_tags") or []) & {"too_cold", "too_warm"}
             reason = next(iter(reasons)) if len(reasons) == 1 else None
-            # A user-selected feedback tag is explicit evidence. Keep it at
-            # medium strength; the independent-recommendation threshold still
-            # prevents one report from creating a tendency.
-            signal_strength = "medium" if reason is not None else None
+            tendency = derive_tendency(reason, metadata.get("temperature_c"))
+            signal_strength = "medium" if tendency is not None else None
         else:
             continue
 
         if event_time(event) < cutoff:
             continue
         recommendation_id = getattr(event, "recommendation_id", None)
-        # Unattributed events cannot prove independence and must fail closed.
         if recommendation_id is None:
             continue
         recommendation_key = str(recommendation_id)
         if recommendation_key in seen_recommendations:
             continue
-        # Mark before validating the signal: a newer empty/weak/unknown edit
-        # supersedes an older temperature tag for the same daily recommendation.
         seen_recommendations.add(recommendation_key)
 
-        if signal_strength not in {"medium", "strong"}:
+        if signal_strength not in {"medium", "strong"} or tendency is None:
             continue
-        if reason == "too_cold":
+        if tendency == INDOOR_COLD:
             cold += 1
-        elif reason == "too_warm":
+        elif tendency == INDOOR_WARM:
             warm += 1
 
     threshold = (
