@@ -86,6 +86,18 @@ def test_non_explicit_signal_strengths_ignored(signal_strength: str | None) -> N
     assert infer_indoor_climate(events, "less_outdoor", now=_NOW) is None
 
 
+def test_unrelated_dislike_events_are_not_temperature_evidence() -> None:
+    event = SimpleNamespace(
+        event_type=RecommendationEventType.DISLIKED.value,
+        event_metadata={"reason_tags": ["too_cold"]},
+        signal_strength="strong",
+        source="event_api",
+        recommendation_id="daily-1",
+        created_at=_NOW,
+    )
+    assert infer_indoor_climate([event, event], "less_outdoor", now=_NOW) is None
+
+
 def test_feedback_tags_are_climate_evidence() -> None:
     events = [
         _feedback_event(["too_cold"], recommendation_id="daily-1"),

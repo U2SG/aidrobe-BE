@@ -1,7 +1,7 @@
 """P1-3 — PostgreSQL-backed temperature-mismatch → next recommendation path."""
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.recommendations.generator import RecommendationGenerator
-from app.common.enums import Category, ItemStatus
+from app.common.enums import Category, ItemStatus, RecommendationEventType
 from app.config.settings import Settings
 from app.infrastructure.persistence.models.recommendation import (
     Outfit,
@@ -148,6 +148,21 @@ async def test_two_less_outdoor_reports_reach_saved_recommendation(
         )
     )
     assert stored_recommendation_ids == set(prior_ids)
+
+    # A busy event stream must not evict relevant temperature feedback from
+    # the inference window. These unrelated impressions are newer than both votes.
+    db_session.add_all(
+        [
+            RecommendationEvent(
+                user_id=user_id,
+                event_type=RecommendationEventType.OUTFIT_IMPRESSION.value,
+                source="today",
+                created_at=datetime.now(UTC),
+            )
+            for _ in range(501)
+        ]
+    )
+    await db_session.flush()
 
     daily = await RecommendationGenerator(
         SqlAlchemyRecommendationRepository(db_session)
