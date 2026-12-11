@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import structlog
 
@@ -68,7 +69,7 @@ class FeedbackOutfit:
         # each day (events carry only outfit_id, which is fresh per generation).
         event_type = _FEEDBACK_EVENT_MAP.get(feedback_type)
         if event_type is not None:
-            event_metadata = {
+            event_metadata: dict[str, Any] = {
                 "feedback_type": feedback_type,
                 "reason_tags": reason_tags or [],
                 "item_ids": [str(oi.item_id) for oi in outfit.items],
