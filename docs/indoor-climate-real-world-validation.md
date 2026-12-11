@@ -75,9 +75,7 @@
 
 ```bash
 uv run python -m evals.indoor_climate_real_world --schema
-uv run python -m evals.indoor_climate_real_world
-  --input /secure/path/indoor-climate-cases.jsonl
-  --output /secure/path/indoor-climate-report.json
+uv run python -m evals.indoor_climate_real_world --input /secure/path/indoor-climate-cases.jsonl --output /secure/path/indoor-climate-report.json
 ```
 
 工具只读取已脱敏 JSONL，不连接数据库或网络；报告不输出 subject HMAC。测试中的合成数据只证明评测器本身正确，不计入真实样本结果。
