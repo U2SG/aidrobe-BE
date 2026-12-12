@@ -62,6 +62,7 @@ class _Designer:
         self.clarify = False
         self.lock_top = False
         self.adapt_shoes_to_wear_feedback = False
+        self.omit_evidence_text = False
         self.seen_briefs: list[dict[str, Any]] = []
         self.preferences_after_update: dict[str, Any] = {}
         self.seen_wear_feedback: list[list[dict[str, Any]]] = []
@@ -91,7 +92,9 @@ class _Designer:
             return next(index for index, item in enumerate(known, 1)
                         if item["category"] == category and item["color_main"] == color)
 
-        brief: dict[str, Any] = {"evidence_text": question, "goal": question}
+        brief: dict[str, Any] = {"goal": question}
+        if not self.omit_evidence_text:
+            brief["evidence_text"] = question
         shoes = "brown" if self.change_shoes else "black"
         if self.lock_top:
             brief["locked_positions"] = [position("top", "white")]
@@ -239,6 +242,35 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
             "request_id": str(uuid.uuid4()), "item_id": str(items[3].id), "replacement_item_id": str(items[2].id),
         })
         assert stale.status_code == 409
+
+
+async def test_designer_setup_uses_server_owned_current_message_when_quote_is_omitted(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, items, model, _ = await _setup(db_session, monkeypatch)
+    model.omit_evidence_text = True
+    model.lock_top = True
+    request = {
+        "question": "设计一套明快的搭配，保留白色上衣。",
+        "design_mode": True,
+        "request_id": str(uuid.uuid4()),
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"X-User-Id": str(user_id)},
+    ) as client:
+        response = await client.post("/v1/ask", json=request)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["styling"]["status"] == "draft"
+    assert body["styling"]["revision"] == 1
+    assert body["styling"]["constraints"]["locked_item_ids"] == [str(items[0].id)]
+    assert {entry["item_id"] for entry in body["styling"]["outfit"]["items"]} == {
+        str(item.id) for item in items[:3]
+    }
+    assert model.calls == 1
 
 
 async def test_next_design_uses_corrected_feedback_from_the_original_outfit(

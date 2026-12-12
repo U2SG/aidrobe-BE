@@ -146,7 +146,15 @@ class _OutfitArgs(_WeatherArgs):
 
 
 class _BriefArgs(_ToolArgs):
-    evidence_text: str = Field(min_length=1, max_length=600, description="Exact quote from the current user message")
+    evidence_text: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=600,
+        description=(
+            "Optional exact quote from the current user message; "
+            "the server already has the full current message"
+        ),
+    )
     goal: str | None = Field(default=None, max_length=600)
     target_style: str | None = Field(default=None, max_length=120)
     exploration: bool | None = None
@@ -435,7 +443,8 @@ class AskButler:
                         "update_design_brief",
                         "Apply this turn's explicit goal and temporary exceptions first. "
                         "When changing only certain pieces, list change_positions; all other current pieces stay. "
-                        "This never writes long-term memory. Quote only the CURRENT user message.",
+                        "The current user message is the source of truth; evidence_text is optional and, if included, "
+                        "must be an exact quote. This never writes long-term memory.",
                         _BriefArgs,
                         stage="setup",
                         replay_policy="reexecute",
@@ -488,7 +497,9 @@ class AskButler:
             ]
             details += "\nDesign session: " + json.dumps(brief, ensure_ascii=False)
             details += ("\nFor a design, call update_design_brief first, before weather, search or validation. "
-                        "Use a quote from the current user message. Set when only if this turn requests a new date. "
+                        "The current user message is the source of truth; omit evidence_text unless you provide "
+                        "an exact quote. "
+                        "Set when only if this turn requests a new date. "
                         "Treat earlier trip dates as history and use the current design date for this outfit. "
                         "The task_plan returned by update_design_brief is binding. Preserve preserved_positions "
                         "and locked_positions; replace change_positions; flexible_positions may be retained or "
@@ -511,7 +522,10 @@ class AskButler:
             return ToolResult({"error": "no design session"}, "")
         try:
             args = _BriefArgs.model_validate(raw)
-            if args.evidence_text not in self.question:
+            # The server already holds the exact current user message. Do not make
+            # the model echo it just to pass setup validation; if it supplies a
+            # shorter evidence quote, keep the exact-substring check.
+            if args.evidence_text is not None and args.evidence_text not in self.question:
                 return ToolResult({"error": "evidence must be an exact quote from the current message"}, "")
             changes = _positions(args.change_positions, len(self.item_ids), limit=8)
             if changes is None or not {self.item_ids[pos - 1] for pos in changes}.issubset(self.current_outfit_ids):
