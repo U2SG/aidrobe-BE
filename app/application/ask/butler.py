@@ -444,8 +444,7 @@ class AskButler:
                         "Apply this turn's explicit goal and temporary exceptions first. "
                         "When changing only certain pieces, list change_positions; all other current pieces stay. "
                         "The current user message is the source of truth; evidence_text is optional and, if included, "
-                        "must be an exact quote.",
-                        "This never writes long-term memory.",
+                        "must be an exact quote. This never writes long-term memory.",
                         _BriefArgs,
                         stage="setup",
                         replay_policy="reexecute",
