@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
+from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
@@ -175,6 +176,33 @@ async def test_default_budget_reserves_a_round_for_design_validation(monkeypatch
     assert _offered_names(seen[1]) == {tool.name for tool in DESIGN_TOOLS}
     assert _offered_names(seen[3]) == {"validate_outfit"}
     assert len(answer.tool_trace) == 4 and answer.failure_reason is None
+
+
+async def test_reference_contents_only_reach_provider_after_designer_setup(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [
+        _reply(calls=[_call("update_design_brief", {"goal": "Current user goal"}, "setup")]),
+        _reply(calls=[_call("validate_outfit", {"positions": [1, 2, 3]}, "check")]),
+        _reply(final),
+    ], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        if name == "update_design_brief":
+            assert args == {"goal": "Current user goal"}
+            return ToolResult({"updated": True}, name)
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with deferred_material_prompt(" PRIVATE_SOURCE_ONLY_AFTER_SETUP"):
+        answer = await _llm().ask_with_tools(
+            "User-owned design context", "Current user goal", DESIGN_TOOLS, execute, max_rounds=4,
+        )
+    assert answer.text == final
+    assert len(seen) == 3
+    assert "PRIVATE_SOURCE" not in json.dumps(seen[0])
+    assert _offered_names(seen[0]) == {"update_design_brief"}
+    assert seen[0]["tool_choice"] == {"type": "function", "function": {"name": "update_design_brief"}}
+    assert all("PRIVATE_SOURCE_ONLY_AFTER_SETUP" in request["messages"][0]["content"] for request in seen[1:])
 
 
 async def test_direct_reference_validation_reserves_first_round_and_finishes(monkeypatch) -> None:

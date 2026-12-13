@@ -4,7 +4,7 @@
 
 - Backend: `feat/ask-thinking-process`，worktree `.claude/worktrees/ask-thinking-process`
 - iOS: `feat/ask-execution-details`，worktree `.worktrees/ask-execution-details`
-- Backend 当前迁移：0075_ask_material_vision（后续以本分支 Alembic head 为准）。
+- Backend 当前迁移：0076_ask_material_scope（后续以本分支 Alembic head 为准）。
 - Native iOS 优先；不切换旧 Ask UI、Android 或 Web；不改生产数据。
 
 ## 已整合，不再重复实现
@@ -58,6 +58,10 @@ Agent Room / shared project memory 提案（原 #235）仅为未来架构研究�
 继续只发送设备本地提取的 UTF-8 文本，不上传原 PDF、DOCX 或扫描页图像。扫描 PDF 使用 Apple Vision OCR（中/英文优先），仅尝试无原生文字层的页面；每份 PDF <=10 MiB、<=20 页、<=4 个需 OCR 页面，最长渲染边 1800 px，低置信行不采用。无文本、超页数/体积、加密或超过 4 个扫描页面明确拒绝；部分未识别页标为覆盖不足，OCR 非原文核实。保留 v1 原生文字来源；v2 独立记录原生文字页与 OCR 页，均为客户端报告的覆盖范围，不承诺全页或布局理解。
 
 DOCX 使用本机锁定 ZIPFoundation 0.9.21，仅从内存读取 word/document.xml（<=1 MiB 解压数据、<=512 ZIP 条目，校验 CRC 和大小），无文件系统解压，不解析外部关系、DTD、宏或嵌入对象。仅提取正文段落和表格文字，排除删除修订、页眉页脚、批注和嵌入图像；不支持 .doc、.docm 或加密文档。原件 <=10 MiB。所有文档仍共享 3 份、16 KiB、6000 字符上限。服务端分别公告 aidrobe.ask_pdf_ocr/1 和 aidrobe.ask_docx_text/1，复用既有文本素材开关和 Run 私有摘要，不增 DB 表或迁移。公开事件只展示来源类别、份数和覆盖不足；模型被告知 OCR 可能误读、Word 仅正文。
+
+## 会话保留参考素材切片
+
+ENABLE_DURABLE_ASK_MATERIAL_SCOPE 默认关闭；服务端 capability aidrobe.ask_material_scope/1。原有单次素材语义不变，用户显式 opt-in 才保留。新 Turn forwardedProps.aidrobe_material_scope 仅支持 retain（新材料，带预期旧来源或 null）、reuse（无新材料，精确旧来源）、clear（无材料，精确旧来源）。现有 agent_thread_domains 新增两个来源 Run ID 字段，沿用原输入及已确认视觉回执，不新建平行素材库、不复制照片或文档。确认业务结果时原子替换/清除指针；取消或回滚不生效；旧客户端无命令不隐式使用。源 Run/原输入同租户同 Thread、已确认 answer 且确属当前 conversation、原输入在 memory reset 之后；图片必须有同摘要已消费回执，复用 0 额外视觉 tokens。丢失、陈旧、跨会话或未授权来源拒绝。Revision resume 沿用原始输入命令，不接受新命令替换。私有材料内容在 Designer setup 完成后才进入工具轮 prompt，setup 不接触材料文本；原生状态仅显示来源类别/覆盖和数量，取消引用不等于历史物理删除。已有设计草稿的临时参考不进入长期偏好及跨轮摘要。独立撤销历史原始输入、跨多个引用集、自动上传仍非本片范围。验收以最新 CI 和隔离环境为准。
 
 ## 分支收口记录
 

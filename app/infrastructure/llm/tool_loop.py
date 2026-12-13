@@ -13,6 +13,7 @@ from typing import Any, Literal, NoReturn, Protocol
 
 import httpx
 
+from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     ProviderRequestLedgerError,
@@ -285,7 +286,14 @@ async def run_ask_tool_loop(
         execution_policy.max_output_tokens_per_round if execution_policy is not None
         else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
     )
+    deferred_reference = current_deferred_material_prompt()
+    if deferred_reference and setup_tool is None:
+        raise ToolReplayUnsafe("material reference requires a Designer setup tool")
+    reference_injected = False
     setup_done = setup_tool is None
+
+    def effective_prompt() -> str:
+        return system_prompt + (deferred_reference if setup_done else "")
     verified = False
     comparison_ready = False
     auth_headers = {"Authorization": f"Bearer {api_key}"}
@@ -522,7 +530,8 @@ async def run_ask_tool_loop(
                         _FINAL_JSON_REPAIR if json_mode
                         else "\nFinish the answer using the existing evidence. Do not call tools."
                     )
-                    messages[0] = {"role": "system", "content": system_prompt + recovery_instruction}
+                    messages[0] = {"role": "system", "content": effective_prompt() + recovery_instruction}
+                    reference_injected = setup_done
                     last_tool_call_ids = []
                     last_tool_message_count = 0
                 if codec is not None:
@@ -546,6 +555,12 @@ async def run_ask_tool_loop(
                     except ValueError as exc:
                         raise ToolReplayUnsafe("Responses API response chain cannot be restored") from exc
             while True:
+                # Setup may be reconstructed from a checkpoint or completed in
+                # this activity. Only then can the next provider round read
+                # reference facts. Setup never sees the material suffix.
+                if deferred_reference and setup_done and not reference_injected:
+                    messages[0] = {"role": "system", "content": effective_prompt()}
+                    reference_injected = True
                 rounds += 1
                 available_defs = [
                     tool for tool in tool_defs
@@ -555,7 +570,7 @@ async def run_ask_tool_loop(
                 ]
                 final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
                 if comparison_ready and final and json_mode and not final_repair_attempted:
-                    messages[0] = {"role": "system", "content": system_prompt + _COMPARISON_FINAL}
+                    messages[0] = {"role": "system", "content": effective_prompt() + _COMPARISON_FINAL}
                 if verified and not final_repair_attempted:
                     final_answer_deadline = asyncio.get_running_loop().time() + settings.LLM_ASK_TIMEOUT_SECONDS
                     original_deadline = deadline.when()
@@ -591,7 +606,9 @@ async def run_ask_tool_loop(
                     payload["tools"] = offered
                     if final:
                         payload["tool_choice"] = "none"
-                    elif required_tool is not None and required_tool == verification_tool:
+                    elif required_tool is not None and (
+                        required_tool == verification_tool or (deferred_reference and required_tool == setup_tool)
+                    ):
                         payload["tool_choice"] = {"type": "function", "function": {"name": required_tool}}
                     else:
                         payload["tool_choice"] = "auto"
@@ -688,7 +705,7 @@ async def run_ask_tool_loop(
                         # never a tool replay or a new business admission.
                         final_repair_attempted = True
                         messages[0] = {
-                            "role": "system", "content": system_prompt
+                            "role": "system", "content": effective_prompt()
                             + (_COMPARISON_FINAL if comparison_ready else "") + _FINAL_JSON_REPAIR,
                         }
                         continue

@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.butler import AskButler, pick_inspiration_outfit
 from app.application.ask.design_types import DesignBrief, StylingConstraints
+from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.materials import (
     REFERENCE_VISION_TOKEN_BUDGET,
     AskMaterial,
@@ -859,6 +860,8 @@ async def answer_question(
     inspiration_only: bool = False,
     materials: tuple[AskMaterial, ...] = (),
     durable_commit: bool = False,
+    material_reused: bool = False,
+    material_source_created_at: datetime | None = None,
 ) -> AskResult:
     turn_started_at = datetime.now(UTC)
     settings = get_settings()
@@ -985,6 +988,8 @@ async def answer_question(
         await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
         if designing and conversation_id is not None and settings.ENABLE_PACKING_LIST else None
     )
+    if materials and (packing_answer is not None or inspiration_only):
+        raise FriendlyException(error_codes.VALIDATION_ERROR, "References unavailable for this action", 422)
     if designing and packing_answer is None and not inspiration_only and not tooling:
         raise FriendlyException(error_codes.FORBIDDEN, "A tool-capable stylist is not enabled", 503)
     palette: set[str] = set()
@@ -1150,7 +1155,7 @@ async def answer_question(
         )
         if tooling:
             projected_tokens = max(projected_tokens, settings.ASK_TOOL_MAX_TOTAL_TOKENS)
-        if has_reference_image(materials):
+        if has_reference_image(materials) and not material_reused:
             projected_tokens += REFERENCE_VISION_TOKEN_BUDGET
         await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=projected_tokens)
 
@@ -1310,6 +1315,7 @@ async def answer_question(
     prompt_question = sanitized_question or question
     image_observation: ReferenceImageObservation | None = None
     material_vision_tokens = 0
+    material_after_setup = ""
     if materials and packing_answer is None and not inspiration_only:
         image_observation, material_vision_tokens = await observe_reference_image(materials)
         if image_observation is not None:
@@ -1328,8 +1334,17 @@ async def answer_question(
                 raise FriendlyException(
                     error_codes.VALIDATION_ERROR, "Reference image has no usable fashion details", 422,
                 )
-        system_prompt += material_prompt(materials, image_observation)
-        await report_ask_process("aidrobe.ask_evidence", material_preparation_evidence(materials))
+        reference_prompt = material_prompt(materials, image_observation)
+        if designing:
+            # The setup tool mutates persistent design conditions. Keep the
+            # source text/observations out of its input, including on replay.
+            material_after_setup = reference_prompt
+        else:
+            system_prompt += reference_prompt
+        evidence = material_preparation_evidence(materials)
+        if material_reused:
+            evidence["reused"] = True
+        await report_ask_process("aidrobe.ask_evidence", evidence)
     if packing_answer is None and not inspiration_only:
         await report_ask_process("aidrobe.ask_evidence", {
             "stage": "context_prepared",
@@ -1387,15 +1402,16 @@ async def answer_question(
             has_active_constraints=bool(prompt_state.get("active_constraints")),
             scope="single_piece" if butler.single_piece_only else "standard",
         )
-        tool_answer = await llm.ask_with_tools(
-            composed_prompt,
-            prompt_question,
-            butler.registry.specs,
-            butler.registry.execute,
-            json_mode=structured,
-            max_rounds=min(2, settings.ASK_TOOL_MAX_ROUNDS)
-            if butler.direct_material_verification else settings.ASK_TOOL_MAX_ROUNDS,
-        )
+        with deferred_material_prompt(material_after_setup):
+            tool_answer = await llm.ask_with_tools(
+                composed_prompt,
+                prompt_question,
+                butler.registry.specs,
+                butler.registry.execute,
+                json_mode=structured,
+                max_rounds=min(2, settings.ASK_TOOL_MAX_ROUNDS)
+                if butler.direct_material_verification else settings.ASK_TOOL_MAX_ROUNDS,
+            )
         used_tools = tool_answer.used
         tool_trace = tool_answer.tool_trace
         failure_reason = tool_answer.failure_reason
@@ -1405,11 +1421,17 @@ async def answer_question(
         )
         answer = tool_answer
         tools_completed = bool(tool_answer.text)
+        if material_after_setup and not butler.brief_updated:
+            # Never claim to use a reference whose contents were withheld from
+            # setup. No secondary unscoped model request.
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "Reference design setup failed", 422)
         if not tools_completed:
             # Keep the fallback inside the same verification boundary.
             failure_reason = failure_reason or "empty_response"
             loop_tokens = tool_answer.tokens_used
-            if tool_trace or failure_reason in {"deadline_exceeded", "provider_timeout", "budget_exhausted"}:
+            if material_after_setup or tool_trace or failure_reason in {
+                "deadline_exceeded", "provider_timeout", "budget_exhausted",
+            }:
                 answer = LlmAnswer(json.dumps({
                     "answer": _butler_failure_copy(ctx.locale, conditions_saved=butler.brief_updated),
                     "reply_kind": "general", "referenced_items": [],
@@ -1530,6 +1552,11 @@ async def answer_question(
         # conversation instructions. Preserve the canonical answer itself.
         stated_preferences = []
         parsed_deltas = ConversationDeltas(reasoning=None, applied_constraints=[])
+        # Tool arguments/results can contain material-derived private text.
+        # The existing provider receipt hashes and public categorical facts
+        # remain authoritative; do not duplicate raw traces into history.
+        tool_trace = []
+        trip_intent = None
     answer_text = sanitize_generated_copy(
         _strip_ordinal_leaks(answer_text),
         fallback=_ASK_FALLBACK_COPY,
@@ -1569,7 +1596,11 @@ async def answer_question(
     if (
         (durable_commit or materials or reference_id is not None or purchase_context.decisions)
         and locked_memory_user.memory_context_reset_at is not None
-        and locked_memory_user.memory_context_reset_at > turn_started_at
+        and (
+            locked_memory_user.memory_context_reset_at > turn_started_at
+            or (material_source_created_at is not None
+                and locked_memory_user.memory_context_reset_at >= material_source_created_at)
+        )
     ):
         raise conflict("The reference or memory changed while preparing this design. Please try again.")
     await validate_purchase_continuation(

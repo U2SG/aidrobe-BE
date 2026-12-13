@@ -7,7 +7,8 @@ from jsonschema import Draft202012Validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.ask.materials import has_reference_image, image_materials_available
+from app.application.ask.material_scope import SCOPE_KEY, read_material_scope
+from app.application.ask.materials import MaterialInputError, has_reference_image, image_materials_available
 from app.application.durable.control import (
     TERMINAL,
     Refusal,
@@ -20,6 +21,7 @@ from app.application.durable.control import (
 from app.application.durable.plugin import DomainRejected, ask_turn_from_input
 from app.config.settings import get_settings
 from app.infrastructure.durable.ledger import PendingEvent, append_batch, set_tenant
+from app.infrastructure.durable.material_scope import load_retained_materials, source_pointer
 from app.infrastructure.durable.observations import attach_watch, stage_event
 from app.infrastructure.durable.region import require_home as require_home
 
@@ -188,6 +190,25 @@ async def accept_tool_receipts(
                 raise Refusal(422, "material_capability_unavailable", "Reference materials are unavailable")
             if has_reference_image(materials) and not image_materials_available(get_settings()):
                 raise Refusal(422, "material_capability_unavailable", "Image reference analysis is unavailable")
+            try:
+                command = read_material_scope(run_input, materials)
+            except MaterialInputError as exc:
+                raise Refusal(422, "invalid_material_scope", "Invalid reference material action") from exc
+            if command is not None:
+                settings = get_settings()
+                if not (settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE and settings.ENABLE_DURABLE_ASK_TEXT_MATERIALS):
+                    raise Refusal(422, "material_capability_unavailable", "Conversation references unavailable")
+                pointer = await source_pointer(db, owner, thread)
+                if command.expected_source != (pointer[0] if pointer else None):
+                    raise Refusal(
+                        409, "material_scope_conflict", "Reference materials changed; refresh the conversation",
+                    )
+                if command.mode == "reuse":
+                    assert command.expected_source is not None
+                    try:
+                        await load_retained_materials(db, owner, thread, command.expected_source)
+                    except MaterialInputError as exc:
+                        raise Refusal(409, "material_scope_unavailable", "Retained materials unavailable") from exc
 
     return accepted
 
@@ -289,6 +310,12 @@ async def admit(
         return acceptance(thread, old["run_id"], old["start_seq_id"])
     if not enabled and watch is None:
         raise Refusal(503, "adapter_disabled", "Aidrobe Ask is unavailable")
+    props = run_input.get("forwardedProps")
+    if isinstance(props, dict) and SCOPE_KEY in props and (
+        watch is not None or run_input.get("resume") or not run_input["messages"]
+        or run_input["messages"][-1]["role"] != "user"
+    ):
+        raise Refusal(422, "invalid_material_scope", "Reference commands require a new user Ask")
     parent = run_input.get("parentRunId")
     if parent is not None and (await run_record(db, owner, parent))["thread_id"] != thread:
         raise Refusal(409, "invalid_parent", "Parent Run belongs to another Thread")

@@ -13,7 +13,14 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 
-from app.application.ask.materials import AskImageMaterial, AskMaterial, ask_text_material_scope, material_references
+from app.application.ask.material_scope import MaterialScopeInput, material_scope_input, read_material_scope
+from app.application.ask.materials import (
+    AskImageMaterial,
+    AskMaterial,
+    MaterialInputError,
+    ask_text_material_scope,
+    material_references,
+)
 from app.application.ask.task_plan import DesignerTaskPlan
 from app.application.ask.visual_reference import ReferenceImageObservation
 from app.application.cost_guard import assert_within_quota
@@ -91,6 +98,7 @@ KNOWN_ERRORS = {
     "capability_unavailable", "user_text_required", "unsupported_modality", "unsupported_domain_precondition",
     "domain_rejected", "decision_invalid", "effect_unknown", "quota_exhausted", "material_design_scope_unavailable",
     "principal_inactive", "execution_failed", "material_vision_unavailable", "material_vision_unusable",
+    "material_scope_conflict", "material_scope_unavailable", "invalid_material_scope",
     "unsupported_checkpoint", "checkpoint_corrupt", "checkpoint_missing", "idempotency_conflict",
     "node_transition_conflict", "tool_permission_denied", "tool_input_invalid",
     "narrative_provider_error", "narrative_mismatch",
@@ -321,42 +329,55 @@ class RuntimeActivities:
                 {"type": "SUBAGENT_STARTED", "subagentRunId": str(node), "name": "aidrobe.ask"},
             ])
             await _checkpoint(session, ref, node, seq[-1], {"next": "ask", "epoch": ref.epoch})
-            question, conditions, materials = await self._inputs(session, run, ref)
+            question, conditions, materials, scope = await self._inputs(session, run, ref)
             await reserve_ask_execution(session, run, question=question, key=ref.workflow_id,
-                                        args_hash=self._args_digest(run, question, conditions, materials))
+                                        args_hash=self._args_digest(run, question, conditions, materials, scope))
             return "ready"
 
     @staticmethod
     def _args_digest(
         run: RowMapping, question: str, conditions: list[dict[str, Any]],
-        materials: tuple[AskMaterial, ...],
+        materials: tuple[AskMaterial, ...], scope: MaterialScopeInput = MaterialScopeInput(),
     ) -> bytes:
         args: list[Any] = [str(run["principal_id"]), question, conditions]
         # Preserve existing text-only reservation hashes across rollout.
         if materials:
             args.append(material_references(materials))
+        if scope.command is not None:
+            args.append({"material_scope": scope.command.payload(), "input_run_id": scope.input_run_id})
         return digest(args)
 
     async def _inputs(
         self, session: AsyncSession, run: RowMapping, ref: RunRef,
-    ) -> tuple[str, list[dict[str, Any]], tuple[AskMaterial, ...]]:
+    ) -> tuple[str, list[dict[str, Any]], tuple[AskMaterial, ...], MaterialScopeInput]:
         if not run["resumed_from_run_id"]:
-            question, materials = ask_turn_from_input(run["run_input"])
-            return question, run["domain_preconditions"], materials
+            payload = run["run_input"]
+            question, materials = ask_turn_from_input(payload)
+            try:
+                command = read_material_scope(payload, materials)
+            except MaterialInputError as exc:
+                raise DomainRejected("invalid_material_scope") from exc
+            return question, run["domain_preconditions"], materials, MaterialScopeInput(
+                command, ref.run_id, run["created_at"],
+            )
         checkpoint = await _load_checkpoint(session, ref, run["resumed_from_run_id"])
         if checkpoint.get("next") != "resolve_revision":
             raise DomainRejected("unsupported_checkpoint")
         source = (await session.execute(text("""
-            SELECT run_input FROM agent_runs WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:source
+            SELECT run_input,created_at FROM agent_runs WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:source
             AND principal_id=:principal
-        """), {**_params(ref), "source": checkpoint["question_run_id"], "principal": run["principal_id"]})).scalar_one()
+        """), {**_params(ref), "source": checkpoint["question_run_id"], "principal": run["principal_id"]})).one()
         # Retry against the revision shown at interruption. If it changed again,
         # interrupt again, never override a newer edit.
-        question, materials = ask_turn_from_input(source)
+        question, materials = ask_turn_from_input(source.run_input)
+        try:
+            command = read_material_scope(source.run_input, materials)
+        except MaterialInputError as exc:
+            raise DomainRejected("invalid_material_scope") from exc
         return question, [{
             "aggregate_type": "ask_conversation", "aggregate_id": checkpoint["conversation_id"],
             "expected_revision": checkpoint["revision"],
-        }], materials
+        }], materials, MaterialScopeInput(command, checkpoint["question_run_id"], source.created_at)
 
     @activity.defn(name="durable.decide.v1")
     async def decide(self, ref: RunRef) -> str:
@@ -461,8 +482,8 @@ class RuntimeActivities:
                 return "cancelled"
             if run["deactivated_at"] or run["purged_at"]:
                 return "principal_inactive"
-            question, preconditions, materials = await self._inputs(session, run, ref)
-            args_hash = self._args_digest(run, question, preconditions, materials)
+            question, preconditions, materials, scope = await self._inputs(session, run, ref)
+            args_hash = self._args_digest(run, question, preconditions, materials, scope)
             # An existing v1 prepare checkpoint may predate persisted reservations.
             existing = await reserve_ask_execution(session, run, question=question,
                                                    key=ref.workflow_id, args_hash=args_hash)
@@ -582,6 +603,7 @@ class RuntimeActivities:
                 observe_ask_process(lambda kind, content: self._publish_ask_observation(ref, kind, content)),
                 ask_tool_read_scope(self.evidence_factory),
                 ask_execution_policy(execution_policy),
+                material_scope_input(scope),
                 ask_text_material_scope(
                     materials,
                     lambda image: self._observe_material_image(recorder, ref, image, recovery_only=recovery_only),

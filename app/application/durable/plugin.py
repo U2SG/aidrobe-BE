@@ -3,7 +3,9 @@
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID, uuid4
@@ -12,13 +14,17 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.answer_question import answer_question, build_item_ref_snapshots
+from app.application.ask.material_scope import current_material_scope_input
 from app.application.ask.materials import (
+    AskImageMaterial,
     AskMaterial,
     MaterialInputError,
+    ask_text_material_scope,
     current_ask_text_materials,
     read_ask_materials,
 )
 from app.application.ask.styling import StylingRevisionConflict
+from app.application.ask.visual_reference import ReferenceImageObservation
 from app.application.durable.answer_delivery import AnswerSource
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmAnswer, LlmPort
@@ -26,6 +32,12 @@ from app.application.ports.llm_context import provider_correlation
 from app.application.ports.weather import WeatherPort
 from app.common.item_labels import localized_item_name
 from app.config.settings import get_settings
+from app.infrastructure.durable.material_scope import (
+    RetainedMaterials,
+    apply_material_scope,
+    load_retained_materials,
+    source_pointer,
+)
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
 
@@ -201,24 +213,61 @@ class AidrobePlugin:
             if expected != binding["styling_revision"]:
                 raise RevisionConflict(str(conversation), binding["styling_revision"])
         materials = current_ask_text_materials()
-        if materials and conversation is not None and await session.scalar(text("""
-            SELECT EXISTS(SELECT 1 FROM ask_conversations
-                WHERE id=:conv AND user_id=:owner AND design_constraints IS NOT NULL)
-              OR EXISTS(SELECT 1 FROM ask_styling_revisions
-                WHERE conversation_id=:conv AND user_id=:owner)
-        """), {"conv": conversation, "owner": principal_id}):
-            # Do not let document-derived facts silently mutate an existing
-            # Designer brief. The next slice adds transient Designer conditions.
-            raise DomainRejected("material_design_scope_unavailable")
-        # The execution ID is an opaque support/audit correlation key. Provider
-        # adapters attach it to outbound requests without sending user content.
-        with provider_correlation(str(execution_id)):
+        scope = current_material_scope_input()
+        command = scope.command
+        retained: RetainedMaterials | None = None
+        source_created_at: datetime | None = None
+        if command is not None:
+            if not (settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE and settings.ENABLE_DURABLE_ASK_TEXT_MATERIALS):
+                raise DomainRejected("capability_unavailable")
+            pointer = await source_pointer(session, principal_id, ref.thread_id)
+            if command.expected_source != (pointer[0] if pointer else None):
+                raise DomainRejected("material_scope_conflict")
+            if command.mode == "reuse":
+                assert command.expected_source is not None
+                try:
+                    retained = await load_retained_materials(
+                        session, principal_id, ref.thread_id, command.expected_source,
+                    )
+                except MaterialInputError as exc:
+                    raise DomainRejected("material_scope_unavailable") from exc
+                materials = retained.materials
+                source_created_at = retained.created_at
+            elif command.mode == "retain":
+                source_created_at = scope.input_created_at
+                if source_created_at is None or scope.input_run_id is None:
+                    raise DomainRejected("invalid_material_scope")
+                reset = await session.scalar(text("""
+                    SELECT memory_context_reset_at FROM users WHERE id=:owner
+                """), {"owner": principal_id})
+                if reset is not None and reset >= source_created_at:
+                    raise DomainRejected("material_scope_unavailable")
+        if materials and not settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE and conversation is not None:
+            if await session.scalar(text("""
+                SELECT EXISTS(SELECT 1 FROM ask_conversations
+                    WHERE id=:conv AND user_id=:owner AND design_constraints IS NOT NULL)
+                  OR EXISTS(SELECT 1 FROM ask_styling_revisions
+                    WHERE conversation_id=:conv AND user_id=:owner)
+            """), {"conv": conversation, "owner": principal_id}):
+                raise DomainRejected("material_design_scope_unavailable")
+
+        async def retained_image(image: AskImageMaterial) -> tuple[ReferenceImageObservation, int]:
+            if retained is None or retained.observation is None or image not in retained.materials:
+                raise DomainRejected("material_scope_unavailable")
+            # This is a previously consumed, checksummed observation from the
+            # same Thread; never dispatch or charge another vision request.
+            return retained.observation, 0
+
+        reused_scope = ask_text_material_scope(materials, retained_image) if retained is not None else nullcontext()
+        # The execution ID is an opaque support/audit correlation key.
+        with provider_correlation(str(execution_id)), reused_scope:
             try:
                 result = await answer_question(
                     session, principal_id, question=question, context=None, llm=llm,
                     weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
                     conversation_id=conversation, request_id=execution_id, expected_revision=expected,
                     materials=materials, durable_commit=True,
+                    material_reused=retained is not None, material_source_created_at=source_created_at,
                 )
             except StylingRevisionConflict as exc:
                 raise RevisionConflict(str(exc.conversation_id), exc.revision) from exc
@@ -226,6 +275,19 @@ class AidrobePlugin:
             await session.execute(text("""
                 INSERT INTO agent_thread_domains (tenant_id,thread_id,conversation_id) VALUES (:tenant,:thread,:conv)
             """), {"tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "conv": result.conversation_id})
+        if command is not None and command.mode != "reuse":
+            assert scope.input_run_id is not None
+            # A failed recommendation may still have actually read the
+            # material. Require a successful domain answer before retaining it.
+            if command.mode == "retain" and result.failure_reason is not None:
+                raise DomainRejected("material_scope_unavailable")
+            try:
+                await apply_material_scope(
+                    session, principal_id, ref.thread_id, command,
+                    run_id=ref.run_id, input_run_id=scope.input_run_id,
+                )
+            except MaterialInputError as exc:
+                raise DomainRejected("material_scope_conflict") from exc
         # The authoritative lookup rechecks ownership and soft-deletion. Unknown
         # provider refs cannot enter the projection as verified wardrobe entities.
         cards = await build_item_ref_snapshots(session, principal_id, result.item_refs, locale=result.effective_locale)

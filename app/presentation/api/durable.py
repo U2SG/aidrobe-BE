@@ -12,12 +12,14 @@ from fastapi.staticfiles import StaticFiles
 from opentelemetry import trace
 from sqlalchemy import text
 
+from app.application.ask.material_scope import MATERIAL_SCOPE_CAPABILITY
 from app.application.ask.materials import (
     DOCX_TEXT_CAPABILITY,
     IMAGE_MATERIAL_CAPABILITY,
     PDF_OCR_CAPABILITY,
     PDF_TEXT_CAPABILITY,
     TEXT_MATERIAL_CAPABILITY,
+    MaterialInputError,
     image_materials_available,
 )
 from app.application.durable.answer_delivery import CAPABILITY, READER_CAPABILITY, SPAN_BATCH_COUNT, is_answer_span
@@ -48,6 +50,7 @@ from app.infrastructure.cache.client import get_redis_client
 from app.infrastructure.durable import control, delivery, ledger
 from app.infrastructure.durable.answer_delivery import render_answer_events, render_snapshot_messages
 from app.infrastructure.durable.archive_replay import read_archived_page
+from app.infrastructure.durable.material_scope import load_retained_materials, source_pointer
 from app.infrastructure.persistence.session import AsyncSessionLocal
 from app.presentation.api.v1.deps import get_current_user
 
@@ -465,6 +468,26 @@ async def ask_history_binding(conversation_id: UUID, owner: Owner) -> dict[str, 
         return dict(rows[0])
 
 
+@router.get("/platform/v1/aidrobe/threads/{thread_id}/materials")
+async def retained_material_summary(thread_id: str, owner: Owner) -> dict[str, Any]:
+    settings = get_settings()
+    if not (settings.ENABLE_DURABLE_ASK_TEXT_MATERIALS and settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE):
+        raise Refusal(404, "material_scope_unavailable", "Conversation references unavailable")
+    thread = from_path(thread_id)
+    async with AsyncSessionLocal.begin() as db:
+        await control.thread_record(db, owner, thread)
+        pointer = await source_pointer(db, owner, thread)
+        if pointer is None:
+            return {"source_run_id": None, "available": False, "count": 0}
+        try:
+            retained = await load_retained_materials(db, owner, thread, pointer[0])
+        except MaterialInputError:
+            # The exact source identity remains available for explicit clear
+            # or replace; no source contents or false claim of availability.
+            return {"source_run_id": pointer[0], "available": False, "count": 0}
+        return retained.public_summary()
+
+
 @router.get("/platform/v1/products/{code}/capabilities")
 async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
     if code != "aidrobe":
@@ -482,6 +505,10 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
                     if get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS else []
                 ) + (
                     [IMAGE_MATERIAL_CAPABILITY] if image_materials_available(get_settings()) else []
+                ) + (
+                    [MATERIAL_SCOPE_CAPABILITY]
+                    if (get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS
+                        and get_settings().ENABLE_DURABLE_ASK_MATERIAL_SCOPE) else []
                 ) if ask_available() else []
             )}
 

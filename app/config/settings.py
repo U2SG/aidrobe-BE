@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     DURABLE_ASK_DB_LOCK_TIMEOUT_MS: int = Field(default=5000, ge=500, le=30000)
     DURABLE_CANONICAL_ANSWER_STREAM_ENABLED: bool = False
     ENABLE_DURABLE_ASK_TEXT_MATERIALS: bool = False
+    ENABLE_DURABLE_ASK_MATERIAL_SCOPE: bool = False
     ENABLE_DURABLE_ASK_IMAGE_MATERIALS: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
     ARQ_REDIS_URL: str = "redis://localhost:6379/1"
