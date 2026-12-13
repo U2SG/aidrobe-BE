@@ -14,7 +14,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.ask.design_types import StylingConstraints
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
-from app.application.ports.llm import LlmAnswer, ToolAskAnswer, ToolExecutor, ToolSpec
+from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec
 from app.application.ports.llm_context import DESIGNER_CANDIDATE_POLICY_VERSION, current_ask_execution_policy
 from app.common.season import current_season
 from app.config.settings import get_settings
