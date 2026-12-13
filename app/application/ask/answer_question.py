@@ -25,6 +25,7 @@ from typing import Any, cast
 import structlog
 from pydantic import ValidationError
 from sqlalchemy import func, nulls_last, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.butler import AskButler, pick_inspiration_outfit
@@ -38,7 +39,7 @@ from app.application.ask.purchase_context import (
     load_purchase_continuation,
     validate_purchase_continuation,
 )
-from app.application.ask.styling import StylingService, conflict, fingerprint, lock_request
+from app.application.ask.styling import StylingRevisionConflict, StylingService, conflict, fingerprint, lock_request
 from app.application.ask.wardrobe_context import (
     WardrobeContext,
     build_wardrobe_context,
@@ -847,6 +848,7 @@ async def answer_question(
     inspiration_id: uuid.UUID | None = None,
     inspiration_only: bool = False,
     materials: tuple[AskTextMaterial, ...] = (),
+    durable_commit: bool = False,
 ) -> AskResult:
     turn_started_at = datetime.now(UTC)
     settings = get_settings()
@@ -936,6 +938,9 @@ async def answer_question(
             user_id=user_id,
             title=sanitize_llm_text(question, max_len=80) or None,
         )
+    observed_revision = conversation.styling_revision
+    if durable_commit and expected_revision is not None and observed_revision != expected_revision:
+        raise StylingRevisionConflict(conversation.id, observed_revision)
     conversation_state = await conversation_repo.get_state(user_id, conversation.id)
     current_styling = await styling_service.current(conversation.id)
     current_brief = styling_service.brief(conversation, current_styling)
@@ -951,7 +956,7 @@ async def answer_question(
                 error_codes.VALIDATION_ERROR, "expected_revision is required to continue a design", 422
             )
         if (expected_revision or 0) != conversation.styling_revision:
-            raise conflict()
+            raise StylingRevisionConflict(conversation.id, conversation.styling_revision)
         if base_outfit_id is not None and current_brief is not None:
             raise conflict("A base outfit can only start a new design")
         if inspiration_id is not None and (current_brief is not None or base_outfit_id is not None):
@@ -1518,9 +1523,18 @@ async def answer_question(
     # Do not hold a conversation row lock during a provider call. Revalidate
     # the revision only now, under the same User -> conversation lock order as memory deletion.
     pref_repo = SqlAlchemyPreferenceMemoryRepository(session)
-    locked_memory_user = await pref_repo.lock_user(user_id)
+    try:
+        # A Durable decision already holds its effect row. Account erasure
+        # takes User first and can wait for that effect during cascade.
+        # Never wait for User while holding the effect; roll back the tentative
+        # decision instead. Ordinary API writes retain their original behavior.
+        locked_memory_user = await pref_repo.lock_user(user_id, nowait=durable_commit)
+    except DBAPIError as exc:
+        if durable_commit and getattr(exc.orig, "sqlstate", None) == "55P03":
+            raise conflict("Account data is being updated. Please try again.") from exc
+        raise
     if (
-        (materials or reference_id is not None or purchase_context.decisions)
+        (durable_commit or materials or reference_id is not None or purchase_context.decisions)
         and locked_memory_user.memory_context_reset_at is not None
         and locked_memory_user.memory_context_reset_at > turn_started_at
     ):
@@ -1553,7 +1567,12 @@ async def answer_question(
             await styling_service.save_brief(conversation, design_constraints)
         current_brief = styling_service.brief(conversation, current_styling)
     if not designing:
-        await session.refresh(conversation)
+        if durable_commit and conversation_id is not None:
+            # Do not hold the conversation row across provider I/O. Check the
+            # original revision at commit under the canonical User -> conversation order.
+            conversation = await styling_service.lock_conversation(conversation.id, observed_revision)
+        else:
+            await session.refresh(conversation)
     conversation_state = await conversation_repo.get_state(user_id, conversation.id)
     if conversation_state is not None:
         await session.refresh(conversation_state)

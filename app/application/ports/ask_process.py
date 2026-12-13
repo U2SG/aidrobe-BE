@@ -15,7 +15,22 @@ _observer: ContextVar[Callable[[str, dict[str, Any]], Awaitable[None]] | None] =
 
 @contextmanager
 def observe_ask_process(observer: Callable[[str, dict[str, Any]], Awaitable[None]]) -> Iterator[None]:
-    token = _observer.set(observer)
+    available = True
+
+    async def bounded(kind: str, content: dict[str, Any]) -> None:
+        nonlocal available
+        if not available:
+            return
+        try:
+            async with asyncio.timeout(2):
+                await observer(kind, content)
+        except Exception as exc:
+            # Stop adding timeouts to an already contended Run. Only optional
+            # live evidence is disabled; committed decision evidence remains.
+            available = False
+            _logger.warning("Ask public process observation unavailable: %s", type(exc).__name__)
+
+    token = _observer.set(bounded)
     try:
         yield
     finally:
@@ -24,12 +39,5 @@ def observe_ask_process(observer: Callable[[str, dict[str, Any]], Awaitable[None
 
 async def report_ask_process(kind: str, content: dict[str, Any]) -> None:
     observer = _observer.get()
-    if observer is None:
-        return
-    try:
-        async with asyncio.timeout(2):
-            await observer(kind, content)
-    except Exception as exc:
-        # Optional presentation evidence must not fail the business decision
-        # or expose request / provider contents through the logs.
-        _logger.warning("Ask public process observation unavailable: %s", type(exc).__name__)
+    if observer is not None:
+        await observer(kind, content)

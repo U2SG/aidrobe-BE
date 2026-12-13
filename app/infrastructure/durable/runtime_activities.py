@@ -35,6 +35,7 @@ from app.application.durable.plugin import (
 )
 from app.application.durable.runtime import TERMINAL, RunRef
 from app.application.durable.runtime_stream import coalesced
+from app.application.ports.ask_database import ask_tool_read_scope
 from app.application.ports.ask_process import observe_ask_process
 from app.application.ports.llm import (
     LlmAnswer,
@@ -219,8 +220,14 @@ class RuntimeActivities:
     def __init__(
         self, factory: async_sessionmaker[AsyncSession], plugin: AgentDomainPlugin | None = None,
         *, narrative_llm: Callable[[], object] | None = None,
+        decision_factory: async_sessionmaker[AsyncSession] | None = None,
+        evidence_factory: async_sessionmaker[AsyncSession] | None = None,
+        decision_concurrency: int | None = None,
     ) -> None:
         self.factory = factory
+        self.decision_factory = decision_factory or factory
+        self.evidence_factory = evidence_factory or factory
+        self.decision_slots = asyncio.Semaphore(decision_concurrency) if decision_concurrency is not None else None
         self.plugin = plugin or AidrobePlugin(llm_service, weather_service)
         self.narrative_llm = narrative_llm
         if narrative_llm is None and isinstance(self.plugin, AidrobePlugin):
@@ -230,8 +237,10 @@ class RuntimeActivities:
         self.narrative_window_ms = settings.DURABLE_NARRATIVE_WINDOW_MS
 
     @asynccontextmanager
-    async def transaction(self, ref: RunRef) -> AsyncIterator[AsyncSession]:
-        async with self.factory.begin() as session:
+    async def transaction(
+        self, ref: RunRef, *, factory: async_sessionmaker[AsyncSession] | None = None,
+    ) -> AsyncIterator[AsyncSession]:
+        async with (factory or self.factory).begin() as session:
             await set_tenant(session, UUID(ref.tenant_id))
             yield session
 
@@ -242,7 +251,7 @@ class RuntimeActivities:
         # Same thread -> run lock order as the terminal commit. The decision
         # transaction owns the effect row; this short transaction must not
         # take that lock or read uncommitted business mutations.
-        async with self.transaction(ref) as session:
+        async with self.transaction(ref, factory=self.evidence_factory) as session:
             run = await _run(session, ref, lock=True)
             if run["status"] != "running" or run["deactivated_at"] or run["purged_at"]:
                 return
@@ -345,7 +354,12 @@ class RuntimeActivities:
     async def decide(self, ref: RunRef) -> str:
         async with _heartbeats():
             try:
-                return await self._decide(ref)
+                if self.decision_slots is None:
+                    return await self._decide(ref)
+                # Queue before checking out a connection or reserving a paid
+                # effect. Heartbeats continue while waiting for capacity.
+                async with self.decision_slots:
+                    return await self._decide(ref)
             except RunRetired:
                 return "retired"
             except DomainRejected as exc:
@@ -395,7 +409,7 @@ class RuntimeActivities:
         recovered_answer: LlmAnswer | None = None
         execution: UUID
         execution_policy: AskExecutionPolicy | None = None
-        async with self.transaction(ref) as session:
+        async with self.transaction(ref, factory=self.decision_factory) as session:
             run = await _run(session, ref)
             if run["status"] in TERMINAL or run["status"] == "cancel_requested":
                 return "cancelled"
@@ -472,14 +486,14 @@ class RuntimeActivities:
                     WHERE tenant_id=:tenant AND tool_execution_id=:exec
                 """), params)
                 await _emit(session, ref, [_stage(ref.run_id, "consulting_wardrobe")])
-        recorder = DurableProviderRequestRecorder(self.factory, ref, execution)
+        recorder = DurableProviderRequestRecorder(self.evidence_factory, ref, execution)
         if recovery_request is not None:
             recovered_answer = await self._retrieve_provider_response(execution, recovery_request, recorder)
             if recovered_answer is None:
                 return "effect_unknown"
         # Lock the effect row during domain execution. A duplicate delivery
         # waits for the original commit before it decides whether the result is unknown.
-        async with self.transaction(ref) as session:
+        async with self.transaction(ref, factory=self.decision_factory) as session:
             effect_status = await session.scalar(text("""
                 SELECT status FROM agent_tool_executions WHERE tenant_id=:tenant AND tool_execution_id=:exec FOR UPDATE
             """), params)
@@ -495,7 +509,7 @@ class RuntimeActivities:
             claim = await read_ask_node(session, ref)
             if claim is None or claim.status != "running":
                 return "effect_unknown"
-            recorder = DurableProviderRequestRecorder(self.factory, ref, execution)
+            recorder = DurableProviderRequestRecorder(self.evidence_factory, ref, execution)
             with (
                 tracer.start_as_current_span(
                     "durable.activity.aidrobe.ask", record_exception=False, set_status_on_exception=False,
@@ -519,6 +533,7 @@ class RuntimeActivities:
                 provider_request_recording(recorder),
                 designer_task_plan_recording(recorder),
                 observe_ask_process(lambda kind, content: self._publish_ask_observation(ref, kind, content)),
+                ask_tool_read_scope(self.evidence_factory),
                 ask_execution_policy(execution_policy),
                 ask_text_material_scope(materials),
             ):
@@ -952,7 +967,9 @@ class RuntimeActivities:
             return "retired"
 
     async def _settle(self, ref: RunRef, result: str) -> str:
-        async with self.transaction(ref) as session:
+        # Settlement may wait on the effect row held by a live decision.
+        # Never let those waiters occupy journal or control connections.
+        async with self.transaction(ref, factory=self.decision_factory) as session:
             # A timed-out original Activity may still be returning from its provider.
             # Lock in effect -> thread -> run order and observe any committed answer first.
             await session.execute(text("""

@@ -29,6 +29,14 @@ Agent Room / shared project memory 提案（原 #235）仅为未来架构研究�
 
 复用当前 Thread 的 AG-UI document/data content part，支持 text/plain、text/markdown、text/csv。材料总量不超过 16 KiB、6000 字符、3 份；需同时有 1–2000 字符用户问题。服务端按材料摘要固定 Run，内容仅留在私有 Run 输入并用于当轮，不进入公开事件、跨轮摘要或长期偏好。历史只保存材料编号、类型、摘要和已准备份数。暂不支持已有 Designer 草稿的素材约束变更；图片、PDF、Word 和独立素材生命周期是后续切片，均不能静默忽略。ENABLE_DURABLE_ASK_TEXT_MATERIALS 默认关闭，由服务端 capability 公告。原有衣橱图片导入不受影响。
 
+## 数据库阻塞修复与验收门槛
+
+- 最终已固定的任务计划使用当前事务读取，不再借用第二条连接。
+- Durable Worker 将长决策、短证据（Provider journal / 工具读取 / 实时进度）与原控制连接隔离。每个 Worker 默认新增两个有界连接池（各 4 条、无溢出）；长决策并发不超过决策池容量，排队时不占连接、不提前发出 Provider 请求。部署需按 Worker 副本数核算 PostgreSQL 总连接预算。
+- 证据池 checkout 限时 5 秒、语句 10 秒；两个 Ask 池锁等待默认 5 秒。决策池单语句 30 秒、空闲事务 4 分钟保护。可选实时事件首次故障后停止本轮可选发布，不影响强制 journal 或已提交事实。
+- 已有会话不持有 conversation 行锁跨模型调用；保留 Thread 序列化，首次绑定用会话专属 advisory guard 防止重复付费。提交遵循 User -> conversation 顺序并重新验证 revision。持有 effect 的决策最终获取 User 锁使用 NOWAIT，避免与账户清理形成循环等待；冲突则回滚未提交的决策并按既有 effect_unknown 机制处理，不盲目重发。
+- 仍保留长决策事务以维持现有原子提交、幂等和账本恢复语义；没有声称整个数据库不存在其他正常锁竞争。全量 CI、单连接池压力和账户清理/版本并发回归通过后，才恢复素材开发。
+
 ## 分支收口约束
 
 旧堆叠 PR 在汇总 PR 完整 CI 通过并核对所有提交已覆盖前保留；只删除可证明是当前线祖先、没有独立改动、未被 worktree 占用的本地重复引用。不得强制删除脏 worktree、远端未验收分支、无关功能线。归档历史文档，不重复维护开发状态。

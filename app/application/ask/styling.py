@@ -50,6 +50,15 @@ def conflict(message: str = "This design changed. Reload it before editing.") ->
     return FriendlyException(error_codes.STATE_CONFLICT, message, status_code=409)
 
 
+class StylingRevisionConflict(FriendlyException):
+    """Optimistic revision changed before a design could commit."""
+
+    def __init__(self, conversation_id: uuid.UUID, revision: int) -> None:
+        super().__init__(error_codes.STATE_CONFLICT, "This design changed. Reload it before editing.", status_code=409)
+        self.conversation_id = conversation_id
+        self.revision = revision
+
+
 async def lock_request(session: AsyncSession, user_id: uuid.UUID, request_id: uuid.UUID) -> None:
     digest = hashlib.sha256(f"design-request:{user_id}:{request_id}".encode()).digest()[:8]
     await session.execute(
@@ -163,7 +172,7 @@ class StylingService:
         if row is None:
             raise FriendlyException(error_codes.NOT_FOUND, "Conversation not found", status_code=404)
         if row.styling_revision != expected_revision:
-            raise conflict()
+            raise StylingRevisionConflict(row.id, row.styling_revision)
         return row
 
     async def owned_outfit(self, outfit_id: uuid.UUID) -> Outfit:

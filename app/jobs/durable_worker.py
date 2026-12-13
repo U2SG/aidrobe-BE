@@ -9,6 +9,7 @@ from temporalio.worker import Worker
 from app.config.settings import get_settings
 from app.infrastructure.durable.dag_activities import DagActivities
 from app.infrastructure.durable.dag_workflow import RegisteredDagWorkflow
+from app.infrastructure.durable.database import AskDatabaseLanes, ask_database_lanes
 from app.infrastructure.durable.observation_signals import signal_observers
 from app.infrastructure.durable.observation_workflow import ObservationWorkflow
 from app.infrastructure.durable.observations import ObservationActivities
@@ -28,7 +29,17 @@ async def main() -> None:
     region = get_settings().DURABLE_REGION
     default_queue = "aidrobe-durable" if region == "local" else f"aidrobe-durable-{region}"
     queue = os.environ.get("TEMPORAL_TASK_QUEUE", default_queue)
-    activities = RuntimeActivities(AsyncSessionLocal)
+    async with ask_database_lanes(get_settings()) as lanes:
+        await run_worker(client, queue, lanes)
+
+
+async def run_worker(client: Client, queue: str, lanes: AskDatabaseLanes) -> None:
+    activities = RuntimeActivities(
+        AsyncSessionLocal,
+        decision_factory=lanes.decision,
+        evidence_factory=lanes.evidence,
+        decision_concurrency=get_settings().DURABLE_ASK_DECISION_CONNECTIONS,
+    )
     dag = DagActivities(AsyncSessionLocal)
     worker = Worker(
         client, task_queue=queue,

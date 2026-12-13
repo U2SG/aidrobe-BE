@@ -24,6 +24,7 @@ from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, 
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
 from app.application.llm_prompts.self_critique import negative_preference_violations
+from app.application.ports.ask_database import current_ask_tool_read_factory
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
@@ -721,6 +722,10 @@ class AskButler:
         # A provider's total deadline may cancel a DB query. Use an independent
         # connection so asyncpg cancellation cannot poison the request transaction
         # needed by final verification, fallback and persistence.
+        factory = current_ask_tool_read_factory()
+        if factory is not None:
+            return factory()
+        # Legacy non-Durable calls retain their independent read session.
         bind = self.session.bind
         assert bind is not None
         return AsyncSession(bind=bind.engine if isinstance(bind, AsyncConnection) else bind, expire_on_commit=False)

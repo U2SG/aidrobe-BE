@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     DURABLE_REGION: str = "local"
     DURABLE_NARRATIVE_MAX_STREAMS: int = Field(default=8, ge=1)
     DURABLE_NARRATIVE_WINDOW_MS: int = Field(default=50, ge=50, le=100)
+    DURABLE_ASK_DECISION_CONNECTIONS: int = Field(default=4, ge=1, le=32)
+    DURABLE_ASK_EVIDENCE_CONNECTIONS: int = Field(default=4, ge=1, le=32)
+    DURABLE_ASK_DB_LOCK_TIMEOUT_MS: int = Field(default=5000, ge=500, le=30000)
     DURABLE_CANONICAL_ANSWER_STREAM_ENABLED: bool = False
     ENABLE_DURABLE_ASK_TEXT_MATERIALS: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"

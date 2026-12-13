@@ -21,11 +21,11 @@ class SqlAlchemyPreferenceMemoryRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def lock_user(self, user_id: uuid.UUID) -> User:
+    async def lock_user(self, user_id: uuid.UUID, *, nowait: bool = False) -> User:
         # NO KEY UPDATE serializes memory writes but remains compatible with
         # FK KEY SHARE locks held by concurrent newly-created conversations.
         user = await self.session.scalar(
-            select(User).where(User.id == user_id).with_for_update(key_share=True)
+            select(User).where(User.id == user_id).with_for_update(key_share=True, nowait=nowait)
             .execution_options(populate_existing=True)
         )
         if user is None:

@@ -29,6 +29,8 @@ jobs:
         run: >-
           uv run pytest -q tests/durable/test_live_recovery.py tests/durable/test_dag_recovery.py
           tests/durable/test_tryon_workflow.py
+          tests/durable/test_provider_stream.py tests/durable/test_database_contention.py
+          tests/durable/test_outfit_comparison.py
           --junitxml=ci-artifacts/durable-recovery.xml
       - name: Service logs
         if: failure()

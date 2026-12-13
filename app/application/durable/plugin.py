@@ -18,6 +18,7 @@ from app.application.ask.materials import (
     current_ask_text_materials,
     read_text_materials,
 )
+from app.application.ask.styling import StylingRevisionConflict
 from app.application.durable.answer_delivery import AnswerSource
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmAnswer, LlmPort
@@ -162,7 +163,7 @@ class AidrobePlugin:
         binding = (await session.execute(text("""
             SELECT c.id,c.styling_revision FROM agent_thread_domains d
             JOIN ask_conversations c ON c.id=d.conversation_id AND c.user_id=:user
-            WHERE d.tenant_id=:tenant AND d.thread_id=:thread FOR UPDATE OF c
+            WHERE d.tenant_id=:tenant AND d.thread_id=:thread
         """), {"tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "user": principal_id})).mappings().one_or_none()
         needs_binding = binding is None
         if binding is None and len(preconditions) == 1:
@@ -172,16 +173,18 @@ class AidrobePlugin:
                     requested_conversation_id = UUID(str(condition["aggregate_id"]))
                 except (KeyError, TypeError, ValueError) as exc:
                     raise DomainRejected("unsupported_domain_precondition") from exc
-                # A legacy /v1/ask Designer Session can be adopted by its first
-                # Durable Thread only with an explicit revision precondition.
+                # Serialize only competing first adoptions of the same legacy
+                # conversation. Do not hold a business row lock across provider
+                # I/O: direct edits and memory correction use User -> conversation.
+                await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {
+                    "key": encoded(["aidrobe.ask.adopt", str(principal_id), str(requested_conversation_id)]),
+                })
                 binding = (await session.execute(text("""
                     SELECT c.id,c.styling_revision FROM ask_conversations c
                     WHERE c.id=:conversation AND c.user_id=:user
-                    FOR UPDATE OF c
                 """), {"conversation": requested_conversation_id, "user": principal_id})).mappings().one_or_none()
-                # Check the unique binding after acquiring the conversation lock,
-                # using a fresh statement snapshot. Concurrent first adoptions
-                # must not both dispatch a billable provider request.
+                # Fresh snapshot after the adoption guard. Competing first
+                # adoptions must not both dispatch a paid provider request.
                 if binding is not None and await session.scalar(text("""
                     SELECT EXISTS (
                         SELECT 1 FROM agent_thread_domains WHERE conversation_id=:conversation
@@ -210,12 +213,15 @@ class AidrobePlugin:
         # The execution ID is an opaque support/audit correlation key. Provider
         # adapters attach it to outbound requests without sending user content.
         with provider_correlation(str(execution_id)):
-            result = await answer_question(
-                session, principal_id, question=question, context=None, llm=llm,
-                weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
-                conversation_id=conversation, request_id=execution_id, expected_revision=expected,
-                materials=materials,
-            )
+            try:
+                result = await answer_question(
+                    session, principal_id, question=question, context=None, llm=llm,
+                    weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
+                    conversation_id=conversation, request_id=execution_id, expected_revision=expected,
+                    materials=materials, durable_commit=True,
+                )
+            except StylingRevisionConflict as exc:
+                raise RevisionConflict(str(exc.conversation_id), exc.revision) from exc
         if needs_binding:
             await session.execute(text("""
                 INSERT INTO agent_thread_domains (tenant_id,thread_id,conversation_id) VALUES (:tenant,:thread,:conv)
