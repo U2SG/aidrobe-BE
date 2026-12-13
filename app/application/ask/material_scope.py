@@ -52,7 +52,7 @@ class MaterialScopeInput:
     input_created_at: datetime | None = None
 
 
-_input: ContextVar[MaterialScopeInput] = ContextVar("ask_material_scope_input", default=MaterialScopeInput())
+_input: ContextVar[MaterialScopeInput | None] = ContextVar("ask_material_scope_input", default=None)
 _prompt: ContextVar[str] = ContextVar("ask_material_after_setup", default="")
 
 
@@ -66,7 +66,7 @@ def material_scope_input(value: MaterialScopeInput) -> Iterator[None]:
 
 
 def current_material_scope_input() -> MaterialScopeInput:
-    return _input.get()
+    return _input.get() or MaterialScopeInput()
 
 
 @contextmanager

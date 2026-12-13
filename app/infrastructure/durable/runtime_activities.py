@@ -337,13 +337,13 @@ class RuntimeActivities:
     @staticmethod
     def _args_digest(
         run: RowMapping, question: str, conditions: list[dict[str, Any]],
-        materials: tuple[AskMaterial, ...], scope: MaterialScopeInput = MaterialScopeInput(),
+        materials: tuple[AskMaterial, ...], scope: MaterialScopeInput | None = None,
     ) -> bytes:
         args: list[Any] = [str(run["principal_id"]), question, conditions]
         # Preserve existing text-only reservation hashes across rollout.
         if materials:
             args.append(material_references(materials))
-        if scope.command is not None:
+        if scope is not None and scope.command is not None:
             args.append({"material_scope": scope.command.payload(), "input_run_id": scope.input_run_id})
         return digest(args)
 
