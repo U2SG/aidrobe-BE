@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.application.ask.butler import explicit_single_piece_request
+from app.application.ask.butler import explicit_indoor_outfit_verification, explicit_single_piece_request
 from app.application.llm_prompts.response_contracts import ask_butler_contract
 
 
@@ -54,3 +54,25 @@ def test_single_piece_prompt_has_no_full_outfit_validation_directive(lang: str) 
     assert "exactly one" in scoped if lang == "en" else "只含一个" in scoped
     assert "validate_outfit" not in scoped
     assert "validate_outfit" in standard
+
+@pytest.mark.parametrize("question", [
+    "参考图片的配色，按室内通勤条件核实一套完整搭配。",
+    "请在办公室内验证完整穿搭。",
+    "Use the reference indoors and verify a complete outfit.",
+    "For indoors, validate a complete outfit.",
+])
+def test_explicit_indoor_verification_scope(question: str) -> None:
+    assert explicit_indoor_outfit_verification(question)
+
+
+@pytest.mark.parametrize("question", [
+    "参考照片怎么穿？",
+    "室内只推荐一件上衣，不要核实一套完整搭配。",
+    "室内通勤，核实一套完整搭配，但要参考天气。",
+    "明天室内通勤核实一套完整搭配",
+    "室内核实一套完整搭配，也要适合户外。",
+    "翻译「室内核实一套完整搭配」",
+    "For indoors, validate a complete outfit if it rains.",
+])
+def test_ambiguous_or_weather_material_scope_keeps_standard_path(question: str) -> None:
+    assert not explicit_indoor_outfit_verification(question)

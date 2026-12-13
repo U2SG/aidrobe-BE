@@ -177,6 +177,26 @@ async def test_default_budget_reserves_a_round_for_design_validation(monkeypatch
     assert len(answer.tool_trace) == 4 and answer.failure_reason is None
 
 
+async def test_direct_reference_validation_reserves_first_round_and_finishes(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "已核实三件衣物。", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [_reply(calls=[_call("validate_outfit", {"positions": [1, 2, 3]})]), _reply(final)], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        assert args["positions"] == [1, 2, 3]
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    answer = await _llm().ask_with_tools("sys", "室内核实一套完整搭配", [WEATHER, SEARCH, VALIDATION], execute,
+                                         max_rounds=2)
+    assert executed == ["validate_outfit"]
+    assert _offered_names(seen[0]) == {"validate_outfit"}
+    assert seen[0]["tool_choice"] == {"type": "function", "function": {"name": "validate_outfit"}}
+    assert seen[1]["tool_choice"] == "none"
+    assert answer.text == final and answer.rounds == 2
+
+
 async def test_design_rejects_validation_before_updating_the_brief(monkeypatch) -> None:
     seen: list[dict[str, Any]] = []
     final = json.dumps({

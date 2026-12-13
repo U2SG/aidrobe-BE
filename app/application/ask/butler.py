@@ -102,6 +102,23 @@ def explicit_single_piece_request(question: str) -> bool:
     return _MIXED_OR_QUOTED_SCOPE.search(_NO_COMPLETE_LOOK.sub("", question)) is None
 
 
+def explicit_indoor_outfit_verification(question: str) -> bool:
+    """Reserve a direct validation round only for an explicitly scoped indoor look."""
+    if explicit_single_piece_request(question) or _NO_COMPLETE_LOOK.search(question):
+        return False
+    if re.search(r"[「」『』“”\"\n]|翻译|假设|示例|如果|室外|户外|天气|气温|下雨|明天|后天|"
+                 r"\b(?:weather|temperature|outdoor|tomorrow|forecast|translate|suppose|if)\b",
+                 question, re.IGNORECASE):
+        return False
+    indoor = re.search(r"室内|办公室内|办公室里|\bindoor(?:s)?\b", question, re.IGNORECASE)
+    verification = re.search(
+        r"(?:核实|验证|校验|检查)\s*(?:一套)?(?:完整(?:的)?(?:搭配|穿搭)|整套搭配)"
+        r"|\b(?:verify|validate|check)\s+(?:a |the )?(?:complete|full)\s+(?:outfit|look)\b",
+        question, re.IGNORECASE,
+    )
+    return indoor is not None and verification is not None
+
+
 def _style_terms(raw: str | None) -> set[str]:
     return set(normalize_style_tags(re.split(r"[,，、;/；]+", raw or "")))
 
@@ -357,6 +374,7 @@ class AskButler:
         reference_styles: set[str] | None = None,
         initial_preferences: dict[str, list[dict[str, Any]]] | None = None,
         modified_category_tendencies: list[tuple[str, int]] | None = None,
+        image_reference: bool = False,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -367,6 +385,12 @@ class AskButler:
         self.focused_item_id = focused_item_id
         self.design_constraints = design_constraints
         self.single_piece_only = design_constraints is None and explicit_single_piece_request(question)
+        self.direct_material_verification = (
+            image_reference and design_constraints is None and not self.single_piece_only
+            and not context and focused_item_id is None and len(items) <= 12
+            and has_first_outfit_core(item.category for item in items)
+            and explicit_indoor_outfit_verification(question)
+        )
         self.current_outfit_ids = set(current_outfit_ids or [])
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
@@ -452,7 +476,7 @@ class AskButler:
                     "For a meaningful trade-off, pass one real alternative_positions set in the same call; "
                     "both sets are checked independently.",
                     _OutfitArgs,
-                    stage="verification" if design_constraints is not None else None,
+                    stage="verification" if design_constraints is not None or self.direct_material_verification else None,
                     replay_policy="reexecute",
                 ),
                 handler=self.validate_outfit,
@@ -506,6 +530,14 @@ class AskButler:
                 " Compare only the recorded dimensions; a higher formality value means more formal, not better."
                 " Choose an exact independently verified set, never mix sets."
                 " Do not invent a second outfit, extra provider calls, body proportions or an overall beauty score."
+            )
+        if self.direct_material_verification:
+            details += (
+                "\nThe user explicitly asks to verify a complete indoor outfit. "
+                "Use the supplied wardrobe positions and the reference observations, without copying unowned garments. "
+                "Call validate_outfit on the exact proposed set before answering. "
+                "Copy the approved positions exactly; explain any differences from the reference. "
+                "If a complete set cannot be checked, return general with no positions."
             )
         if self.requested_date is not None:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
@@ -1132,7 +1164,7 @@ class AskButler:
         result: dict[str, Any] = {
             "valid": True, "positions": positions, "date": day.isoformat(), "weather_checked": weather is not None,
         }
-        if self.design_constraints is not None:
+        if self.design_constraints is not None or self.direct_material_verification:
             result["reply_kind"] = "outfit"
             result["referenced_items"] = positions
             result["items"] = [
@@ -1165,7 +1197,7 @@ class AskButler:
                 # Only the provider-facing tool result includes turn-local
                 # positions; the public ledger receives categorical facts.
                 result["comparison"] = {**comparison, "other_positions": sorted(alternative_positions)}
-                if self.design_constraints is not None:
+                if self.design_constraints is not None or self.direct_material_verification:
                     result["reply_instruction"] = (
                         "Choose either positions or comparison.other_positions. Copy that exact verified set "
                         "into referenced_items with reply_kind outfit. Never mix the sets."

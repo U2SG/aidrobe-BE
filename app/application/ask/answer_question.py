@@ -1251,6 +1251,7 @@ async def answer_question(
             reference_styles=set(inspiration_styles),
             initial_preferences=preference_memory,
             modified_category_tendencies=modified_category_tendencies,
+            image_reference=has_reference_image(materials),
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -1392,7 +1393,8 @@ async def answer_question(
             butler.registry.specs,
             butler.registry.execute,
             json_mode=structured,
-            max_rounds=settings.ASK_TOOL_MAX_ROUNDS,
+            max_rounds=min(2, settings.ASK_TOOL_MAX_ROUNDS)
+            if butler.direct_material_verification else settings.ASK_TOOL_MAX_ROUNDS,
         )
         used_tools = tool_answer.used
         tool_trace = tool_answer.tool_trace
