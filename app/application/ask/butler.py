@@ -104,9 +104,13 @@ def explicit_single_piece_request(question: str) -> bool:
 
 def explicit_indoor_outfit_verification(question: str) -> bool:
     """Reserve a direct validation round only for an explicitly scoped indoor look."""
-    if explicit_single_piece_request(question) or _NO_COMPLETE_LOOK.search(question):
+    if (
+        explicit_single_piece_request(question) or _NO_COMPLETE_LOOK.search(question)
+        or re.search(r"(?:不|别|无需|不用|不必|不要)\s*(?:核实|验证|校验|检查)|"
+                     r"\b(?:not|don't|never|no need to)\s+(?:verify|validate|check)\b", question, re.IGNORECASE)
+    ):
         return False
-    if re.search(r"[「」『』“”\"\n]|翻译|假设|示例|如果|室外|户外|天气|气温|下雨|明天|后天|"
+    if re.search(r"[「」『』“”\"\n]|翻译|假设|示例|如果|室外|户外|天气|气温|下雨|明天|后天|\d{1,2}[月日]|"
                  r"\b(?:weather|temperature|outdoor|tomorrow|forecast|translate|suppose|if)\b",
                  question, re.IGNORECASE):
         return False
@@ -476,7 +480,9 @@ class AskButler:
                     "For a meaningful trade-off, pass one real alternative_positions set in the same call; "
                     "both sets are checked independently.",
                     _OutfitArgs,
-                    stage="verification" if design_constraints is not None or self.direct_material_verification else None,
+                    stage=(
+                        "verification" if design_constraints is not None or self.direct_material_verification else None
+                    ),
                     replay_policy="reexecute",
                 ),
                 handler=self.validate_outfit,

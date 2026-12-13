@@ -70,6 +70,8 @@ def test_explicit_indoor_verification_scope(question: str) -> None:
     "室内只推荐一件上衣，不要核实一套完整搭配。",
     "室内通勤，核实一套完整搭配，但要参考天气。",
     "明天室内通勤核实一套完整搭配",
+    "室内通勤不要核实一套完整搭配",
+    "12月20日室内核实一套完整搭配",
     "室内核实一套完整搭配，也要适合户外。",
     "翻译「室内核实一套完整搭配」",
     "For indoors, validate a complete outfit if it rains.",
