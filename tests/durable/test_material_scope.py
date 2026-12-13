@@ -26,12 +26,13 @@ from app.infrastructure.persistence.models.ask_conversation import AskConversati
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.vision.qwen_vision import QwenVision
-from tests.unit.test_ask_image_materials import image_part, photo_bytes, visual_observation
+from tests.unit.test_ask_image_materials import image_part, photo_bytes, second_visual_observation, visual_observation
 from tests.unit.test_ask_text_materials import document
 
 
+@pytest.mark.parametrize("multi", [False, True])
 async def test_designer_retains_reuses_replaces_and_clears_references_without_paid_vision_replay(
-    postgres_url, monkeypatch,
+    postgres_url, monkeypatch, multi,
 ):
     settings = get_settings()
     for key, value in {
@@ -39,6 +40,7 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
         "ENABLE_ASK_CONVERSATIONS": True, "ENABLE_ASK_TOOLS": True,
         "ENABLE_DURABLE_ASK_TEXT_MATERIALS": True, "ENABLE_DURABLE_ASK_MATERIAL_SCOPE": True,
         "ENABLE_DURABLE_ASK_IMAGE_MATERIALS": True, "ENABLE_COST_GUARD": False,
+        "ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS": multi,
         "ENABLE_DESIGNER_SESSIONS": True, "ENABLE_PREFERENCE_MEMORY": True,
         "LLM_PROVIDER": "qwen", "VISION_PROVIDER": "qwen", "QWEN_API_KEY": "fixture",
     }.items():
@@ -51,7 +53,7 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
 
     async def observe(self, jpeg):
         vision_calls.append(jpeg)
-        return visual_observation(), 321
+        return (second_visual_observation() if len(vision_calls) == 2 else visual_observation()), 321
 
     monkeypatch.setattr(QwenVision, "analyze_ask_reference", observe)
 
@@ -139,15 +141,24 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
             assert await env.run(runtime.narrate, ref) == "committed"
             assert await env.run(runtime.settle, ref, "committed") == "completed"
 
-        first = await submit("retain", None, [document(first_fact.encode()), image_part(photo_bytes())])
+        parts = [document(first_fact.encode()), image_part(photo_bytes())]
+        if multi:
+            parts.append(image_part(photo_bytes(color="white")))
+        first = await submit("retain", None, parts)
         await finish(first)
         assert first_fact in prompts[-1] and "navy" in prompts[-1]
-        assert len(vision_calls) == 1
+        assert len(vision_calls) == (2 if multi else 1)
         async with runtime.transaction(first) as db:
             retained = await load_retained_materials(db, owner, thread, first.run_id)
             assert retained.public_summary() == {
-                "source_run_id": first.run_id, "available": True, "count": 2, "image_count": 1,
+                "source_run_id": first.run_id, "available": True, "count": 3 if multi else 2,
+                "image_count": 2 if multi else 1,
             }
+            assert len(retained.observations) == (2 if multi else 1)
+            if multi:
+                assert {tuple(value.palette) for value in retained.observations.values()} == {
+                    ("navy", "beige"), ("white", "navy"),
+                }
         with pytest.raises(Refusal) as cross_thread:
             await submit("reuse", first.run_id, target_thread=str(uuid4()))
         assert cross_thread.value.code == "material_scope_conflict"
@@ -155,7 +166,9 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
         second = await submit("reuse", first.run_id)
         await finish(second)
         assert first_fact in prompts[-1] and "navy" in prompts[-1]
-        assert len(vision_calls) == 1
+        if multi:
+            assert "jeans" in prompts[-1] and '"source_numbers":[2,3]' in prompts[-1]
+        assert len(vision_calls) == (2 if multi else 1)
         async with runtime.transaction(second) as db:
             assert await source_pointer(db, owner, thread) == (first.run_id, first.run_id)
             frames = await read_page(db, owner, thread, 0)
@@ -167,6 +180,16 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
                 WHERE tenant_id=:owner AND run_id=:run AND operation='material_vision'
             """), {"owner": owner, "run": second.run_id})
             assert receipts == 0
+
+        if multi:
+            async with runtime.transaction(second) as db:
+                await db.execute(text("""
+                    UPDATE agent_provider_requests SET material_observation_sha256=decode(repeat('00',32),'hex')
+                    WHERE tenant_id=:owner AND run_id=:run AND operation='material_vision'
+                """), {"owner": owner, "run": first.run_id})
+            with pytest.raises(Refusal) as corrupt:
+                await submit("reuse", first.run_id)
+            assert corrupt.value.code == "material_scope_unavailable"
 
         replacement = await submit("retain", first.run_id, [document(second_fact.encode())])
         await finish(replacement)
@@ -186,7 +209,7 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
             """), {"owner": owner})).mappings().all()
             assert len(answers) == 4
             assert all(len(answer["item_refs"]) == 3 for answer in answers)
-            assert answers[0]["tokens_used"] == 352 and answers[1]["tokens_used"] == 31
+            assert answers[0]["tokens_used"] == (673 if multi else 352) and answers[1]["tokens_used"] == 31
             assert all(not answer["context"].get("tool_trace") for answer in answers[:3])
             assert all(first_fact not in json.dumps(answer["context"]) for answer in answers)
             assert all(second_fact not in json.dumps(answer["context"]) for answer in answers)
@@ -201,7 +224,7 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
         with pytest.raises(Refusal) as revoked:
             await submit("reuse", fresh.run_id)
         assert revoked.value.code == "material_scope_unavailable"
-        assert len(vision_calls) == 1
+        assert len(vision_calls) == (2 if multi else 1)
         assert len(prompts) == 5
     finally:
         await engine.dispose()

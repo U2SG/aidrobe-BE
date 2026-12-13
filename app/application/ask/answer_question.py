@@ -36,10 +36,13 @@ from app.application.ask.materials import (
     AskMaterial,
     AskTextMaterial,
     has_reference_image,
+    image_observation_facts,
     material_preparation_evidence,
     material_prompt,
     material_references,
-    observe_reference_image,
+    observe_reference_images,
+    reference_comparison,
+    reference_images,
 )
 from app.application.ask.packing_answer import read_saved_packing_answer
 from app.application.ask.purchase_context import (
@@ -50,7 +53,6 @@ from app.application.ask.purchase_context import (
     validate_purchase_continuation,
 )
 from app.application.ask.styling import StylingRevisionConflict, StylingService, conflict, fingerprint, lock_request
-from app.application.ask.visual_reference import ReferenceImageObservation
 from app.application.ask.wardrobe_context import (
     WardrobeContext,
     build_wardrobe_context,
@@ -1157,7 +1159,7 @@ async def answer_question(
         if tooling:
             projected_tokens = max(projected_tokens, settings.ASK_TOOL_MAX_TOTAL_TOKENS)
         if has_reference_image(materials) and not material_reused:
-            projected_tokens += REFERENCE_VISION_TOKEN_BUDGET
+            projected_tokens += REFERENCE_VISION_TOKEN_BUDGET * len(reference_images(materials))
         await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=projected_tokens)
 
     structured = settings.ENABLE_ASK_STRUCTURED_OUTPUT
@@ -1317,28 +1319,23 @@ async def answer_question(
                 "Do not claim to have checked the photo; continue from the current outfit and explicit conditions."
             )
     prompt_question = sanitized_question or question
-    image_observation: ReferenceImageObservation | None = None
     material_vision_tokens = 0
     material_after_setup = ""
     if materials and packing_answer is None and not inspiration_only:
-        image_observation, material_vision_tokens = await observe_reference_image(materials)
-        if image_observation is not None:
+        observations, material_vision_tokens = await observe_reference_images(materials)
+        images = reference_images(materials)
+        if len(images) == 1 and observations:
             await report_ask_process("aidrobe.ask_evidence", {
-                "stage": "image_observed",
-                "usable": image_observation.usable,
-                "garment_count": len(image_observation.garments) if image_observation.usable else 0,
-                "categories": (sorted({g.category for g in image_observation.garments})
-                               if image_observation.usable else []),
-                "palette": image_observation.palette if image_observation.usable else [],
-                "styles": image_observation.styles if image_observation.usable else [],
+                "stage": "image_observed", **image_observation_facts(observations[images[0].sha256]),
             })
-            if not image_observation.usable:
-                # Refuse rather than let the language model pretend to see an
-                # unrelated, cropped or unrecognizable photo.
-                raise FriendlyException(
-                    error_codes.VALIDATION_ERROR, "Reference image has no usable fashion details", 422,
-                )
-        reference_prompt = material_prompt(materials, image_observation)
+        if len(observations) != len(images) or any(not observed.usable for observed in observations.values()):
+            # Never pretend to compare two images when one could not be understood.
+            raise FriendlyException(
+                error_codes.VALIDATION_ERROR, "Reference image has no usable fashion details", 422,
+            )
+        if len(images) == 2:
+            await report_ask_process("aidrobe.ask_evidence", reference_comparison(materials, observations))
+        reference_prompt = material_prompt(materials, observations)
         if designing:
             # The setup tool mutates persistent design conditions. Keep the
             # source text/observations out of its input, including on replay.

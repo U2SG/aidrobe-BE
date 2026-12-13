@@ -21,7 +21,9 @@ from app.application.ask.materials import (
     MaterialInputError,
     ask_text_material_scope,
     current_ask_text_materials,
+    multi_image_materials_available,
     read_ask_materials,
+    reference_images,
 )
 from app.application.ask.styling import StylingRevisionConflict
 from app.application.ask.visual_reference import ReferenceImageObservation
@@ -242,6 +244,8 @@ class AidrobePlugin:
                 """), {"owner": principal_id})
                 if reset is not None and reset >= source_created_at:
                     raise DomainRejected("material_scope_unavailable")
+        if retained is None and len(reference_images(materials)) > 1 and not multi_image_materials_available(settings):
+            raise DomainRejected("material_vision_unavailable")
         if materials and not settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE and conversation is not None:
             if await session.scalar(text("""
                 SELECT EXISTS(SELECT 1 FROM ask_conversations
@@ -252,11 +256,13 @@ class AidrobePlugin:
                 raise DomainRejected("material_design_scope_unavailable")
 
         async def retained_image(image: AskImageMaterial) -> tuple[ReferenceImageObservation, int]:
-            if retained is None or retained.observation is None or image not in retained.materials:
+            if retained is None or image not in retained.materials:
                 raise DomainRejected("material_scope_unavailable")
-            # This is a previously consumed, checksummed observation from the
-            # same Thread; never dispatch or charge another vision request.
-            return retained.observation, 0
+            observation = retained.observations.get(image.sha256)
+            if observation is None:
+                raise DomainRejected("material_scope_unavailable")
+            # Only the exact consumed observation from this Thread may be reused.
+            return observation, 0
 
         reused_scope = ask_text_material_scope(materials, retained_image) if retained is not None else nullcontext()
         # The execution ID is an opaque support/audit correlation key.

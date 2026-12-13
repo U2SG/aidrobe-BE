@@ -8,7 +8,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.material_scope import SCOPE_KEY, read_material_scope
-from app.application.ask.materials import MaterialInputError, has_reference_image, image_materials_available
+from app.application.ask.materials import (
+    MaterialInputError,
+    has_reference_image,
+    image_materials_available,
+    multi_image_materials_available,
+    reference_images,
+)
 from app.application.durable.control import (
     TERMINAL,
     Refusal,
@@ -190,6 +196,8 @@ async def accept_tool_receipts(
                 raise Refusal(422, "material_capability_unavailable", "Reference materials are unavailable")
             if has_reference_image(materials) and not image_materials_available(get_settings()):
                 raise Refusal(422, "material_capability_unavailable", "Image reference analysis is unavailable")
+            if len(reference_images(materials)) > 1 and not multi_image_materials_available(get_settings()):
+                raise Refusal(422, "material_capability_unavailable", "Multiple image references are unavailable")
             try:
                 command = read_material_scope(run_input, materials)
             except MaterialInputError as exc:

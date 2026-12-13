@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+REFERENCE_FORMALITY = ("sport", "casual", "smart_casual", "business", "formal", "unknown")
 REFERENCE_CATEGORIES = ("top", "bottom", "outerwear", "dress", "shoes", "accessory", "other", "unknown")
 REFERENCE_COLORS = (
     "black", "white", "gray", "navy", "blue", "beige", "brown", "green", "red", "pink",

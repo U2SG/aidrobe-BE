@@ -4,7 +4,7 @@
 
 - Backend: `feat/ask-thinking-process`，worktree `.claude/worktrees/ask-thinking-process`
 - iOS: `feat/ask-execution-details`，worktree `.worktrees/ask-execution-details`
-- Backend 当前迁移：0076_ask_material_scope（后续以本分支 Alembic head 为准）。
+- Backend 当前迁移：0077_ask_multi_image（后续以本分支 Alembic head 为准）。
 - Native iOS 优先；不切换旧 Ask UI、Android 或 Web；不改生产数据。
 
 ## 已整合，不再重复实现
@@ -70,6 +70,10 @@ ENABLE_DURABLE_ASK_MATERIAL_SCOPE 默认关闭；服务端 capability aidrobe.as
 ### 局部修改范围修复
 
 真实首轮 97e9ca1b-29ee-4a99-9791-9ee47a711fab 已成功：一次视觉 + setup/validate/final 三轮，10823 文本 token，提交 3 件衣物。第二轮原请求 1b22f786-b2bd-4083-b117-8d5f9d4996a3 曾因跨逗号的换装动词错误授权上衣、鞋子，触发范围冲突；未修改 draft、未重调视觉。新 v2 范围解析限定在指令分句内，识别联合保留槽位，真实矛盾继续拒绝。setup 最多初次 + 一次修复轮，失败返回 design_setup_rejected，不猜测、不改 brief、不再耗尽整个预算。旧 v1 保持原解析。0b863d3 隔离环境真实续轮 6a4f81d1-8db3-445f-b48e-4edc909424c2 已完成：仅将黑裤替换为蓝裤，上衣/鞋子 ID 精确保持；design revision 2→3；沿用原素材，新增视觉调用 0；setup/validate/final 三轮，11294 文本 token。真实首轮与续轮均提交 3 件核实衣物。0b863d3 恢复专项 276 passed，Ruff/Mypy/迁移/契约通过；全量 CI 尚待确认。iOS bdf4c16 新增范围失败可操作提示，App 44/44 本机通过。未修改正式环境。
+
+## 双图比较与迭代设计
+
+新增 aidrobe.ask_multi_image_materials/1，ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS 默认关闭，依赖原图片/文本能力。当前轮最多 2 张不同 JPEG/PNG 与文档合计 3 份，每图 <=96 KiB / 1024 px，两图合计 <=144 KiB；仍校验原 256 KiB 请求上限和原文本容量。客户端按文档在前、照片选取顺序在后显示及发送素材编号。既有视觉账本迁移 0077 将唯一键扩展为 (tenant_id,tool_execution_id,material_sha256)，旧单图回执不迁移内容；禁止带多图回执降级为单图唯一键。每图独立顺序调用/校验/计费；后续恢复仅复用对应摘要的已确认回执，素材保留复用需精确匹配所有摘要、同一 Thread 及有效 source，缺少/损坏任一回执或任一图不可用时拒绝整个比较，不将另一张图当成它。不增加模型文本预算或数据库表，不自动学习偏好。公开 reference_comparison 仅显示两来源编号与可用服饰类别、配色、风格、正式程度，精确交集由代码派生，不作美学评分、身份推断或声称真实持有图中衣物；文档冲突由模型依据本轮用户要求及事实解释。已有候选搭配的独立校验、范围及会话保留/替换/移除规则保持。独立多引用集、视觉像素级编辑、全版式文档仍不在范围。新增单元、实际 DB 回执恢复及旧新范围兼容测试。真实多图验收及新 CI 尚待完成。
 
 ## 分支收口记录
 

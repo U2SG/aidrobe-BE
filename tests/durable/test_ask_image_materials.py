@@ -19,17 +19,24 @@ from app.infrastructure.durable.ledger import read_page, set_tenant
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.vision.qwen_vision import QwenVision
-from tests.unit.test_ask_image_materials import image_part, photo_bytes, visual_observation
+from tests.unit.test_ask_image_materials import image_part, photo_bytes, second_visual_observation, visual_observation
 
 
-@pytest.mark.parametrize("scenario", ["success", "recover", "unavailable", "unclear", "disabled"])
-async def test_reference_image_is_analyzed_once_and_is_not_wardrobe_or_memory(postgres_url, monkeypatch, scenario):
+@pytest.mark.parametrize(("scenario", "multi"), [
+    ("success", False), ("recover", False), ("unavailable", False), ("unclear", False), ("disabled", False),
+    ("success", True), ("recover", True), ("multi_disabled", True), ("second_unclear", True),
+    ("second_unavailable", True),
+])
+async def test_reference_image_is_analyzed_once_and_is_not_wardrobe_or_memory(
+    postgres_url, monkeypatch, scenario, multi,
+):
     settings = get_settings()
     for key, value in {
         "ENABLE_ASK_AIDROBE": True, "ENABLE_ASK_STRUCTURED_OUTPUT": True,
         "ENABLE_ASK_CONVERSATIONS": True, "ENABLE_ASK_TOOLS": False,
         "ENABLE_DURABLE_ASK_TEXT_MATERIALS": True, "ENABLE_COST_GUARD": False,
         "ENABLE_DURABLE_ASK_IMAGE_MATERIALS": scenario != "disabled",
+        "ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS": multi and scenario != "multi_disabled",
         "ENABLE_DESIGNER_SESSIONS": False, "ENABLE_PREFERENCE_MEMORY": True,
         "LLM_PROVIDER": "openai", "VISION_PROVIDER": "qwen", "QWEN_API_KEY": "fixture",
     }.items():
@@ -50,16 +57,19 @@ async def test_reference_image_is_analyzed_once_and_is_not_wardrobe_or_memory(po
     async def observe(self, jpeg):
         vision_calls.append(jpeg)
         assert b"PRIVATE_EXIF_MARKER" not in jpeg
-        if scenario == "unavailable":
+        second = len(vision_calls) == 2
+        if scenario == "unavailable" or (second and scenario == "second_unavailable"):
             raise RuntimeError("provider unavailable")
-        if scenario == "unclear":
+        if scenario == "unclear" or (second and scenario == "second_unclear"):
             return visual_observation().model_copy(update={"confidence": 0.1}), 40
-        return visual_observation(), 321
+        return (second_visual_observation() if second else visual_observation()), 321
 
     class Provider:
         async def ask(self, system_prompt, user_question, *, json_mode=False):
             ask_calls.append(system_prompt)
             assert "blazer" in system_prompt and "navy" in system_prompt and "Formal dinner." in system_prompt
+            if multi:
+                assert "jeans" in system_prompt and '"source_numbers":[2,3]' in system_prompt
             assert user_question == question
             assert "PRIVATE_EXIF_MARKER" not in system_prompt
             if scenario == "recover":
@@ -99,10 +109,11 @@ async def test_reference_image_is_analyzed_once_and_is_not_wardrobe_or_memory(po
                         "type": "data", "mimeType": "text/plain", "value": "Rm9ybWFsIGRpbm5lci4=",
                     }},
                     image_part(raw),
+                    *([image_part(photo_bytes(color="white"))] if multi else []),
                 ],
             }],
         }
-        if scenario == "disabled":
+        if scenario in {"disabled", "multi_disabled"}:
             with pytest.raises(Refusal):
                 async with factory.begin() as db:
                     await admit(db, owner, thread, payload, [], "image-material", register_thread=True)
@@ -120,41 +131,57 @@ async def test_reference_image_is_analyzed_once_and_is_not_wardrobe_or_memory(po
         if scenario == "recover":
             with pytest.raises(RuntimeError, match="simulated loss"):
                 await env.run(runtime.decide, ref)
-            assert len(vision_calls) == 1
-        expected = {"unavailable": "material_vision_unavailable", "unclear": "material_vision_unusable"}.get(
-            scenario, "committed",
-        )
+            assert len(vision_calls) == (2 if multi else 1)
+        expected = {
+            "unavailable": "material_vision_unavailable", "unclear": "material_vision_unusable",
+            "second_unavailable": "material_vision_unavailable", "second_unclear": "material_vision_unusable",
+        }.get(scenario, "committed")
         assert await env.run(runtime.decide, ref) == expected
         if expected == "committed":
             assert await env.run(runtime.decide, ref) == "committed"
         else:
             assert await env.run(runtime.settle, ref, expected) == "failed"
-        assert len(vision_calls) == 1
+        assert len(vision_calls) == (2 if multi else 1)
         assert len(ask_calls) == int(expected == "committed")
         assert len(retrievals) == int(scenario == "recover")
         async with factory.begin() as db:
             await set_tenant(db, owner)
             args = {"owner": owner, "run": run}
-            receipt = (await db.execute(text("""
+            receipts = (await db.execute(text("""
                 SELECT status,material_observation,tokens_used FROM agent_provider_requests
-                WHERE tenant_id=:owner AND run_id=:run AND operation='material_vision'
-            """), args)).mappings().one()
-            assert receipt["status"] == {
+                WHERE tenant_id=:owner AND run_id=:run AND operation='material_vision' ORDER BY created_at
+            """), args)).mappings().all()
+            assert len(receipts) == (2 if multi else 1)
+            if multi:
+                assert receipts[0]["material_observation"]["palette"] == ["navy", "beige"]
+                assert receipts[0]["status"] == ("consumed" if expected == "committed" else "response_received")
+            assert receipts[-1]["status"] == {
                 "unavailable": "failed", "unclear": "response_received",
+                "second_unavailable": "failed", "second_unclear": "response_received",
             }.get(scenario, "consumed")
             frames = await read_page(db, UUID(ref.tenant_id), thread, 0)
             raw_events = json.dumps([f.payload for f in frames])
             assert "PRIVATE_EXIF_MARKER" not in raw_events and image_part(raw)["source"]["value"] not in raw_events
             if expected == "committed":
-                assert any(f.payload.get("content", {}).get("stage") == "image_observed" for f in frames
+                stage = "reference_comparison" if multi else "image_observed"
+                assert any(f.payload.get("content", {}).get("stage") == stage for f in frames
                            if isinstance(f.payload.get("content"), dict))
+                if multi:
+                    assert receipts[-1]["material_observation"]["palette"] == ["white", "navy"]
+                    comparison = next(f.payload["content"] for f in frames
+                                      if isinstance(f.payload.get("content"), dict)
+                                      and f.payload["content"].get("stage") == stage)
+                    assert [source["number"] for source in comparison["sources"]] == [2, 3]
+                    assert comparison["formality_relation"] == "different"
                 saved = (await db.execute(text("""
                     SELECT question,context,tokens_used FROM ask_sessions WHERE user_id=:owner
                 """), args)).mappings().one()
-                assert saved["question"] == question and saved["tokens_used"] == 333
-                assert len(saved["context"]["material_references"]) == 2
+                assert saved["question"] == question and saved["tokens_used"] == (654 if multi else 333)
+                assert len(saved["context"]["material_references"]) == (3 if multi else 2)
                 assert "visual_observation" not in json.dumps(saved["context"])
             else:
+                assert not any(f.payload.get("content", {}).get("stage") == "reference_comparison" for f in frames
+                               if isinstance(f.payload.get("content"), dict))
                 assert await db.scalar(text("SELECT count(*) FROM ask_sessions WHERE user_id=:owner"), args) == 0
             for table in ("wardrobe_items", "user_preference_memory"):
                 assert await db.scalar(text(f"SELECT count(*) FROM {table} WHERE user_id=:owner"), args) == 0

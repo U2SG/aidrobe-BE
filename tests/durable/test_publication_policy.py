@@ -93,6 +93,35 @@ def test_reference_image_observation_is_bounded_and_cannot_claim_unread_garments
             authorize_public_event({**event, "content": {**event["content"], **extra}})
 
 
+def test_reference_comparison_requires_two_distinct_sources_and_exact_derived_facts() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/reference_comparison",
+        "activityType": "aidrobe.ask_evidence",
+        "content": {
+            "stage": "reference_comparison",
+            "sources": [
+                {"number": 2, "usable": True, "garment_count": 2, "categories": ["outerwear", "bottom"],
+                 "palette": ["navy", "beige"], "styles": ["classic"], "formality": "business"},
+                {"number": 3, "usable": True, "garment_count": 2, "categories": ["top", "bottom"],
+                 "palette": ["white", "navy"], "styles": ["casual"], "formality": "casual"},
+            ],
+            "shared_palette": ["navy"], "shared_styles": [], "formality_relation": "different",
+        },
+    }
+    authorize_public_event(event)
+    for extra in (
+        {"shared_palette": ["red"]}, {"shared_styles": ["classic"]}, {"formality_relation": "same"},
+        {"winner": 2}, {"raw_text": "private"},
+    ):
+        with pytest.raises(ValueError):
+            authorize_public_event({**event, "content": {**event["content"], **extra}})
+    for extra in ({"number": 2}, {"usable": False}, {"palette": ["private"]}, {"sha256": "private"}):
+        bad = deepcopy(event)
+        bad["content"]["sources"][1].update(extra)
+        with pytest.raises(ValueError):
+            authorize_public_event(bad)
+
+
 def test_ocr_and_word_public_evidence_disclose_coverage_without_text() -> None:
     event = {
         "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/materials_prepared",

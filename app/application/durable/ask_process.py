@@ -9,7 +9,12 @@ from app.application.ask.outfit_comparison import (
     COMPARISON_SLOTS,
 )
 from app.application.ask.task_plan import DesignerTaskPlan
-from app.application.ask.visual_reference import REFERENCE_CATEGORIES, REFERENCE_COLORS, REFERENCE_STYLES
+from app.application.ask.visual_reference import (
+    REFERENCE_CATEGORIES,
+    REFERENCE_COLORS,
+    REFERENCE_FORMALITY,
+    REFERENCE_STYLES,
+)
 
 PLAN_ACTIVITY = "aidrobe.ask_plan"
 EVIDENCE_ACTIVITY = "aidrobe.ask_evidence"
@@ -104,8 +109,8 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
                 and type(pdf_count) is int and 0 <= pdf_count <= count
                 and ("pdf_text_count" not in content or pdf_count > 0)
                 and type(partial) is int and 0 <= partial <= pdf_count
-                and type(image_count) is int and image_count in (0, 1)
-                and ("image_count" not in content or image_count == 1)
+                and type(image_count) is int and 0 <= image_count <= 2
+                and ("image_count" not in content or image_count > 0)
                 and type(ocr_count) is int and 0 <= ocr_count <= pdf_count
                 and ("pdf_ocr_count" not in content or ocr_count > 0)
                 and type(docx_count) is int and 0 <= docx_count <= count
@@ -128,6 +133,37 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
                  )))
         ):
             return
+    elif stage == "reference_comparison":
+        sources = content.get("sources")
+        if (
+            set(content) == {"stage", "sources", "shared_palette", "shared_styles", "formality_relation"}
+            and isinstance(sources, list) and len(sources) == 2
+            and all(isinstance(source, dict) for source in sources)
+        ):
+            for source in sources:
+                if (
+                    set(source) != {"number", "usable", "garment_count", "categories", "palette", "styles", "formality"}
+                    or type(source["number"]) is not int or not 1 <= source["number"] <= 3
+                    or source["usable"] is not True or not isinstance(source["formality"], str)
+                    or source["formality"] not in REFERENCE_FORMALITY
+                ):
+                    raise ValueError("invalid public reference source")
+                validate_public_evidence({
+                    "stage": "image_observed",
+                    **{key: source[key] for key in ("usable", "garment_count", "categories", "palette", "styles")},
+                })
+            first, second = sources
+            relation = (
+                "unknown" if "unknown" in (first["formality"], second["formality"])
+                else "same" if first["formality"] == second["formality"] else "different"
+            )
+            if (
+                first["number"] < second["number"]
+                and content["shared_palette"] == sorted((set(first["palette"]) & set(second["palette"])) - {"unknown"})
+                and content["shared_styles"] == sorted(set(first["styles"]) & set(second["styles"]))
+                and content["formality_relation"] == relation
+            ):
+                return
     elif stage == "context_prepared":
         count, preferences, history = (
             content.get("count"), content.get("preference_count"), content.get("has_history"),

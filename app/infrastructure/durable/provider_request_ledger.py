@@ -120,9 +120,10 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
                 SELECT status,material_sha256,material_observation,material_observation_sha256,tokens_used
                 FROM agent_provider_requests
                 WHERE tenant_id=:tenant AND run_id=:run AND tool_execution_id=:execution
-                  AND operation='material_vision'
+                  AND operation='material_vision' AND material_sha256=:sha
             """), {
                 "tenant": self.tenant_id, "run": self.run_id, "execution": self.execution_id,
+                "sha": bytes.fromhex(sha256),
             })).mappings().one_or_none()
         if row is None:
             return None

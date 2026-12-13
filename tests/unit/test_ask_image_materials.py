@@ -14,15 +14,18 @@ from app.application.ask.materials import (
     material_preparation_evidence,
     material_prompt,
     material_references,
+    multi_image_materials_available,
     read_ask_materials,
+    reference_comparison,
+    reference_images,
 )
 from app.application.ask.visual_reference import ReferenceImageObservation, parse_reference_observation
 from app.config.settings import Settings
 
 
-def photo_bytes(*, size=(128, 96), format="JPEG") -> bytes:
+def photo_bytes(*, size=(128, 96), format="JPEG", color="navy") -> bytes:
     output = io.BytesIO()
-    with Image.new("RGB", size, "navy") as image:
+    with Image.new("RGB", size, color) as image:
         exif = image.getexif()
         exif[270] = "PRIVATE_EXIF_MARKER"
         image.save(output, format=format, exif=exif)
@@ -86,14 +89,67 @@ def test_invalid_image_sources_are_not_fetched_or_silently_ignored(part):
         read_ask_materials([part])
 
 
-def test_only_one_image_and_no_fake_vision_capability():
+def test_duplicate_images_rejected_and_no_fake_vision_capability():
     part = image_part(photo_bytes())
-    with pytest.raises(MaterialInputError, match="at most one"):
+    with pytest.raises(MaterialInputError, match="duplicate reference image"):
         read_ask_materials([part, part])
     settings = Settings(ENABLE_DURABLE_ASK_TEXT_MATERIALS=True, ENABLE_DURABLE_ASK_IMAGE_MATERIALS=True,
                         VISION_PROVIDER="fake", QWEN_API_KEY="fixture")
     assert not image_materials_available(settings)
     assert image_materials_available(settings.model_copy(update={"VISION_PROVIDER": "qwen"}))
+
+
+def second_visual_observation():
+    return ReferenceImageObservation.model_validate({
+        "kind": "outfit",
+        "garments": [
+            {"category": "top", "garment": "tshirt", "color": "white",
+             "silhouette": "regular", "pattern": "solid"},
+            {"category": "bottom", "garment": "jeans", "color": "navy",
+             "silhouette": "straight", "pattern": "solid"},
+        ],
+        "palette": ["white", "navy"], "styles": ["classic", "casual"],
+        "formality": "casual", "confidence": 0.86,
+    })
+
+
+def test_two_images_keep_identity_and_compare_only_observed_facts():
+    doc = {"type": "document", "source": {
+        "type": "data", "mimeType": "text/plain", "value": "SW5kb29yIGRpbm5lci4=",
+    }}
+    materials = read_ask_materials([image_part(photo_bytes()), doc, image_part(photo_bytes(color="white"))])
+    first, second = reference_images(materials)
+    observations = {first.sha256: visual_observation(), second.sha256: second_visual_observation()}
+    facts = reference_comparison(materials, observations)
+    assert [source["number"] for source in facts["sources"]] == [1, 3]
+    assert facts["shared_palette"] == ["navy"]
+    assert facts["shared_styles"] == ["classic"]
+    assert facts["formality_relation"] == "different"
+    assert facts["sources"][0]["formality"] == "business"
+    assert facts["sources"][1]["formality"] == "casual"
+    assert material_preparation_evidence(materials) == {"stage": "materials_prepared", "count": 3, "image_count": 2}
+    prompt = material_prompt(materials, observations)
+    assert "Compare the images independently by material number" in prompt
+    assert '"number":1' in prompt and '"number":3' in prompt and "Indoor dinner." in prompt
+    assert "blazer" in prompt and "jeans" in prompt
+    for bad in ({first.sha256: visual_observation()}, {second.sha256: second_visual_observation()}, {}):
+        with pytest.raises(MaterialInputError):
+            material_prompt(materials, bad)
+    with pytest.raises(MaterialInputError):
+        material_prompt(materials, visual_observation())
+
+
+def test_image_count_combined_byte_budget_and_capability(monkeypatch):
+    with pytest.raises(MaterialInputError, match="at most two"):
+        read_ask_materials([image_part(photo_bytes(color=color)) for color in ("navy", "red", "green")])
+    monkeypatch.setattr("app.application.ask.materials.MAX_REFERENCE_IMAGE_TOTAL_BYTES", 1)
+    with pytest.raises(MaterialInputError, match="combined size"):
+        read_ask_materials([image_part(photo_bytes())])
+    settings = Settings(ENABLE_DURABLE_ASK_TEXT_MATERIALS=True, ENABLE_DURABLE_ASK_IMAGE_MATERIALS=True,
+                        VISION_PROVIDER="qwen", QWEN_API_KEY="fixture")
+    assert not multi_image_materials_available(settings)
+    enabled = settings.model_copy(update={"ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS": True})
+    assert multi_image_materials_available(enabled)
 
 
 def test_observation_is_strict_no_untrusted_text_or_unusable_claims():

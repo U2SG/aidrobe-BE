@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     ENABLE_DURABLE_ASK_TEXT_MATERIALS: bool = False
     ENABLE_DURABLE_ASK_MATERIAL_SCOPE: bool = False
     ENABLE_DURABLE_ASK_IMAGE_MATERIALS: bool = False
+    ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
     ARQ_REDIS_URL: str = "redis://localhost:6379/1"
     ARQ_JOB_TIMEOUT_SECONDS: int = 300

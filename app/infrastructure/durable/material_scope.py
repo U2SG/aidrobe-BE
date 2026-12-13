@@ -11,14 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.material_scope import MaterialScope, read_material_scope
 from app.application.ask.materials import (
-    AskImageMaterial,
     AskMaterial,
     MaterialInputError,
     material_preparation_evidence,
     material_references,
     read_ask_materials,
+    reference_images,
 )
 from app.application.ask.visual_reference import ReferenceImageObservation
+from app.config.settings import get_settings
 from app.infrastructure.durable.ledger import canonical_bytes
 
 
@@ -28,7 +29,7 @@ class RetainedMaterials:
     input_run_id: str
     created_at: datetime
     materials: tuple[AskMaterial, ...]
-    observation: ReferenceImageObservation | None
+    observations: dict[str, ReferenceImageObservation]
 
     def public_summary(self) -> dict[str, Any]:
         counts = material_preparation_evidence(self.materials)
@@ -55,7 +56,7 @@ async def load_retained_materials(
     # unchanged reset boundary authorize this private read.
     rows = (await db.execute(text("""
         SELECT r.run_id, i.run_id AS input_run_id, i.created_at AS input_created_at, i.run_input, s.context,
-               p.material_sha256,p.material_observation,p.material_observation_sha256
+               e.tool_execution_id
         FROM agent_thread_domains d
         JOIN ask_conversations c ON c.id=d.conversation_id AND c.user_id=:owner
         JOIN users u ON u.id=:owner AND u.deactivated_at IS NULL AND u.purged_at IS NULL
@@ -76,8 +77,6 @@ async def load_retained_materials(
               jsonb_build_object('aggregate_type','ask_conversation','aggregate_id',c.id::text),
               jsonb_build_object('aggregate_type','ask_session','aggregate_id',s.id::text)
           )
-        LEFT JOIN agent_provider_requests p ON p.tenant_id=e.tenant_id AND p.tool_execution_id=e.tool_execution_id
-          AND p.run_id=r.run_id AND p.operation='material_vision' AND p.status='consumed'
         WHERE d.tenant_id=:owner AND d.thread_id=:thread AND d.material_source_run_id=:source
           AND (u.memory_context_reset_at IS NULL OR i.created_at > u.memory_context_reset_at)
         LIMIT 2
@@ -94,24 +93,38 @@ async def load_retained_materials(
         refs = material_references(materials)
         if not refs or row["context"].get("material_references") != refs:
             raise MaterialInputError("material source checksum mismatch")
-        image = next((item for item in materials if isinstance(item, AskImageMaterial)), None)
-        observation = None
-        if image is not None:
-            payload = row["material_observation"]
+        images = reference_images(materials)
+        if len(images) > 1 and not get_settings().ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS:
+            raise MaterialInputError("multiple image references unavailable")
+        receipts = (await db.execute(text("""
+            SELECT status,material_sha256,material_observation,material_observation_sha256
+            FROM agent_provider_requests
+            WHERE tenant_id=:owner AND run_id=:source AND tool_execution_id=:execution
+              AND operation='material_vision' LIMIT 3
+        """), {"owner": owner, "source": row["run_id"], "execution": row["tool_execution_id"]})).mappings().all()
+        if len(receipts) != len(images):
+            raise MaterialInputError("retained visual evidence incomplete")
+        observations: dict[str, ReferenceImageObservation] = {}
+        expected = {image.sha256 for image in images}
+        for receipt in receipts:
+            digest = bytes(receipt["material_sha256"]).hex()
+            payload = receipt["material_observation"]
             if (
-                not isinstance(payload, dict) or row["material_sha256"] != bytes.fromhex(image.sha256)
-                or row["material_observation_sha256"] != hashlib.sha256(canonical_bytes(payload)).digest()
+                digest not in expected or digest in observations or receipt["status"] != "consumed"
+                or not isinstance(payload, dict)
+                or receipt["material_observation_sha256"] != hashlib.sha256(canonical_bytes(payload)).digest()
             ):
                 raise MaterialInputError("retained visual evidence unavailable")
-            observation = ReferenceImageObservation.model_validate(payload)
-            if not observation.usable:
+            observed = ReferenceImageObservation.model_validate(payload)
+            if not observed.usable:
                 raise MaterialInputError("retained visual evidence unusable")
-        elif row["material_observation"] is not None:
-            raise MaterialInputError("unexpected visual evidence")
+            observations[digest] = observed
+        if set(observations) != expected:
+            raise MaterialInputError("retained visual evidence identity mismatch")
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         raise MaterialInputError("retained material source invalid") from exc
     return RetainedMaterials(
-        str(row["run_id"]), str(row["input_run_id"]), row["input_created_at"], materials, observation,
+        str(row["run_id"]), str(row["input_run_id"]), row["input_created_at"], materials, observations,
     )
 
 
