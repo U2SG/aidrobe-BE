@@ -130,8 +130,12 @@ async def test_comparison_uses_actual_choice_and_never_claims_an_unverified_resu
             assert llm.calls == 1
             async with runtime.transaction(ref) as session:
                 frames = await read_page(session, owner, ref.thread_id, 0)
-                live = [f for f in frames if f.payload.get("messageId") == f"{ref.run_id}/activity/candidate_comparison"]
-                final = [f for f in frames if f.payload.get("messageId") == f"{ref.run_id}/activity/selected_comparison"]
+                live = [
+                    f for f in frames if f.payload.get("messageId") == f"{ref.run_id}/activity/candidate_comparison"
+                ]
+                final = [
+                    f for f in frames if f.payload.get("messageId") == f"{ref.run_id}/activity/selected_comparison"
+                ]
                 assert len(live) == int(scenario not in {"invalid_alt", "single"})
                 assert len(final) == int(scenario == "choose_alt")
                 state = next(f for f in frames if f.payload["type"] == "STATE_SNAPSHOT")

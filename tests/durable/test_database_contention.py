@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from temporalio.testing import ActivityEnvironment
 
 from app.application.durable.plugin import AidrobePlugin, DomainCommitStatus, VerifiedDecision
-from app.application.durable.runtime import RunRef
 from app.application.ports.ask_process import observe_ask_process, report_ask_process
 from app.application.ports.llm import LlmAnswer
 from app.application.ports.llm_context import record_provider_request_started, record_provider_response_received
