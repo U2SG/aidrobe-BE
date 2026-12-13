@@ -6,7 +6,11 @@ from typing import Any, cast
 
 import httpx
 
-from app.application.ask.visual_reference import ReferenceImageObservation, reference_image_prompt
+from app.application.ask.visual_reference import (
+    ReferenceImageObservation,
+    parse_reference_observation,
+    reference_image_prompt,
+)
 from app.application.ports.vision import StyleAnalysis, VisionResult
 from app.common.garment_materials import GARMENT_MATERIALS
 from app.common.locale import DEFAULT_LOCALE, resolve_locale
@@ -161,6 +165,14 @@ def _bound_tags(raw: Any, *, limit: int = _MAX_TAGS) -> list[str]:
 
 class NoGarmentsDetected(ValueError):
     pass
+
+
+class ReferenceVisionResponseError(ValueError):
+    """A paid response could not produce usable normalized schema evidence."""
+
+    def __init__(self, tokens_used: int) -> None:
+        super().__init__("invalid reference image response")
+        self.tokens_used = max(0, tokens_used)
 
 
 class QwenVision:
@@ -383,9 +395,13 @@ class QwenVision:
             image_data_uri(jpeg), reference_image_prompt(), temperature=0, max_tokens=900,
             correlation=True,
         )
-        content = response["choices"][0]["message"]["content"]
-        observation = ReferenceImageObservation.model_validate_json(self._strip_json_fence(content))
-        return observation, _extract_total_tokens(response)
+        tokens_used = _extract_total_tokens(response)
+        try:
+            content = response["choices"][0]["message"]["content"]
+            observation = parse_reference_observation(self._strip_json_fence(content))
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            raise ReferenceVisionResponseError(tokens_used) from exc
+        return observation, tokens_used
 
     async def _request_content(
         self, image_url: str, prompt: str, *reference_urls: str, source_key: str | None = None,

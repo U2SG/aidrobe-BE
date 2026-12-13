@@ -73,7 +73,7 @@ from app.infrastructure.durable.runtime_effects import (
 )
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
 from app.infrastructure.persistence.models.async_job import AsyncJob
-from app.infrastructure.vision.qwen_vision import QwenVision
+from app.infrastructure.vision.qwen_vision import QwenVision, ReferenceVisionResponseError
 
 tracer = trace.get_tracer("aidrobe.durable.runtime", "2.1")
 meter = metrics.get_meter("aidrobe.durable.runtime", "2.1")
@@ -441,7 +441,10 @@ class RuntimeActivities:
             async with asyncio.timeout(min(30, settings.VISION_TIMEOUT_SECONDS + 2)):
                 observation, tokens_used = await provider.analyze_ask_reference(image.jpeg)
         except Exception as exc:
-            await recorder.failed(attempt, error_type=type(exc).__name__)
+            await recorder.failed(
+                attempt, error_type=type(exc).__name__,
+                tokens_used=exc.tokens_used if isinstance(exc, ReferenceVisionResponseError) else None,
+            )
             raise DomainRejected("material_vision_unavailable") from exc
         await recorder.complete_material_vision(attempt, observation, tokens_used)
         return observation, tokens_used

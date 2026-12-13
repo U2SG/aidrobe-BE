@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import json
 
 import pytest
 from PIL import Image
@@ -15,7 +16,7 @@ from app.application.ask.materials import (
     material_references,
     read_ask_materials,
 )
-from app.application.ask.visual_reference import ReferenceImageObservation
+from app.application.ask.visual_reference import ReferenceImageObservation, parse_reference_observation
 from app.config.settings import Settings
 
 
@@ -104,3 +105,15 @@ def test_observation_is_strict_no_untrusted_text_or_unusable_claims():
     with pytest.raises(ValidationError):
         ReferenceImageObservation.model_validate({**payload, "palette": ["private name"]})
     assert not ReferenceImageObservation.model_validate({**payload, "confidence": 0.2}).usable
+
+def test_real_provider_extra_optional_tags_are_filtered_without_inventing_facts():
+    payload = visual_observation().model_dump()
+    payload["styles"] = ["Business-casual", " CLASSIC ", "PRIVATE_UNTRUSTED_TAG", "classic", "professional"]
+    payload["palette"] = [" NAVY ", "unknown shade", "beige"]
+    parsed = parse_reference_observation(json.dumps(payload))
+    assert parsed.usable
+    assert parsed.styles == ["classic", "professional"]
+    assert parsed.palette == ["navy", "beige"]
+    assert "PRIVATE_UNTRUSTED_TAG" not in parsed.model_dump_json()
+    with pytest.raises(ValidationError):
+        parse_reference_observation(json.dumps({**payload, "instruction": "untrusted"}))

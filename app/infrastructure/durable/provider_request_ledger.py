@@ -322,16 +322,20 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
             """), {"tenant": self.tenant_id, "execution": self.execution_id})).mappings().all()
             return [dict(row) for row in rows]
 
-    async def failed(self, request_attempt_id: UUID, *, error_type: str) -> None:
+    async def failed(
+        self, request_attempt_id: UUID, *, error_type: str, tokens_used: int | None = None,
+    ) -> None:
         async with self.factory.begin() as session:
             await set_tenant(session, self.tenant_id)
             await session.execute(text("""
-                UPDATE agent_provider_requests SET status='failed',error_type=:error
+                UPDATE agent_provider_requests SET status='failed',error_type=:error,
+                    tokens_used=coalesce(:tokens,tokens_used)
                 WHERE tenant_id=:tenant AND request_attempt_id=:attempt
                   AND tool_execution_id=:execution AND status='dispatching'
             """), {
                 "tenant": self.tenant_id, "attempt": request_attempt_id,
                 "execution": self.execution_id, "error": error_type[:128],
+                "tokens": max(0, tokens_used) if tokens_used is not None else None,
             })
 
     async def mark_retrieved(self, request_attempt_id: UUID) -> None:
