@@ -109,6 +109,40 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - Extended the opt-in live provider acceptance tests to emit JSONL records for verified Designer continuity and stored-response recovery. The report tool aggregates verified completion, unwanted slot changes, recovery correctness, budget observations, latency, request counts and input/output/total tokens.
 - Estimated cost is calculated only when the operator supplies explicit per-million-token prices for one exact model per provider and complete input/output usage is available for every round. Mixed-model prices, missing rates or incomplete usage never produce a guessed cost; unmeasured quality metrics remain null. Normal CI never calls paid providers.
 
+### Post-1.0 increment · Designer outcome attribution v1
+
+- Reuse the append-only RecommendationEvent stream; no new table or migration.
+- Attribute Designer adoption, conversational revisions, explicit outfit swaps, and
+  Ask like/dislike feedback to the exact styling revision and before/after item sets.
+- Preserve the current learning thresholds and confidence caps. This slice captures
+  evidence only; it does not turn one-off actions into durable preferences.
+- See `docs/designer-outcome-attribution-v1.md` for the event contract and boundaries.
+
+### Post-1.1 increment · Designer Outcome Learning 1.2
+
+- Snapshot only allowlisted item traits on Designer acceptance/rejection and before/after modifications.
+- Learn positive/negative color and style signals only after three distinct conversations,
+  two distinct items, and two categories; respect reset/forget fences and abstain on
+  conflicting evidence.
+- Treat casual swaps as category flexibility cues only. Explicit allowlisted swap
+  reasons reuse the existing reason-learning path.
+- Surface repeatedly adjusted categories to Designer as non-binding flexibility cues,
+  never as dislike or a standing constraint.
+- Reuse `recommendation_events` and `UserPreferenceMemory`; no schema migration or new memory store.
+- See `docs/designer-outcome-learning-v1.2.md` for thresholds, privacy boundary, and holdout evaluation.
+
+### Post-1.2 increment · Preference Evidence Metadata 1.3
+
+- Add `evidence_count` and `last_observed_at` to preference memory; keep `evidence_at` as the earliest supporting observation and correction fence.
+- Derive Designer confidence from independent conversations: 0.30 at threshold, +0.02 per additional conversation, capped at 0.40.
+- Expire weak memories 14 days after the latest supporting observation, not the oldest event. Serialize writes and reject stale evidence batches.
+- Expose numeric confidence, evidence count, latest observation, and expiry through the existing profile memory API. Legacy unknown metadata remains null rather than fabricated.
+- Add a database integration case proving repeated Designer color rejection changes subsequent Today ranking when alternatives exist.
+- See `docs/preference-evidence-metadata-v1.3.md` for the contract and rollout boundaries.
+
 ### Rollout status
 
-All four planned implementation slices are present. Production rollout remains separate: the stacked branch still requires full CI, migration round-trip, review of the resulting PR and explicit rollout approval.
+All four Runtime 1.0 implementation slices are present. The 1.1 outcome-attribution
+and 1.2 outcome-learning increments are stacked follow-ons, not production rollout
+approval. Each still requires full GitHub CI, PR review, and explicit rollout approval;
+1.2 must also pass its separate synthetic holdout gate.

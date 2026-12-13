@@ -4,7 +4,7 @@ import fnmatch
 import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -16,18 +16,24 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from app.application.packing import generate as packing_generate
 from app.application.ports.llm import LlmAnswer, ToolAskAnswer, ToolExecutor, ToolSpec
 from app.application.preferences.memory import read_preference_memory, record_preference
+from app.application.recommendations import feedback_learning_service
 from app.bootstrap.container import llm_service
+from app.common.enums import RecommendationEventType
 from app.common.item_labels import localized_item_name
 from app.config.settings import Settings, get_settings
 from app.infrastructure.cache.client import get_redis_client
+from app.infrastructure.persistence.models.ask_conversation import AskMessage
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.models.outfit_visual import OutfitVisualAsset
+from app.infrastructure.persistence.models.preference_memory import UserPreferenceMemory
+from app.infrastructure.persistence.models.recommendation import RecommendationEvent
 from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.preference_memory_repo import SqlAlchemyPreferenceMemoryRepository
 from app.infrastructure.persistence.repositories.recommendation_repo import SqlAlchemyRecommendationRepository
 from app.infrastructure.persistence.session import get_db_session
 from app.presentation.api.v1.routers import ask, outfit_visual, packing_list, recommendations
+from app.presentation.api.v1.routers.profile import router as profile_router
 from app.presentation.middlewares.exception_handler import setup_exception_handlers
 
 
@@ -64,7 +70,9 @@ class _Designer:
         self.adapt_shoes_to_wear_feedback = False
         self.seen_briefs: list[dict[str, Any]] = []
         self.preferences_after_update: dict[str, Any] = {}
+        self.follow_learned_preferences = False
         self.seen_wear_feedback: list[list[dict[str, Any]]] = []
+        self.seen_system_prompts: list[str] = []
 
     async def polish_reason(self, prompt: str) -> str:
         return prompt
@@ -78,6 +86,7 @@ class _Designer:
         *, json_mode: bool = False, max_rounds: int = 4,
     ) -> ToolAskAnswer:
         self.calls += 1
+        self.seen_system_prompts.append(system_prompt)
         assert "update_design_brief" in {tool.name for tool in tools}
         payload = next(json.loads(line) for line in system_prompt.splitlines() if line.startswith('{"context":'))
         known = payload["items"]
@@ -115,7 +124,14 @@ class _Designer:
             return ToolAskAnswer(json.dumps({
                 "answer": "条件已经记下，想要更正式还是更轻松一点？", "reply_kind": "general", "referenced_items": [],
             }, ensure_ascii=False), 7)
-        top = "red" if self.explore or self.change_unrequested_top else "white"
+        if self.follow_learned_preferences:
+            avoids_bohemian = any(
+                entry.get("type") == "style" and entry.get("value") == "bohemian"
+                for entry in self.preferences_after_update.get("negative", [])
+            )
+            top = "red" if avoids_bohemian else "white"
+        else:
+            top = "red" if self.explore or self.change_unrequested_top else "white"
         selected = [position("top", top), position("bottom", "black"), position("shoes", shoes)]
         if self.add_outerwear and not self.omit_outerwear:
             selected.append(position("outerwear", "navy"))
@@ -191,6 +207,35 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         assert turn["recommendation_id"] == turn["ask_session_id"]
         assert {entry["item_id"] for entry in original["outfit"]["items"]} == {str(item.id) for item in items[:3]}
         assert await SqlAlchemyRecommendationRepository(db_session).get_daily(user_id, date.today()) is None
+        assistant_message = await db_session.scalar(select(AskMessage).where(
+            AskMessage.ask_session_id == uuid.UUID(turn["ask_session_id"]),
+            AskMessage.user_id == user_id,
+            AskMessage.role == "assistant",
+        ))
+        assert assistant_message is not None and assistant_message.message_metadata is not None
+        original_revision_id = assistant_message.message_metadata["styling_revision_id"]
+        rejected = await client.post(
+            f"/v1/ask/{turn['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": ["too_casual"]},
+        )
+        assert rejected.status_code == 200, rejected.text
+        rejected_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "ask_feedback",
+        ))
+        assert rejected_event is not None
+        assert rejected_event.event_type == RecommendationEventType.DISLIKED.value
+        assert rejected_event.outfit_id == uuid.UUID(original["outfit"]["outfit_id"])
+        assert rejected_event.event_metadata["designer_outcome"] == "rejected"
+        assert rejected_event.event_metadata["styling_revision_id"] == original_revision_id
+        assert set(rejected_event.event_metadata["item_ids"]) == {str(item.id) for item in items[:3]}
+        assert {row["category"] for row in rejected_event.event_metadata["item_traits"]} == {
+            "top", "bottom", "shoes",
+        }
+        assert all(
+            "title" not in row and "image_url" not in row
+            for row in rejected_event.event_metadata["item_traits"]
+        )
         replay = await client.post("/v1/ask", json=request)
         assert replay.json()["ask_session_id"] == turn["ask_session_id"] and model.calls == 1
         assert await db_session.scalar(select(func.count()).select_from(AsyncJob)) == 1
@@ -204,6 +249,19 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         assert current["revision"] == 2 and current["status"] == "draft"
         assert current["outfit"]["outfit_id"] != original["outfit"]["outfit_id"]
         assert {entry["item_id"] for entry in current["outfit"]["items"]} == {str(items[i].id) for i in (0, 1, 3)}
+        edit_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.event_type == RecommendationEventType.EDITED.value,
+        ))
+        assert edit_event is not None
+        assert edit_event.event_metadata["designer_outcome"] == "modified"
+        assert edit_event.event_metadata["source_styling_revision_id"] == original_revision_id
+        assert edit_event.event_metadata["modified_categories"] == ["shoes"]
+        assert len(edit_event.event_metadata["before_item_traits"]) == 3
+        assert len(edit_event.event_metadata["after_item_traits"]) == 3
+        assert set(edit_event.event_metadata["before_item_ids"]) == {str(item.id) for item in items[:3]}
+        assert set(edit_event.event_metadata["after_item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
+        assert set(edit_event.event_metadata["item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
         history = (await client.get("/v1/ask/history")).json()
         assert history[0]["styling"]["outfit"]["outfit_id"] == original["outfit"]["outfit_id"]
         recovered = (await client.get(f"/v1/ask/conversations/{conversation_id}")).json()
@@ -212,13 +270,51 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         assert assistant["ask_session_id"] == turn["ask_session_id"] and assistant["id"] != turn["ask_session_id"]
         assert assistant["styling"]["revision"] == 1
 
-        adopted = await client.post(f"/v1/ask/conversations/{conversation_id}/adopt", json={
-            "request_id": str(uuid.uuid4()), "expected_revision": 2,
-        })
+        adopt_request = {"request_id": str(uuid.uuid4()), "expected_revision": 2}
+        adopted = await client.post(
+            f"/v1/ask/conversations/{conversation_id}/adopt", json=adopt_request,
+        )
         assert adopted.status_code == 200, adopted.text
         adopted_body = adopted.json()
         active_id = current["outfit"]["outfit_id"]
         assert adopted_body["outfit"]["outfit_id"] == active_id and adopted_body["status"] == "adopted"
+        accepted_events = list(await db_session.scalars(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "designer",
+            RecommendationEvent.event_type == RecommendationEventType.LIKED.value,
+        )))
+        assert len(accepted_events) == 1
+        accepted_event = accepted_events[0]
+        assert accepted_event.event_metadata["designer_outcome"] == "accepted"
+        assert accepted_event.event_metadata["styling_revision"] == adopted_body["revision"]
+        assert accepted_event.event_metadata["conversation_id"] == conversation_id
+        assert set(accepted_event.event_metadata["item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
+        assert len(accepted_event.event_metadata["item_traits"]) == 3
+        adopted_replay = await client.post(
+            f"/v1/ask/conversations/{conversation_id}/adopt", json=adopt_request,
+        )
+        assert adopted_replay.status_code == 200
+        assert len(list(await db_session.scalars(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "designer",
+            RecommendationEvent.event_type == RecommendationEventType.LIKED.value,
+        )))) == 1
+        today_feedback = await client.post(
+            f"/v1/recommendations/outfits/{active_id}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": ["too_casual"]},
+        )
+        assert today_feedback.status_code == 200, today_feedback.text
+        today_feedback_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.source == "outfit_feedback",
+        ))
+        assert today_feedback_event is not None
+        assert today_feedback_event.event_metadata["designer_outcome"] == "rejected"
+        assert len(today_feedback_event.event_metadata["item_traits"]) == 3
+        assert (
+            today_feedback_event.event_metadata["styling_revision_id"]
+            == accepted_event.event_metadata["styling_revision_id"]
+        )
         today = (await client.get("/v1/recommendations/today")).json()["data"]
         assert today["recommendation_id"] == adopted_body["recommendation_id"]
         assert today["outfits"][0]["outfit_id"] == active_id
@@ -233,6 +329,26 @@ async def test_design_resume_revision_adoption_and_actions_use_one_outfit(
         })
         assert swapped.status_code == 200, swapped.text
         after = swapped.json()
+        swap_event = await db_session.scalar(select(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.event_type == RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
+        ))
+        assert swap_event is not None
+        assert swap_event.event_metadata["designer_outcome"] == "modified"
+        assert swap_event.event_metadata["modified_categories"] == ["shoes"]
+        assert swap_event.event_metadata["conversation_id"] == conversation_id
+        assert swap_event.event_metadata["source_conversation_id"] == conversation_id
+        assert (
+            swap_event.event_metadata["source_styling_revision_id"]
+            == accepted_event.event_metadata["styling_revision_id"]
+        )
+        assert set(swap_event.event_metadata["before_item_ids"]) == {str(items[i].id) for i in (0, 1, 3)}
+        assert set(swap_event.event_metadata["after_item_ids"]) == {str(items[i].id) for i in (0, 1, 2)}
+        assert set(swap_event.event_metadata["item_ids"]) == {str(items[i].id) for i in (0, 1, 2)}
+        assert await db_session.scalar(select(func.count()).select_from(RecommendationEvent).where(
+            RecommendationEvent.user_id == user_id,
+            RecommendationEvent.event_type == RecommendationEventType.EDITED.value,
+        )) == 1
         today_after = (await client.get("/v1/recommendations/today")).json()["data"]
         assert today_after["outfits"][0]["outfit_id"] == after["outfit"]["outfit_id"]
         stale = await client.post(f"/v1/recommendations/outfits/{active_id}/revisions", json={
@@ -679,3 +795,355 @@ async def test_plain_conversation_restore_keeps_item_cards_and_trip_handoff(
         assert message["trip_intent"] == {"is_trip": True, "duration_days": 3}
         assert message["styling"] is None and restored["design_brief"] is None
         assert restored["messages"][0]["item_refs"] == []
+
+
+async def test_designer_acceptance_learns_style_only_after_three_independent_sessions(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
+    settings.ENABLE_FEEDBACK_LEARNING = True
+    monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
+    for item in items[:3]:
+        item.style_tags = ["minimal"]
+    await db_session.flush()
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+
+    headers = {"X-User-Id": str(user_id)}
+    preference_repo = SqlAlchemyPreferenceMemoryRepository(db_session)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
+    ) as client:
+        for index in range(3):
+            response = await client.post("/v1/ask", json={
+                "question": f"设计一套极简穿搭，第 {index + 1} 次",
+                "design_mode": True,
+                "request_id": str(uuid.uuid4()),
+            })
+            assert response.status_code == 200, response.text
+            styling = response.json()["styling"]
+            adopted = await client.post(
+                f"/v1/ask/conversations/{styling['conversation_id']}/adopt",
+                json={"request_id": str(uuid.uuid4()), "expected_revision": styling["revision"]},
+            )
+            assert adopted.status_code == 200, adopted.text
+            live = await preference_repo.list_live(user_id)
+            minimal = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "minimal"
+            ]
+            if index < 2:
+                assert minimal == []
+            else:
+                assert len(minimal) == 1
+                assert minimal[0].polarity == "positive"
+                assert minimal[0].source == "feedback_signal"
+                assert float(minimal[0].confidence) == 0.3
+                assert minimal[0].evidence_count == 3
+                assert minimal[0].evidence_at is not None
+                assert minimal[0].last_observed_at is not None
+                assert minimal[0].last_observed_at >= minimal[0].evidence_at
+                assert minimal[0].expires_at == minimal[0].last_observed_at + timedelta(days=14)
+        next_turn = await client.post("/v1/ask", json={
+            "question": "再设计一套适合今天的穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert next_turn.status_code == 200, next_turn.text
+        assert any(
+            entry["type"] == "style" and entry["value"] == "minimal"
+            for entry in model.preferences_after_update["positive"]
+        )
+    accepted_events = list(await db_session.scalars(select(RecommendationEvent).where(
+        RecommendationEvent.user_id == user_id,
+        RecommendationEvent.source == "designer",
+        RecommendationEvent.event_type == RecommendationEventType.LIKED.value,
+    )))
+    assert sum(event.event_metadata.get("designer_outcome") == "accepted" for event in accepted_events) == 3
+
+
+async def test_designer_prompt_uses_repeated_modified_categories_as_flexibility_only(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, _, model, settings = await _setup(db_session, monkeypatch)
+    settings.ENABLE_FEEDBACK_LEARNING = True
+    for index in range(3):
+        db_session.add(RecommendationEvent(
+            user_id=user_id,
+            event_type=RecommendationEventType.EDITED.value,
+            source="designer",
+            event_metadata={
+                "designer_outcome": "modified",
+                "conversation_id": f"prior-design-{index}",
+                "modified_categories": ["shoes"],
+            },
+            created_at=datetime.now(UTC) - timedelta(days=index),
+        ))
+    await db_session.flush()
+    headers = {"X-User-Id": str(user_id)}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
+    ) as client:
+        response = await client.post("/v1/ask", json={
+            "question": "设计一套适合周末的搭配",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+    assert response.status_code == 200, response.text
+    prompt = model.seen_system_prompts[-1]
+    assert "鞋履" in prompt
+    assert "flexibility cue only, not a dislike" in prompt
+    assert await SqlAlchemyPreferenceMemoryRepository(db_session).list_live(user_id) == []
+
+
+async def test_designer_explicit_rejection_learns_negative_style_after_three_sessions(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
+    settings.ENABLE_FEEDBACK_LEARNING = True
+    monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
+    for item in items[:3]:
+        item.style_tags = ["bohemian"]
+    await db_session.flush()
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+
+    headers = {"X-User-Id": str(user_id)}
+    preference_repo = SqlAlchemyPreferenceMemoryRepository(db_session)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
+    ) as client:
+        for index in range(3):
+            response = await client.post("/v1/ask", json={
+                "question": f"设计一套复古穿搭，第 {index + 1} 次",
+                "design_mode": True,
+                "request_id": str(uuid.uuid4()),
+            })
+            assert response.status_code == 200, response.text
+            ask_session_id = response.json()["ask_session_id"]
+            rejected = await client.post(
+                f"/v1/ask/{ask_session_id}/feedback",
+                json={"feedback_type": "dislike", "reason_tags": []},
+            )
+            assert rejected.status_code == 200, rejected.text
+            live = await preference_repo.list_live(user_id)
+            bohemian = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index < 2:
+                assert bohemian == []
+            else:
+                assert len(bohemian) == 1
+                assert bohemian[0].polarity == "negative"
+                assert bohemian[0].source == "feedback_signal"
+        next_turn = await client.post("/v1/ask", json={
+            "question": "再设计一套适合今天的穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert next_turn.status_code == 200, next_turn.text
+        assert any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+
+
+async def test_designer_memory_deletion_removes_stale_outcomes_and_requires_fresh_evidence(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary delete stops steering Designer until genuinely fresh evidence arrives."""
+    app, user_id, items, model, settings = await _setup(db_session, monkeypatch)
+    settings.ENABLE_FEEDBACK_LEARNING = True
+    settings.ENABLE_DATA_TRUST = True
+    monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
+    monkeypatch.setattr("app.presentation.api.v1.routers.profile.get_settings", lambda: settings)
+    app.include_router(profile_router)
+    model.follow_learned_preferences = True
+
+    # The same learnable trait spans three independent garment categories/items.
+    # A rejected outfit therefore creates a durable negative style memory only
+    # after three separate Designer conversations.
+    for item in items[:3]:
+        item.style_tags = ["bohemian"]
+    await db_session.flush()
+    await db_session.commit()
+    assert isinstance(db_session.bind, AsyncConnection)
+    await db_session.bind.commit()
+
+    headers = {"X-User-Id": str(user_id)}
+    preference_repo = SqlAlchemyPreferenceMemoryRepository(db_session)
+
+    async def design_and_reject(
+        client: AsyncClient, question: str, expected_top: WardrobeItem,
+    ) -> dict[str, Any]:
+        response = await client.post("/v1/ask", json={
+            "question": question,
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["styling"] is not None
+        selected = {entry["item_id"] for entry in body["styling"]["outfit"]["items"]}
+        assert str(expected_top.id) in selected
+        rejected = await client.post(
+            f"/v1/ask/{body['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": []},
+        )
+        assert rejected.status_code == 200, rejected.text
+        return body
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
+    ) as client:
+        # Three old rejections teach the model to avoid bohemian styling.
+        for index in range(3):
+            await design_and_reject(client, f"设计一套通勤穿搭，旧反馈 {index + 1}", items[0])
+            live = await preference_repo.list_live(user_id)
+            learned = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index < 2:
+                assert learned == []
+            else:
+                assert len(learned) == 1
+                assert learned[0].polarity == "negative"
+                assert learned[0].evidence_count == 3
+
+        learned_id = learned[0].id
+        # The next Designer turn receives the memory and chooses the non-bohemian
+        # red top. This checks the actual tool-driven Designer path, not just DB state.
+        guided = await client.post("/v1/ask", json={
+            "question": "再设计一套通勤穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert guided.status_code == 200, guided.text
+        guided_ids = {
+            entry["item_id"] for entry in guided.json()["styling"]["outfit"]["items"]
+        }
+        assert str(items[4].id) in guided_ids
+        assert any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+        assert "bohemian" in model.seen_system_prompts[-1]
+
+        # Exercise the ordinary delete endpoint used by the iOS Memory page.
+        deleted = await client.delete(f"/v1/profile/memory/{learned_id}")
+        assert deleted.status_code == 200, deleted.text
+        memory_after_delete = await client.get("/v1/profile/memory")
+        assert memory_after_delete.status_code == 200, memory_after_delete.text
+        assert not any(
+            row["type"] == "style" and row["label"] == "bohemian"
+            for row in memory_after_delete.json()["data"]["preferences"]
+        )
+        after_delete = await preference_repo.list_live(user_id)
+        assert not any(
+            row.preference_type == "style" and row.preference_value == "bohemian"
+            for row in after_delete
+        )
+        deleted_row = await db_session.get(UserPreferenceMemory, learned_id, populate_existing=True)
+        assert deleted_row is not None and deleted_row.deleted_at is not None
+        assert deleted_row.deletion_reason == "deleted"
+        revoked_at = deleted_row.deleted_at
+
+        # The next Designer turn no longer receives the deleted memory and
+        # returns to the unsteered choice. Old feedback remains in the event log,
+        # but the deletion fence prevents it from recreating the memory.
+        unsteered = await client.post("/v1/ask", json={
+            "question": "重新设计一套通勤穿搭",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert unsteered.status_code == 200, unsteered.text
+        unsteered_ids = {
+            entry["item_id"] for entry in unsteered.json()["styling"]["outfit"]["items"]
+        }
+        assert str(items[0].id) in unsteered_ids
+        assert not any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+        assert "bohemian" not in model.seen_system_prompts[-1]
+
+        unsteered_feedback = await client.post(
+            f"/v1/ask/{unsteered.json()['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": []},
+        )
+        assert unsteered_feedback.status_code == 200, unsteered_feedback.text
+        assert not any(
+            row.preference_type == "style" and row.preference_value == "bohemian"
+            for row in await preference_repo.list_live(user_id)
+        )
+
+        # One and two post-delete conversations are insufficient. The third
+        # fresh independent outcome may legitimately teach the same trait again.
+        for index in range(2):
+            await design_and_reject(
+                client, f"删除后的新反馈 {index + 1}", items[0],
+            )
+            live = await preference_repo.list_live(user_id)
+            current = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index == 0:
+                assert current == []
+            else:
+                assert len(current) == 1
+                assert current[0].id != learned_id
+                assert current[0].polarity == "negative"
+                assert current[0].evidence_count == 3
+                assert current[0].evidence_at is not None and current[0].evidence_at > revoked_at
+                relearned_after_correction_id = current[0].id
+
+        # Clear-all advances a user-wide watermark. It must not resurrect any
+        # of the pre-clear outcomes, even when the learner runs again.
+        cleared = await client.delete("/v1/profile/memory")
+        assert cleared.status_code == 200, cleared.text
+        assert await preference_repo.list_live(user_id) == []
+        memory_after_clear = await client.get("/v1/profile/memory")
+        assert memory_after_clear.status_code == 200, memory_after_clear.text
+        assert memory_after_clear.json()["data"]["preferences"] == []
+        after_clear = await client.post("/v1/ask", json={
+            "question": "清空记忆后重新设计一套",
+            "design_mode": True,
+            "request_id": str(uuid.uuid4()),
+        })
+        assert after_clear.status_code == 200, after_clear.text
+        assert not any(
+            entry["type"] == "style" and entry["value"] == "bohemian"
+            for entry in model.preferences_after_update["negative"]
+        )
+        assert "bohemian" not in model.seen_system_prompts[-1]
+        one_post_clear_feedback = await client.post(
+            f"/v1/ask/{after_clear.json()['ask_session_id']}/feedback",
+            json={"feedback_type": "dislike", "reason_tags": []},
+        )
+        assert one_post_clear_feedback.status_code == 200, one_post_clear_feedback.text
+        assert await preference_repo.list_live(user_id) == []
+        cleared_user = await db_session.get(User, user_id, populate_existing=True)
+        assert cleared_user is not None and cleared_user.memory_cleared_at is not None
+        for index in range(2):
+            await design_and_reject(
+                client, f"清空后的新反馈 {index + 1}", items[0],
+            )
+            live = await preference_repo.list_live(user_id)
+            current = [
+                row for row in live
+                if row.preference_type == "style" and row.preference_value == "bohemian"
+            ]
+            if index == 0:
+                assert current == []
+            else:
+                assert len(current) == 1
+                assert current[0].id != relearned_after_correction_id
+                assert current[0].polarity == "negative"
+                assert current[0].evidence_count == 3
+                assert current[0].evidence_at is not None
+                assert current[0].evidence_at > cleared_user.memory_cleared_at

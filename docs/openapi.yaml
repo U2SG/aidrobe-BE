@@ -5288,7 +5288,7 @@ paths:
 
         "ask_feedback" so the event stream accumulates per-session signals.
 
-        Idempotent: repeated calls append new events (same as Today feedback).'
+        Append-only: repeated calls append new events (same as Today feedback).'
       operationId: ask_feedback_v1_ask__ask_session_id__feedback_post
       parameters:
       - name: ask_session_id
@@ -8095,6 +8095,22 @@ components:
         confidence:
           type: string
           title: Confidence
+        confidence_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Confidence Score
+        evidence_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Evidence Count
+        last_observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Observed At
         created_at:
           type: string
           title: Created At
@@ -8122,6 +8138,8 @@ components:
       - polarity
       - source
       - confidence
+      - evidence_count
+      - last_observed_at
       - created_at
       title: MemoryItemResponse
     MemoryListResponse:

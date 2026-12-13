@@ -16,7 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.design_types import DesignBrief, StylingConstraints
 from app.application.recommendations.context_override import FORMAL, AppliedOverride
+from app.application.recommendations.designer_outcome_snapshots import (
+    changed_categories,
+    load_item_trait_snapshots,
+)
 from app.application.recommendations.feasibility import missing_first_outfit_slots
+from app.application.recommendations.feedback_learning_service import apply_feedback_learning
 from app.common import error_codes
 from app.common.enums import Category, RecommendationEventType, RecommendationGenerationSource
 from app.common.exceptions import FriendlyException
@@ -216,7 +221,9 @@ class StylingService:
     async def _save(
         self, conversation: AskConversation, outfit: Outfit, constraints: StylingConstraints,
         request_id: uuid.UUID, request_fingerprint: str, daily: DailyRecommendation | None = None,
+        *, record_modification_event: bool = True,
     ) -> AskStylingRevision:
+        previous = await self.current(conversation.id) if conversation.styling_revision > 0 else None
         conversation.styling_revision += 1
         conversation.design_constraints = constraints.model_dump(mode="json")
         if daily is not None:
@@ -232,6 +239,52 @@ class StylingService:
         )
         self.session.add(row)
         await self.session.flush()
+
+        # Outcome attribution is append-only. A changed item set is a modification;
+        # the later adoption path records acceptance separately. Initial designs and
+        # same-outfit brief changes are not misclassified as outfit modifications.
+        if record_modification_event and daily is None and previous is not None and previous.outfit_id != outfit.id:
+            before_rows = list(await self.session.scalars(
+                select(OutfitItem.item_id).where(OutfitItem.outfit_id == previous.outfit_id)
+                .order_by(OutfitItem.display_order)
+            ))
+            after_rows = list(await self.session.scalars(
+                select(OutfitItem.item_id).where(OutfitItem.outfit_id == outfit.id)
+                .order_by(OutfitItem.display_order)
+            ))
+            before_item_ids = [str(item_id) for item_id in before_rows]
+            after_item_ids = [str(item_id) for item_id in after_rows]
+            if before_item_ids != after_item_ids:
+                before_traits = await load_item_trait_snapshots(
+                    self.session, self.user_id, before_rows,
+                )
+                after_traits = await load_item_trait_snapshots(
+                    self.session, self.user_id, after_rows,
+                )
+                await self.recommendations.add_recommendation_event(RecommendationEvent(
+                    user_id=self.user_id,
+                    recommendation_id=None,
+                    outfit_id=outfit.id,
+                    event_type=RecommendationEventType.EDITED.value,
+                    source="designer",
+                    event_metadata={
+                        "designer_outcome": "modified",
+                        "conversation_id": str(conversation.id),
+                        "source_styling_revision_id": str(previous.id),
+                        "source_revision": previous.revision,
+                        "styling_revision_id": str(row.id),
+                        "styling_revision": row.revision,
+                        "before_outfit_id": str(previous.outfit_id),
+                        "after_outfit_id": str(outfit.id),
+                        "before_item_ids": before_item_ids,
+                        "after_item_ids": after_item_ids,
+                        "item_ids": after_item_ids,
+                        "before_item_traits": before_traits,
+                        "after_item_traits": after_traits,
+                        "modified_categories": changed_categories(before_traits, after_traits),
+                    },
+                    created_at=utc_now(),
+                ))
         return row
 
     async def save_draft(
@@ -339,6 +392,9 @@ class StylingService:
         )
         if replay := await self.replay(request_id, request_hash):
             return replay
+        # Keep lock ordering consistent with manual outfit swaps: preference/user
+        # lock precedes conversation and daily-recommendation locks.
+        await SqlAlchemyPreferenceMemoryRepository(self.session).lock_user(self.user_id)
         conversation = await self.lock_conversation(conversation_id, expected_revision)
         current = await self.current(conversation_id)
         if current is None:
@@ -356,7 +412,29 @@ class StylingService:
                 "target_date": target, "preference_overrides": [], "exploration": False,
             })
         daily = await self._adopt_outfit(outfit, constraints, target, conversation.design_base_outfit_id)
-        return await self._save(conversation, outfit, constraints, request_id, request_hash, daily)
+        revision = await self._save(conversation, outfit, constraints, request_id, request_hash, daily)
+        accepted_item_ids = [item.item_id for item in outfit.items]
+        item_traits = await load_item_trait_snapshots(
+            self.session, self.user_id, accepted_item_ids,
+        )
+        await self.recommendations.add_recommendation_event(RecommendationEvent(
+            user_id=self.user_id,
+            recommendation_id=daily.id,
+            outfit_id=outfit.id,
+            event_type=RecommendationEventType.LIKED.value,
+            source="designer",
+            event_metadata={
+                "designer_outcome": "accepted",
+                "conversation_id": str(conversation.id),
+                "styling_revision_id": str(revision.id),
+                "styling_revision": revision.revision,
+                "item_ids": [str(item_id) for item_id in accepted_item_ids],
+                "item_traits": item_traits,
+            },
+            created_at=utc_now(),
+        ))
+        await apply_feedback_learning(self.session, self.user_id, user_locked=True)
+        return revision
 
     async def revise_outfit(
         self, *, outfit_id: uuid.UUID, request_id: uuid.UUID,
@@ -407,9 +485,47 @@ class StylingService:
             await self._adopt_outfit(outfit, constraints, source_daily.recommendation_date, base.id)
             if source_daily else None
         )
-        revision = await self._save(conversation, outfit, constraints, request_id, request_hash, adopted)
+        revision = await self._save(
+            conversation, outfit, constraints, request_id, request_hash, adopted,
+            record_modification_event=False,
+        )
         target_date = source_daily.recommendation_date if source_daily else constraints.target_date
         applied = AppliedOverride.from_snapshot(source_daily.context_json or {}) if source_daily else None
+        event_metadata: dict[str, Any] = {
+            "revision_id": str(revision.id),
+            "before_outfit_id": str(base.id),
+            "replacement_item_id": str(replacement_item_id),
+            "role": next(item.role for item in base.items if item.item_id == item_id),
+            "target_date": target_date.isoformat() if target_date else None,
+            "formal_constraint": FORMAL if applied and FORMAL in applied.constraints else None,
+            "swap_reason": swap_reason,
+        }
+        if source is not None:
+            before_item_ids = [
+                str(item.item_id) for item in sorted(base.items, key=lambda entry: entry.display_order)
+            ]
+            after_item_ids = [str(item.id) for item in items]
+            before_traits = await load_item_trait_snapshots(
+                self.session, self.user_id, before_item_ids,
+            )
+            after_traits = await load_item_trait_snapshots(
+                self.session, self.user_id, after_item_ids,
+            )
+            event_metadata.update({
+                "designer_outcome": "modified",
+                "conversation_id": str(revision.conversation_id),
+                "source_conversation_id": str(source.conversation_id),
+                "source_styling_revision_id": str(source.id),
+                "source_revision": source.revision,
+                "styling_revision_id": str(revision.id),
+                "styling_revision": revision.revision,
+                "before_item_ids": before_item_ids,
+                "after_item_ids": after_item_ids,
+                "item_ids": after_item_ids,
+                "before_item_traits": before_traits,
+                "after_item_traits": after_traits,
+                "modified_categories": changed_categories(before_traits, after_traits),
+            })
         await self.recommendations.add_recommendation_event(RecommendationEvent(
             user_id=self.user_id,
             recommendation_id=source_daily.id if source_daily else None,
@@ -417,15 +533,7 @@ class StylingService:
             item_id=item_id,
             event_type=RecommendationEventType.OUTFIT_SWAP_COMMITTED.value,
             source="revision",
-            event_metadata={
-                "revision_id": str(revision.id),
-                "before_outfit_id": str(base.id),
-                "replacement_item_id": str(replacement_item_id),
-                "role": next(item.role for item in base.items if item.item_id == item_id),
-                "target_date": target_date.isoformat() if target_date else None,
-                "formal_constraint": FORMAL if applied and FORMAL in applied.constraints else None,
-                "swap_reason": swap_reason,
-            },
+            event_metadata=event_metadata,
             created_at=utc_now(),
         ))
         return revision

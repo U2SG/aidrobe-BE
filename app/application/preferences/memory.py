@@ -221,9 +221,12 @@ async def record_preference(
     scope: Mapping[str, str] | None = None,
     expires_at: datetime | None = None,
     evidence_at: datetime | None = None,
+    evidence_count: int = 1,
+    last_observed_at: datetime | None = None,
 ) -> UserPreferenceMemory:
-    """Controlled write of a single explicit preference. Raises
-    PreferenceMemoryError on an invalid request; re-stating an existing
+    """Controlled write of an explicit or bounded behavioral preference.
+
+    Raises PreferenceMemoryError on an invalid request; re-stating an existing
     (user, type, value) updates it in place (repo upsert)."""
     if source not in _TRUSTED_SOURCES:
         raise PreferenceMemoryError(f"untrusted preference source: {source!r}")
@@ -232,14 +235,22 @@ async def record_preference(
     pref_type, value = _normalize_preference_key(preference_type, preference_value)
     normalized_scope = normalize_scope(scope)
     now = datetime.now(UTC)
-    for stamp in (expires_at, evidence_at):
+    if isinstance(evidence_count, bool) or not isinstance(evidence_count, int) or evidence_count < 1:
+        raise PreferenceMemoryError("evidence count must be a positive integer")
+    last_observed_at = last_observed_at or evidence_at or now
+    for stamp in (expires_at, evidence_at, last_observed_at):
         if stamp is not None and (stamp.tzinfo is None or stamp.utcoffset() is None):
             raise PreferenceMemoryError("preference dates require a timezone")
     if evidence_at is not None and evidence_at > now:
         raise PreferenceMemoryError("preference evidence cannot be in the future")
+    if last_observed_at > now:
+        raise PreferenceMemoryError("last observed evidence cannot be in the future")
+    if evidence_at is not None and last_observed_at < evidence_at:
+        raise PreferenceMemoryError("last observed evidence cannot predate first evidence")
     if source != SOURCE_EXPLICIT:
-        # Decay follows the observations, not the date an old batch is replayed.
-        weak_expiry = (evidence_at or now) + timedelta(days=14)
+        # Decay from the newest supporting observation, not the oldest threshold
+        # event or the time an old batch is replayed.
+        weak_expiry = last_observed_at + timedelta(days=14)
         expires_at = min(expires_at, weak_expiry) if expires_at is not None else weak_expiry
     try:
         return await repo.upsert(
@@ -253,6 +264,8 @@ async def record_preference(
             scope=normalized_scope,
             expires_at=expires_at,
             evidence_at=evidence_at,
+            evidence_count=evidence_count,
+            last_observed_at=last_observed_at,
         )
     except PreferenceEvidenceRevoked as exc:
         raise PreferenceMemoryError(str(exc)) from exc
