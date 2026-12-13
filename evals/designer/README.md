@@ -29,7 +29,9 @@ Normal CI never calls paid providers. The real-provider acceptance suite is expl
 AIDROBE_LIVE_PROVIDER_ACCEPTANCE=1 AIDROBE_DESIGNER_LIVE_EVAL_JSONL=/tmp/designer-live.jsonl .venv/bin/pytest -q -s tests/durable/test_live_provider_acceptance.py
 ```
 
-The test requires the explicitly provisioned provider keys and uses a fresh synthetic wardrobe. It emits JSONL records for verified Designer continuity and stored-response recovery, including provider/model, latency, request count, input/output/total tokens, unwanted slot changes and recovery correctness.
+The test requires the explicitly provisioned provider keys and uses a fresh synthetic wardrobe. It emits JSONL records for verified Designer continuity, stored-response recovery and `designer-tool-round-crash-recovery`, including provider/model, latency, request count, input/output/total tokens, unwanted slot changes and recovery correctness.
+
+The tool-round recovery scenario injects a worker interruption after the first tool receipt has been durably checkpointed. It verifies recovery of the same Run for both Qwen and OpenAI, replay of the declared replay-safe setup tool, preservation of the pinned provider/model and task plan, completion of the tool-round journal, and exactly one committed AskSession. This remains opt-in; normal CI never calls a paid provider.
 
 Aggregate the records:
 

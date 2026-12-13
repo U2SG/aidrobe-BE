@@ -140,9 +140,25 @@ The first slice adds persisted provider/budget policy and opt-in deterministic r
 - Add a database integration case proving repeated Designer color rejection changes subsequent Today ranking when alternatives exist.
 - See `docs/preference-evidence-metadata-v1.3.md` for the contract and rollout boundaries.
 
-### Rollout status
+### Post-1.0 validation · Live tool-round recovery
 
-All four Runtime 1.0 implementation slices are present. The 1.1 outcome-attribution
-and 1.2 outcome-learning increments are stacked follow-ons, not production rollout
-approval. Each still requires full GitHub CI, PR review, and explicit rollout approval;
-1.2 must also pass its separate synthetic holdout gate.
+**Added as an opt-in acceptance increment on the stacked validation branch; it is not a fifth production feature slice.**
+
+- Exercise both Qwen and OpenAI with a synthetic Designer wardrobe and the real provider tool loop.
+- Inject a worker interruption immediately after the first tool receipt has been independently checkpointed. The Run must remain in flight, with no domain AskSession committed before recovery.
+- On retry, rebuild the same tool round from its journal, re-execute only the declared replay-safe setup tool, restore the pinned provider/model and budget, and complete the same Run.
+- Verify the first round becomes `tools_completed`, all tool calls have bounded hash-only receipts, the pinned task plan is unchanged, the final outfit satisfies locked-item and slot constraints, and exactly one AskSession / user-assistant message pair is committed.
+- The test is gated by `AIDROBE_LIVE_PROVIDER_ACCEPTANCE=1`; ordinary CI performs no paid provider calls. It uses a fresh testcontainer and synthetic wardrobe, does not change cost guards, and emits measured token/latency data without guessing missing usage or prices.
+
+### Consolidated development baseline
+
+The four Runtime 1.0 slices, outcome attribution, outcome learning, preference evidence
+metadata, memory correction lifecycle and semantics (0074), live tool-round recovery,
+optional current-message evidence, and the verified Ask process UI are integrated in
+the existing `feat/ask-thinking-process` line. Use
+`docs/AGENT-DEVELOPMENT-CURRENT.md` as the current work entry point rather than
+starting a new branch for an already-implemented slice.
+
+GitHub CI and migration round-trip remain the merge gates. Historical branch
+names above describe provenance, not instructions to resume those worktrees.
+No production rollout is implied by this integration.
