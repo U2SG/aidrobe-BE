@@ -16,7 +16,7 @@ from app.application.durable.control import (
     new_id,
     path_id,
 )
-from app.application.durable.plugin import DomainRejected, question_from_input
+from app.application.durable.plugin import DomainRejected, ask_turn_from_input
 from app.config.settings import get_settings
 from app.infrastructure.durable.ledger import PendingEvent, append_batch, set_tenant
 from app.infrastructure.durable.observations import attach_watch, stage_event
@@ -177,11 +177,14 @@ async def accept_tool_receipts(
                 raise Refusal(409, "tool_result_consumed", "Tool result already consumed")
         else:
             try:
-                question_from_input(run_input)
+                _, materials = ask_turn_from_input(run_input)
             except DomainRejected as exc:
                 raise Refusal(
-                    422, "unsupported_message", "Aidrobe Ask requires 1–2000 characters of user text"
+                    422, "unsupported_message",
+                    "Aidrobe Ask requires user text and supported, bounded reference materials",
                 ) from exc
+            if materials and not get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS:
+                raise Refusal(422, "material_capability_unavailable", "Text reference materials are unavailable")
 
     return accepted
 

@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from opentelemetry import trace
 from sqlalchemy import text
 
+from app.application.ask.materials import TEXT_MATERIAL_CAPABILITY
 from app.application.durable.answer_delivery import CAPABILITY, READER_CAPABILITY, SPAN_BATCH_COUNT, is_answer_span
 from app.application.durable.control import (
     CONTRACTS,
@@ -469,6 +470,8 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
                 # canonical spans; the reader capability remains for history.
                 ["aidrobe.ask", "ui.focus_garment_slot", READER_CAPABILITY, ASK_HISTORY_BINDING_CAPABILITY] + (
                     [CAPABILITY] if get_settings().DURABLE_CANONICAL_ANSWER_STREAM_ENABLED else []
+                ) + (
+                    [TEXT_MATERIAL_CAPABILITY] if get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS else []
                 ) if ask_available() else []
             )}
 

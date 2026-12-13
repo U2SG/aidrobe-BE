@@ -33,18 +33,25 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
     async def load_designer_task_plan(self) -> dict[str, Any] | None:
         async with self.factory.begin() as session:
             await set_tenant(session, self.tenant_id)
-            row = (await session.execute(text("""
-                SELECT e.run_id,p.design_plan,p.design_plan_sha256
-                FROM agent_tool_executions e
-                LEFT JOIN agent_designer_task_plans p
-                  ON p.tenant_id=e.tenant_id
-                 AND p.tool_execution_id=e.tool_execution_id
-                 AND p.run_id=e.run_id
-                WHERE e.tenant_id=:tenant AND e.tool_execution_id=:execution
-                  AND e.run_id=:run AND e.product_code='aidrobe' AND e.tool_name='aidrobe.ask'
-            """), {
-                "tenant": self.tenant_id, "execution": self.execution_id, "run": self.run_id,
-            })).mappings().one_or_none()
+            return await self.load_designer_task_plan_in_session(session)
+
+    async def load_designer_task_plan_in_session(
+        self, session: AsyncSession,
+    ) -> dict[str, Any] | None:
+        # The decision transaction already owns a tenant-scoped connection.
+        # Read its immutable pinned plan without borrowing another pool slot.
+        row = (await session.execute(text("""
+            SELECT e.run_id,p.design_plan,p.design_plan_sha256
+            FROM agent_tool_executions e
+            LEFT JOIN agent_designer_task_plans p
+              ON p.tenant_id=e.tenant_id
+             AND p.tool_execution_id=e.tool_execution_id
+             AND p.run_id=e.run_id
+            WHERE e.tenant_id=:tenant AND e.tool_execution_id=:execution
+              AND e.run_id=:run AND e.product_code='aidrobe' AND e.tool_name='aidrobe.ask'
+        """), {
+            "tenant": self.tenant_id, "execution": self.execution_id, "run": self.run_id,
+        })).mappings().one_or_none()
         if row is None:
             raise RuntimeError("Designer task plan owner is missing")
         plan = row["design_plan"]

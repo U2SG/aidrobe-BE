@@ -13,6 +13,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 
+from app.application.ask.materials import AskTextMaterial, ask_text_material_scope, material_references
 from app.application.ask.task_plan import DesignerTaskPlan
 from app.application.cost_guard import assert_within_quota
 from app.application.durable.answer_delivery import SPAN_BATCH_COUNT, SPAN_CHARS, AnswerSource, AnswerSpan
@@ -26,11 +27,11 @@ from app.application.durable.plugin import (
     DomainRejected,
     RevisionConflict,
     VerifiedDecision,
+    ask_turn_from_input,
     decision_narrative,
     digest,
     encoded,
     grounded_text,
-    question_from_input,
 )
 from app.application.durable.runtime import TERMINAL, RunRef
 from app.application.durable.runtime_stream import coalesced
@@ -79,7 +80,7 @@ RESPONSE_SCHEMA = {
 }
 KNOWN_ERRORS = {
     "capability_unavailable", "user_text_required", "unsupported_modality", "unsupported_domain_precondition",
-    "domain_rejected", "decision_invalid", "effect_unknown", "quota_exhausted",
+    "domain_rejected", "decision_invalid", "effect_unknown", "quota_exhausted", "material_design_scope_unavailable",
     "principal_inactive", "execution_failed",
     "unsupported_checkpoint", "checkpoint_corrupt", "checkpoint_missing", "idempotency_conflict",
     "node_transition_conflict", "tool_permission_denied", "tool_input_invalid",
@@ -303,16 +304,28 @@ class RuntimeActivities:
                 {"type": "SUBAGENT_STARTED", "subagentRunId": str(node), "name": "aidrobe.ask"},
             ])
             await _checkpoint(session, ref, node, seq[-1], {"next": "ask", "epoch": ref.epoch})
-            question, conditions = await self._inputs(session, run, ref)
+            question, conditions, materials = await self._inputs(session, run, ref)
             await reserve_ask_execution(session, run, question=question, key=ref.workflow_id,
-                                        args_hash=digest([str(run["principal_id"]), question, conditions]))
+                                        args_hash=self._args_digest(run, question, conditions, materials))
             return "ready"
+
+    @staticmethod
+    def _args_digest(
+        run: RowMapping, question: str, conditions: list[dict[str, Any]],
+        materials: tuple[AskTextMaterial, ...],
+    ) -> bytes:
+        args: list[Any] = [str(run["principal_id"]), question, conditions]
+        # Preserve existing text-only reservation hashes across rollout.
+        if materials:
+            args.append(material_references(materials))
+        return digest(args)
 
     async def _inputs(
         self, session: AsyncSession, run: RowMapping, ref: RunRef,
-    ) -> tuple[str, list[dict[str, Any]]]:
+    ) -> tuple[str, list[dict[str, Any]], tuple[AskTextMaterial, ...]]:
         if not run["resumed_from_run_id"]:
-            return question_from_input(run["run_input"]), run["domain_preconditions"]
+            question, materials = ask_turn_from_input(run["run_input"])
+            return question, run["domain_preconditions"], materials
         checkpoint = await _load_checkpoint(session, ref, run["resumed_from_run_id"])
         if checkpoint.get("next") != "resolve_revision":
             raise DomainRejected("unsupported_checkpoint")
@@ -322,10 +335,11 @@ class RuntimeActivities:
         """), {**_params(ref), "source": checkpoint["question_run_id"], "principal": run["principal_id"]})).scalar_one()
         # Retry against the revision shown at interruption. If it changed again,
         # interrupt again, never override a newer edit.
-        return question_from_input(source), [{
+        question, materials = ask_turn_from_input(source)
+        return question, [{
             "aggregate_type": "ask_conversation", "aggregate_id": checkpoint["conversation_id"],
             "expected_revision": checkpoint["revision"],
-        }]
+        }], materials
 
     @activity.defn(name="durable.decide.v1")
     async def decide(self, ref: RunRef) -> str:
@@ -387,8 +401,8 @@ class RuntimeActivities:
                 return "cancelled"
             if run["deactivated_at"] or run["purged_at"]:
                 return "principal_inactive"
-            question, preconditions = await self._inputs(session, run, ref)
-            args_hash = digest([str(run["principal_id"]), question, preconditions])
+            question, preconditions, materials = await self._inputs(session, run, ref)
+            args_hash = self._args_digest(run, question, preconditions, materials)
             # An existing v1 prepare checkpoint may predate persisted reservations.
             existing = await reserve_ask_execution(session, run, question=question,
                                                    key=ref.workflow_id, args_hash=args_hash)
@@ -506,6 +520,7 @@ class RuntimeActivities:
                 designer_task_plan_recording(recorder),
                 observe_ask_process(lambda kind, content: self._publish_ask_observation(ref, kind, content)),
                 ask_execution_policy(execution_policy),
+                ask_text_material_scope(materials),
             ):
                 try:
                     async with session.begin_nested():
@@ -535,7 +550,7 @@ class RuntimeActivities:
             # Only a pinned, validated plan may become a public scope summary.
             # Its projection is committed atomically with the decision, never
             # sourced from raw model reasoning or a speculative plan.
-            pinned_plan = await recorder.load_designer_task_plan()
+            pinned_plan = await recorder.load_designer_task_plan_in_session(session)
             plan = DesignerTaskPlan.model_validate(pinned_plan) if pinned_plan is not None else None
             # Fencing checks immediately before commit. A cooperative cancel
             # or deactivation rolls back domain rows in this same transaction.

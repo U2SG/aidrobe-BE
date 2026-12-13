@@ -12,6 +12,12 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.answer_question import answer_question, build_item_ref_snapshots
+from app.application.ask.materials import (
+    AskTextMaterial,
+    MaterialInputError,
+    current_ask_text_materials,
+    read_text_materials,
+)
 from app.application.durable.answer_delivery import AnswerSource
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import LlmAnswer, LlmPort
@@ -43,18 +49,27 @@ def digest(value: object) -> bytes:
     return hashlib.sha256(encoded(value).encode()).digest()
 
 
-def question_from_input(run_input: dict[str, Any]) -> str:
+def ask_turn_from_input(run_input: dict[str, Any]) -> tuple[str, tuple[AskTextMaterial, ...]]:
     messages = run_input.get("messages", [])
     if not messages or messages[-1].get("role") != "user":
         raise DomainRejected("user_text_required")
-    question = messages[-1].get("content")
-    if isinstance(question, list):
-        question = "".join(part["text"] for part in question if part["type"] == "text")
+    content = messages[-1].get("content")
+    try:
+        materials = read_text_materials(content)
+    except MaterialInputError as exc:
+        raise DomainRejected("unsupported_modality") from exc
+    question = content
+    if isinstance(content, list):
+        question = "".join(part["text"] for part in content if part["type"] == "text")
         if not question.strip():
             raise DomainRejected("unsupported_modality")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise DomainRejected("user_text_required")
-    return question
+    return question, materials
+
+
+def question_from_input(run_input: dict[str, Any]) -> str:
+    return ask_turn_from_input(run_input)[0]
 
 
 class DomainCommitStatus(StrEnum):
@@ -182,6 +197,16 @@ class AidrobePlugin:
             expected = preconditions[0]["expected_revision"]
             if expected != binding["styling_revision"]:
                 raise RevisionConflict(str(conversation), binding["styling_revision"])
+        materials = current_ask_text_materials()
+        if materials and conversation is not None and await session.scalar(text("""
+            SELECT EXISTS(SELECT 1 FROM ask_conversations
+                WHERE id=:conv AND user_id=:owner AND design_constraints IS NOT NULL)
+              OR EXISTS(SELECT 1 FROM ask_styling_revisions
+                WHERE conversation_id=:conv AND user_id=:owner)
+        """), {"conv": conversation, "owner": principal_id}):
+            # Do not let document-derived facts silently mutate an existing
+            # Designer brief. The next slice adds transient Designer conditions.
+            raise DomainRejected("material_design_scope_unavailable")
         # The execution ID is an opaque support/audit correlation key. Provider
         # adapters attach it to outbound requests without sending user content.
         with provider_correlation(str(execution_id)):
@@ -189,6 +214,7 @@ class AidrobePlugin:
                 session, principal_id, question=question, context=None, llm=llm,
                 weather=self.weather() if settings.ENABLE_ASK_TOOLS else None,
                 conversation_id=conversation, request_id=execution_id, expected_revision=expected,
+                materials=materials,
             )
         if needs_binding:
             await session.execute(text("""

@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.butler import AskButler, pick_inspiration_outfit
 from app.application.ask.design_types import DesignBrief, StylingConstraints
+from app.application.ask.materials import AskTextMaterial, material_prompt, material_references
 from app.application.ask.packing_answer import read_saved_packing_answer
 from app.application.ask.purchase_context import (
     PurchaseContinuation,
@@ -845,6 +846,7 @@ async def answer_question(
     constraints: StylingConstraints | None = None,
     inspiration_id: uuid.UUID | None = None,
     inspiration_only: bool = False,
+    materials: tuple[AskTextMaterial, ...] = (),
 ) -> AskResult:
     turn_started_at = datetime.now(UTC)
     settings = get_settings()
@@ -875,6 +877,7 @@ async def answer_question(
         ),
         **({"inspiration_id": inspiration_id} if inspiration_id is not None else {}),
         **({"inspiration_only": True} if inspiration_only else {}),
+        **({"materials": material_references(materials)} if materials else {}),
     )
     if request_id is not None:
         await lock_request(session, user_id, request_id)
@@ -1127,7 +1130,7 @@ async def answer_question(
     # reservation honest as the prompt grows. DB-aggregate path (no
     # redis_client) so tests are deterministic; no-op when ENABLE_COST_GUARD off.
     if packing_answer is None and not inspiration_only:
-        projected_tokens = _project_tokens(len(items))
+        projected_tokens = _project_tokens(len(items)) + sum(item.byte_count for item in materials)
         if tooling:
             projected_tokens = max(projected_tokens, settings.ASK_TOOL_MAX_TOTAL_TOKENS)
         await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=projected_tokens)
@@ -1285,6 +1288,11 @@ async def answer_question(
                 "Do not claim to have checked the photo; continue from the current outfit and explicit conditions."
             )
     prompt_question = sanitized_question or question
+    if materials and packing_answer is None and not inspiration_only:
+        system_prompt += material_prompt(materials)
+        await report_ask_process("aidrobe.ask_evidence", {
+            "stage": "materials_prepared", "count": len(materials),
+        })
     if packing_answer is None and not inspiration_only:
         await report_ask_process("aidrobe.ask_evidence", {
             "stage": "context_prepared",
@@ -1479,6 +1487,11 @@ async def answer_question(
             reasoning=None, applied_constraints=[], rejected_focused_item=focus_is_rejection
         )
         logger.info("ask.butler.reply_suppressed")
+    if materials:
+        # Do not promote a document's claims into persistent preference or
+        # conversation instructions. Preserve the canonical answer itself.
+        stated_preferences = []
+        parsed_deltas = ConversationDeltas(reasoning=None, applied_constraints=[])
     answer_text = sanitize_generated_copy(
         _strip_ordinal_leaks(answer_text),
         fallback=_ASK_FALLBACK_COPY,
@@ -1507,7 +1520,7 @@ async def answer_question(
     pref_repo = SqlAlchemyPreferenceMemoryRepository(session)
     locked_memory_user = await pref_repo.lock_user(user_id)
     if (
-        (reference_id is not None or purchase_context.decisions)
+        (materials or reference_id is not None or purchase_context.decisions)
         and locked_memory_user.memory_context_reset_at is not None
         and locked_memory_user.memory_context_reset_at > turn_started_at
     ):
@@ -1567,6 +1580,8 @@ async def answer_question(
         "tool_trace": [asdict(entry) for entry in tool_trace],
         "failure_reason": failure_reason,
     }
+    if materials:
+        persisted_context["material_references"] = material_references(materials)
     if current_styling is not None and designing:
         persisted_context["styling_revision_id"] = str(current_styling.id)
     if current_brief is not None and designing:
@@ -1638,7 +1653,7 @@ async def answer_question(
         message_metadata={
             "item_refs": item_refs,
             **({"wear_feedback_used": True} if wear_feedback_revisions else {}),
-            **({"reference_context_used": True} if reference_id is not None else {}),
+            **({"reference_context_used": True} if reference_id is not None or materials else {}),
             **({"purchase_context_used": True} if purchase_context.decisions else {}),
             **({"styling_revision_id": str(current_styling.id)} if current_styling is not None and designing else {}),
             **(
@@ -1653,8 +1668,8 @@ async def answer_question(
     )
     active_constraints = _merge_unique(
         existing_constraints,
-        (heuristic_constraints if wear_feedback_revisions or reference_id is not None or purchase_context.decisions
-         else response_deltas.applied_constraints),
+        (heuristic_constraints if materials or wear_feedback_revisions or reference_id is not None
+         or purchase_context.decisions else response_deltas.applied_constraints),
         limit=_MAX_CONSTRAINTS,
     )
     preferred_item_ids = _json_str_list(conversation_state.preferred_item_ids if conversation_state else None)
@@ -1677,14 +1692,14 @@ async def answer_question(
         state=conversation_state,
         last_outfit={
             "item_refs": item_refs,
-            "answer": "" if reference_id is not None or purchase_context.decisions
+            "answer": "" if materials or reference_id is not None or purchase_context.decisions
             else sanitize_llm_text(answer_text, max_len=240),
         } if current_styling is None else {
             "item_refs": [
                 str(item.item_id) for item in (await styling_service.owned_outfit(current_styling.outfit_id)).items
             ],
             "outfit_id": str(current_styling.outfit_id), "revision": current_styling.revision,
-            "answer": "" if reference_id is not None or purchase_context.decisions
+            "answer": "" if materials or reference_id is not None or purchase_context.decisions
             else sanitize_llm_text(answer_text, max_len=240),
         },
         active_constraints=active_constraints,

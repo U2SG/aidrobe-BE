@@ -636,7 +636,8 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
             """), {
                 "tenant": UUID(ref.tenant_id), "thread": ref.thread_id, "run": ref.run_id,
             })).mappings().one()
-            question, preconditions = await runtime._inputs(session, run, ref)
+            question, preconditions, materials = await runtime._inputs(session, run, ref)
+            assert materials == ()
             effect = await reserve_ask_execution(
                 session, run, question=question, key=ref.workflow_id,
                 args_hash=digest([str(run["principal_id"]), question, preconditions]),

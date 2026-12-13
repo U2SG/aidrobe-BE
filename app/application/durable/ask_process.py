@@ -87,7 +87,11 @@ def _valid_codes(value: Any, allowed: tuple[str, ...]) -> bool:
 
 def validate_public_evidence(content: dict[str, Any]) -> None:
     stage = content.get("stage")
-    if stage == "context_prepared":
+    if stage == "materials_prepared":
+        count = content.get("count")
+        if set(content) == {"stage", "count"} and type(count) is int and 1 <= count <= 3:
+            return
+    elif stage == "context_prepared":
         count, preferences, history = (
             content.get("count"), content.get("preference_count"), content.get("has_history"),
         )
