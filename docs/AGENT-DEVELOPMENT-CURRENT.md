@@ -69,7 +69,7 @@ ENABLE_DURABLE_ASK_MATERIAL_SCOPE 默认关闭；服务端 capability aidrobe.as
 
 ### 局部修改范围修复
 
-真实首轮 97e9ca1b-29ee-4a99-9791-9ee47a711fab 已成功：一次视觉 + setup/validate/final 三轮，10823 文本 token，提交 3 件衣物。第二轮原请求 1b22f786-b2bd-4083-b117-8d5f9d4996a3 曾因跨逗号的换装动词错误授权上衣、鞋子，触发范围冲突；未修改 draft、未重调视觉。新 v2 范围解析限定在指令分句内，识别联合保留槽位，真实矛盾继续拒绝。setup 最多初次 + 一次修复轮，失败返回 design_setup_rejected，不猜测、不改 brief、不再耗尽整个预算。旧 v1 保持原解析；最新真实续轮待验收。
+真实首轮 97e9ca1b-29ee-4a99-9791-9ee47a711fab 已成功：一次视觉 + setup/validate/final 三轮，10823 文本 token，提交 3 件衣物。第二轮原请求 1b22f786-b2bd-4083-b117-8d5f9d4996a3 曾因跨逗号的换装动词错误授权上衣、鞋子，触发范围冲突；未修改 draft、未重调视觉。新 v2 范围解析限定在指令分句内，识别联合保留槽位，真实矛盾继续拒绝。setup 最多初次 + 一次修复轮，失败返回 design_setup_rejected，不猜测、不改 brief、不再耗尽整个预算。旧 v1 保持原解析。0b863d3 隔离环境真实续轮 6a4f81d1-8db3-445f-b48e-4edc909424c2 已完成：仅将黑裤替换为蓝裤，上衣/鞋子 ID 精确保持；design revision 2→3；沿用原素材，新增视觉调用 0；setup/validate/final 三轮，11294 文本 token。真实首轮与续轮均提交 3 件核实衣物。0b863d3 恢复专项 276 passed，Ruff/Mypy/迁移/契约通过；全量 CI 尚待确认。iOS bdf4c16 新增范围失败可操作提示，App 44/44 本机通过。未修改正式环境。
 
 ## 分支收口记录
 
