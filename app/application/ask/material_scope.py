@@ -10,6 +10,7 @@ from typing import Any, Literal
 from app.application.ask.materials import AskMaterial, MaterialInputError
 
 MATERIAL_SCOPE_CAPABILITY = "aidrobe.ask_material_scope/1"
+MATERIAL_LIFECYCLE_CAPABILITY = "aidrobe.ask_material_lifecycle/1"
 SCOPE_KEY = "aidrobe_material_scope"
 
 

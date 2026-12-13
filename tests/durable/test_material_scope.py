@@ -18,9 +18,14 @@ from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec
 from app.config.settings import get_settings
-from app.infrastructure.durable.control import admit
+from app.infrastructure.durable.control import admit, thread_record
 from app.infrastructure.durable.ledger import read_page, set_tenant
-from app.infrastructure.durable.material_scope import load_retained_materials, source_pointer
+from app.infrastructure.durable.material_scope import (
+    load_retained_materials,
+    material_history,
+    revoke_material_input,
+    source_pointer,
+)
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.persistence.models.ask_conversation import AskConversation
 from app.infrastructure.persistence.models.user import User
@@ -194,6 +199,17 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
         replacement = await submit("retain", first.run_id, [document(second_fact.encode())])
         await finish(replacement)
         assert second_fact in prompts[-1] and first_fact not in prompts[-1]
+        async with runtime.transaction(replacement) as db:
+            await thread_record(db, owner, thread, lock=True)
+            history = await material_history(db, owner, thread)
+            assert [source["input_run_id"] for source in history["sources"]] == [replacement.run_id, first.run_id]
+            assert first_fact not in json.dumps(history) and second_fact not in json.dumps(history)
+            assert history["sources"][0]["is_current"] is True
+            receipt = await revoke_material_input(db, owner, thread, first.run_id)
+            assert receipt == {"input_run_id": first.run_id, "revoked": True, "source_run_id": replacement.run_id}
+            assert await revoke_material_input(db, owner, thread, first.run_id) == receipt
+            assert (await material_history(db, owner, thread))["sources"][1]["state"] == "revoked"
+
         with pytest.raises(Refusal) as stale:
             await submit("reuse", first.run_id)
         assert stale.value.code == "material_scope_conflict"
@@ -224,6 +240,22 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
         with pytest.raises(Refusal) as revoked:
             await submit("reuse", fresh.run_id)
         assert revoked.value.code == "material_scope_unavailable"
+        async with runtime.transaction(fresh) as db:
+            await thread_record(db, owner, thread, lock=True)
+            history = await material_history(db, owner, thread)
+            assert history["sources"][0]["state"] == "reset"
+            before = await db.scalar(text("SELECT count(*) FROM agent_runs WHERE tenant_id=:owner"), {"owner": owner})
+            receipt = await revoke_material_input(db, owner, thread, fresh.run_id)
+            assert receipt["revoked"] and receipt["source_run_id"] is None
+            assert await source_pointer(db, owner, thread) is None
+            assert await db.scalar(text("SELECT count(*) FROM agent_runs WHERE tenant_id=:owner"),
+                                   {"owner": owner}) == before
+            assert await db.scalar(text("""
+                SELECT count(*) FROM ask_sessions WHERE user_id=:owner
+            """), {"owner": owner}) == 5
+            with pytest.raises(MaterialInputError):
+                await load_retained_materials(db, owner, thread, fresh.run_id)
+
         assert len(vision_calls) == (2 if multi else 1)
         assert len(prompts) == 5
     finally:

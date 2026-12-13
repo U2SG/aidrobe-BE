@@ -123,7 +123,7 @@ async def _run(session: AsyncSession, ref: RunRef, *, lock: bool = False) -> Row
         """), _params(ref))
     row = (await session.execute(text("""
         SELECT r.*,t.product_code,t.owner_id,t.lease_epoch,t.home_region,t.status AS thread_status,
-               u.deactivated_at,u.purged_at
+               u.deactivated_at,u.purged_at,u.memory_context_reset_at
         FROM agent_runs r JOIN agent_threads t ON (r.tenant_id,r.thread_id)=(t.tenant_id,t.thread_id)
         JOIN users u ON r.principal_id=u.id AND t.owner_id=u.id
         WHERE r.tenant_id=:tenant AND r.thread_id=:thread AND r.run_id=:run AND r.workflow_id=:workflow
@@ -353,6 +353,13 @@ class RuntimeActivities:
         if not run["resumed_from_run_id"]:
             payload = run["run_input"]
             question, materials = ask_turn_from_input(payload)
+            if materials and (
+                run["material_revoked_at"] is not None or (
+                    run["memory_context_reset_at"] is not None
+                    and run["created_at"] <= run["memory_context_reset_at"]
+                )
+            ):
+                raise DomainRejected("material_scope_unavailable")
             try:
                 command = read_material_scope(payload, materials)
             except MaterialInputError as exc:
@@ -364,12 +371,18 @@ class RuntimeActivities:
         if checkpoint.get("next") != "resolve_revision":
             raise DomainRejected("unsupported_checkpoint")
         source = (await session.execute(text("""
-            SELECT run_input,created_at FROM agent_runs WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:source
-            AND principal_id=:principal
+            SELECT run_input,created_at,material_revoked_at FROM agent_runs
+            WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:source AND principal_id=:principal
         """), {**_params(ref), "source": checkpoint["question_run_id"], "principal": run["principal_id"]})).one()
         # Retry against the revision shown at interruption. If it changed again,
         # interrupt again, never override a newer edit.
         question, materials = ask_turn_from_input(source.run_input)
+        if materials and (
+            source.material_revoked_at is not None or (
+                run["memory_context_reset_at"] is not None and source.created_at <= run["memory_context_reset_at"]
+            )
+        ):
+            raise DomainRejected("material_scope_unavailable")
         try:
             command = read_material_scope(source.run_input, materials)
         except MaterialInputError as exc:

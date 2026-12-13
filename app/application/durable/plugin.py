@@ -218,7 +218,7 @@ class AidrobePlugin:
         scope = current_material_scope_input()
         command = scope.command
         retained: RetainedMaterials | None = None
-        source_created_at: datetime | None = None
+        source_created_at: datetime | None = scope.input_created_at if materials else None
         if command is not None:
             if not (settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE and settings.ENABLE_DURABLE_ASK_TEXT_MATERIALS):
                 raise DomainRejected("capability_unavailable")
@@ -239,11 +239,14 @@ class AidrobePlugin:
                 source_created_at = scope.input_created_at
                 if source_created_at is None or scope.input_run_id is None:
                     raise DomainRejected("invalid_material_scope")
-                reset = await session.scalar(text("""
-                    SELECT memory_context_reset_at FROM users WHERE id=:owner
-                """), {"owner": principal_id})
-                if reset is not None and reset >= source_created_at:
-                    raise DomainRejected("material_scope_unavailable")
+        if materials and retained is None and source_created_at is not None:
+            # Recheck after the Thread decision guard. A memory reset may have
+            # occurred after prepare. The final User fence also sees this date.
+            reset = await session.scalar(text("""
+                SELECT memory_context_reset_at FROM users WHERE id=:owner
+            """), {"owner": principal_id})
+            if reset is not None and reset >= source_created_at:
+                raise DomainRejected("material_scope_unavailable")
         if retained is None and len(reference_images(materials)) > 1 and not multi_image_materials_available(settings):
             raise DomainRejected("material_vision_unavailable")
         if materials and not settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE and conversation is not None:

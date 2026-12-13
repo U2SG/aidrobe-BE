@@ -18,8 +18,9 @@ from app.common import error_codes
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable import runtime_activities
-from app.infrastructure.durable.control import admit, cancel
+from app.infrastructure.durable.control import admit, cancel, thread_record
 from app.infrastructure.durable.ledger import PendingEvent, append, set_tenant
+from app.infrastructure.durable.material_scope import revoke_material_input
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.durable.runtime_commands import dispatch_command
 from app.infrastructure.durable.runtime_effects import reserve_tool_execution
@@ -513,6 +514,80 @@ async def test_ask_domain_commit_and_cross_device_revision_resume(postgres_url: 
         assert await env.run(runtime.prepare, followup) == "receipt"
         assert await env.run(runtime.settle, followup, "receipt") == "completed"
         assert recorded.calls == 1
+    finally:
+        await pg.dispose()
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+async def test_interrupted_document_cannot_resume_after_revocation_or_reset(postgres_url, monkeypatch, revoke):
+    class RecordedProvider:
+        calls = 0
+
+        async def ask(self, system_prompt, question, *, json_mode=False):
+            self.calls += 1
+            return LlmAnswer("Checked wardrobe.", 13)
+
+    recorded = RecordedProvider()
+    settings = get_settings()
+    for name, value in {
+        "ENABLE_ASK_AIDROBE": True, "LLM_PROVIDER": "openai",
+        "ENABLE_ASK_STRUCTURED_OUTPUT": False, "ENABLE_ASK_TOOLS": False,
+        "ENABLE_DURABLE_ASK_TEXT_MATERIALS": True, "ENABLE_DURABLE_ASK_MATERIAL_SCOPE": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr("app.infrastructure.durable.runtime_activities.llm_service", lambda: recorded)
+    pg = create_async_engine(postgres_url)
+    factory = async_sessionmaker(pg, expire_on_commit=False)
+    runtime = RuntimeActivities(factory)
+    env = ActivityEnvironment()
+    try:
+        ref = await _admit(factory)
+        assert await env.run(runtime.prepare, ref) == "ready"
+        assert await env.run(runtime.decide, ref) == "committed"
+        assert await env.run(runtime.narrate, ref) == "committed"
+        await env.run(runtime.settle, ref, "committed")
+        owner = UUID(ref.tenant_id)
+        async with runtime.transaction(ref) as db:
+            conv = str(await db.scalar(text("""
+                SELECT conversation_id FROM agent_thread_domains WHERE tenant_id=:owner AND thread_id=:thread
+            """), {"owner": owner, "thread": ref.thread_id}))
+            await admit(db, owner, ref.thread_id, {
+                "threadId": ref.thread_id, "runId": "doc-conflict",
+                "messages": [{"id": "doc", "role": "user", "content": [
+                    {"type": "text", "text": "Use this document."},
+                    {"type": "document", "source": {"type": "data", "mimeType": "text/plain",
+                                                   "value": "cHJpdmF0ZSByZWZlcmVuY2U="}},
+                ]}],
+            }, [{"aggregate_type": "ask_conversation", "aggregate_id": conv, "expected_revision": 99}],
+                "doc-conflict")
+            edit = await _run_ref(db, owner, ref.thread_id, "doc-conflict")
+        assert await env.run(runtime.prepare, edit) == "ready"
+        assert await env.run(runtime.decide, edit) == "interrupted"
+        async with runtime.transaction(ref) as db:
+            await thread_record(db, owner, ref.thread_id, lock=True)
+            interrupt = await db.scalar(text("""
+                SELECT interrupt_id FROM agent_interrupts WHERE tenant_id=:owner AND run_id='doc-conflict'
+            """), {"owner": owner})
+            if revoke:
+                receipt = await revoke_material_input(db, owner, ref.thread_id, "doc-conflict")
+                assert receipt["revoked"]
+            else:
+                await db.execute(text("UPDATE users SET memory_context_reset_at=now() WHERE id=:owner"),
+                                 {"owner": owner})
+        async with runtime.transaction(ref) as db:
+            await admit(db, owner, ref.thread_id, {
+                "threadId": ref.thread_id, "runId": "doc-resume", "messages": [],
+                "resume": [{"interruptId": interrupt, "status": "resolved",
+                            "payload": {"decision": "retry_current"}}],
+            }, [], "doc-resume")
+            followup = await _run_ref(db, owner, ref.thread_id, "doc-resume")
+        assert await env.run(runtime.prepare, followup) == "material_scope_unavailable"
+        assert recorded.calls == 1
+        async with runtime.transaction(ref) as db:
+            assert await db.scalar(text("""
+                SELECT count(*) FROM agent_provider_requests
+                WHERE tenant_id=:owner AND run_id='doc-resume'
+            """), {"owner": owner}) == 0
     finally:
         await pg.dispose()
 

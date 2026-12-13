@@ -124,6 +124,84 @@ async def test_admission_replay_and_owner_isolation(platform):
     assert (await client.get(base)).status_code == 404
 
 
+async def test_material_history_and_revocation_are_owner_scoped_and_do_not_start_runs(platform, monkeypatch):
+    client, owner, factory = platform
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ENABLE_DURABLE_ASK_TEXT_MATERIALS", True)
+    monkeypatch.setattr(settings, "ENABLE_DURABLE_ASK_MATERIAL_SCOPE", True)
+    thread, conv = "material-life", uuid4()
+    created = await client.post("/platform/v1/threads", json={"thread_id": thread})
+    assert created.status_code == 201
+    generation = created.json()["thread_generation"]
+    base = f"/platform/v1/aidrobe/threads/{thread}/materials"
+    assert (await client.get(base + "/history")).status_code == 404
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        await db.execute(text("INSERT INTO ask_conversations(id,user_id) VALUES (:conv,:owner)"),
+                         {"conv": conv, "owner": owner})
+        await db.execute(text("""
+            INSERT INTO agent_thread_domains(tenant_id,thread_id,conversation_id)
+            VALUES (:owner,:thread,:conv)
+        """), {"owner": owner, "thread": thread, "conv": conv})
+    content = [{"type": "text", "text": "Please consider the reference"},
+               {"type": "document", "source": {"type": "data", "mimeType": "text/plain",
+                                               "value": "UFJJVkFURV9MSUZFQ1lDTEU="}}]
+    payload = {"input": {"threadId": thread, "runId": "original", "messages": [
+        {"id": "q", "role": "user", "content": content},
+    ]}, "execution": {"domain_preconditions": [
+        {"aggregate_type": "ask_conversation", "aggregate_id": str(conv), "expected_revision": 0},
+    ]}}
+    assert (await client.post(f"/platform/v1/threads/{thread}/runs", json=payload,
+                              headers={"Idempotency-Key": "source"})).status_code == 202
+    history = await client.get(base + "/history")
+    assert history.status_code == 200
+    assert history.json()["sources"][0]["count"] == 1
+    assert "UFJJVkFURV9MSUZFQ1lDTEU=" not in history.text and "PRIVATE_LIFECYCLE" not in history.text
+    assert (await client.get(base + "/history", headers={"X-User-Id": str(uuid4())})).status_code == 404
+    body = {"input_run_id": "original"}
+    assert (await client.post(base + "/revoke", json=body)).status_code == 422
+    headers = {"X-Durable-Thread-Generation": generation}
+    busy = await client.post(base + "/revoke", json=body, headers=headers)
+    assert busy.status_code == 409 and busy.json()["code"] == "material_scope_busy"
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        await db.execute(text("""
+            UPDATE agent_runs SET status='completed' WHERE tenant_id=:owner AND run_id='original'
+        """), {"owner": owner})
+        await db.execute(text("""
+            UPDATE agent_thread_domains SET material_source_run_id='original',material_input_run_id='original'
+            WHERE tenant_id=:owner AND thread_id=:thread
+        """), {"owner": owner, "thread": thread})
+    stale = await client.post(base + "/revoke", json=body,
+                              headers={"X-Durable-Thread-Generation": str(uuid4())})
+    assert stale.status_code == 410
+    first = await client.post(base + "/revoke", json=body, headers=headers)
+    assert first.status_code == 200 and first.json() == {
+        "input_run_id": "original", "revoked": True, "source_run_id": None,
+    }
+    assert (await client.post(base + "/revoke", json=body, headers=headers)).json() == first.json()
+    history = (await client.get(base + "/history")).json()
+    assert history["sources"][0]["state"] == "revoked" and not history["sources"][0]["is_current"]
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        assert await db.scalar(text("SELECT count(*) FROM agent_runs WHERE tenant_id=:owner"), {"owner": owner}) == 1
+        assert await db.scalar(text("""
+            SELECT count(*) FROM agent_provider_requests WHERE tenant_id=:owner
+        """), {"owner": owner}) == 0
+        await db.execute(text("DELETE FROM ask_conversations WHERE id=:conv"), {"conv": conv})
+    assert (await client.get(base + "/history")).status_code == 404
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        new_conv = uuid4()
+        await db.execute(text("INSERT INTO ask_conversations(id,user_id) VALUES (:conv,:owner)"),
+                         {"conv": new_conv, "owner": owner})
+        await db.execute(text("""
+            INSERT INTO agent_thread_domains(tenant_id,thread_id,conversation_id) VALUES (:owner,:thread,:conv)
+        """), {"owner": owner, "thread": thread, "conv": new_conv})
+    assert (await client.get(base + "/history")).json()["sources"] == []
+    assert (await client.post(base + "/revoke", json=body, headers=headers)).status_code == 404
+
+
 async def test_observation_never_repeats_import(platform):
     client, owner, factory = platform
     base = "/platform/v1/threads/watch"

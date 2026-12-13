@@ -34,6 +34,8 @@ jobs:
           tests/durable/test_ask_text_materials.py tests/unit/test_ask_text_materials.py
           tests/durable/test_ask_image_materials.py tests/unit/test_ask_image_materials.py
           tests/durable/test_material_scope.py tests/unit/test_material_scope.py tests/unit/test_ask_tool_loop.py
+          tests/durable/test_platform_http.py::test_material_history_and_revocation_are_owner_scoped_and_do_not_start_runs
+          tests/durable/test_runtime_effects.py::test_interrupted_document_cannot_resume_after_revocation_or_reset
           tests/unit/test_designer_scheduling.py tests/unit/test_ask_execution_policy.py
           tests/unit/test_designer_task_plan.py
           tests/unit/test_designer_candidate_search.py tests/durable/test_large_wardrobe_designer.py

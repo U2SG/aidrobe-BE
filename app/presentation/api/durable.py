@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from opentelemetry import trace
 from sqlalchemy import text
 
-from app.application.ask.material_scope import MATERIAL_SCOPE_CAPABILITY
+from app.application.ask.material_scope import MATERIAL_LIFECYCLE_CAPABILITY, MATERIAL_SCOPE_CAPABILITY
 from app.application.ask.materials import (
     DOCX_TEXT_CAPABILITY,
     IMAGE_MATERIAL_CAPABILITY,
@@ -52,7 +52,12 @@ from app.infrastructure.cache.client import get_redis_client
 from app.infrastructure.durable import control, delivery, ledger
 from app.infrastructure.durable.answer_delivery import render_answer_events, render_snapshot_messages
 from app.infrastructure.durable.archive_replay import read_archived_page
-from app.infrastructure.durable.material_scope import load_retained_materials, source_pointer
+from app.infrastructure.durable.material_scope import (
+    load_retained_materials,
+    material_history,
+    revoke_material_input,
+    source_pointer,
+)
 from app.infrastructure.persistence.session import AsyncSessionLocal
 from app.presentation.api.v1.deps import get_current_user
 
@@ -486,8 +491,43 @@ async def retained_material_summary(thread_id: str, owner: Owner) -> dict[str, A
         except MaterialInputError:
             # The exact source identity remains available for explicit clear
             # or replace; no source contents or false claim of availability.
-            return {"source_run_id": pointer[0], "available": False, "count": 0}
-        return retained.public_summary()
+            return {"source_run_id": pointer[0], "input_run_id": pointer[1], "available": False, "count": 0}
+        return {**retained.public_summary(), "input_run_id": retained.input_run_id}
+
+
+@router.get("/platform/v1/aidrobe/threads/{thread_id}/materials/history")
+async def retained_material_history(
+    thread_id: str, owner: Owner, before_run_id: str | None = None,
+) -> dict[str, Any]:
+    settings = get_settings()
+    if not (settings.ENABLE_DURABLE_ASK_TEXT_MATERIALS and settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE):
+        raise Refusal(404, "material_scope_unavailable", "Conversation references unavailable")
+    thread = from_path(thread_id)
+    before = check_id(before_run_id) if before_run_id is not None else None
+    async with AsyncSessionLocal.begin() as db:
+        row = await control.thread_record(db, owner, thread)
+        control.require_home(row["home_region"])
+        return await material_history(db, owner, thread, before=before)
+
+
+@router.post("/platform/v1/aidrobe/threads/{thread_id}/materials/revoke")
+async def revoke_retained_material(thread_id: str, request: Request, owner: Owner) -> dict[str, Any]:
+    settings = get_settings()
+    if not (settings.ENABLE_DURABLE_ASK_TEXT_MATERIALS and settings.ENABLE_DURABLE_ASK_MATERIAL_SCOPE):
+        raise Refusal(404, "material_scope_unavailable", "Conversation references unavailable")
+    thread = from_path(thread_id)
+    data = await body(request)
+    if set(data) != {"input_run_id"} or not isinstance(data["input_run_id"], str):
+        raise Refusal(422, "invalid_request", "An exact original material input Run is required")
+    source = check_id(data["input_run_id"])
+    generation = request.headers.get("x-durable-thread-generation")
+    if generation is None:
+        raise Refusal(422, "invalid_request", "Thread generation required")
+    async with AsyncSessionLocal.begin() as db:
+        row = await control.thread_record(db, owner, thread, lock=True)
+        control.require_generation(row, generation)
+        control.require_home(row["home_region"])
+        return await revoke_material_input(db, owner, thread, source)
 
 
 @router.get("/platform/v1/products/{code}/capabilities")
@@ -510,7 +550,7 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
                 ) + (
                     [MULTI_IMAGE_CAPABILITY] if multi_image_materials_available(get_settings()) else []
                 ) + (
-                    [MATERIAL_SCOPE_CAPABILITY]
+                    [MATERIAL_SCOPE_CAPABILITY, MATERIAL_LIFECYCLE_CAPABILITY]
                     if (get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS
                         and get_settings().ENABLE_DURABLE_ASK_MATERIAL_SCOPE) else []
                 ) if ask_available() else []
