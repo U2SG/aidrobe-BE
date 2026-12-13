@@ -89,8 +89,16 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
     stage = content.get("stage")
     if stage == "materials_prepared":
         count = content.get("count")
-        if set(content) == {"stage", "count"} and type(count) is int and 1 <= count <= 3:
-            return
+        if type(count) is int and 1 <= count <= 3:
+            if set(content) == {"stage", "count"}:
+                return
+            pdf_count, partial = content.get("pdf_text_count"), content.get("pdf_partial_count")
+            if (
+                set(content) == {"stage", "count", "pdf_text_count", "pdf_partial_count"}
+                and type(pdf_count) is int and 1 <= pdf_count <= count
+                and type(partial) is int and 0 <= partial <= pdf_count
+            ):
+                return
     elif stage == "context_prepared":
         count, preferences, history = (
             content.get("count"), content.get("preference_count"), content.get("has_history"),

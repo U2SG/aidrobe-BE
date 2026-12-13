@@ -27,7 +27,7 @@ Agent Room / shared project memory 提案（原 #235）仅为未来架构研究�
 
 ## 当前素材切片：UTF-8 文档
 
-复用当前 Thread 的 AG-UI document/data content part，支持 text/plain、text/markdown、text/csv。材料总量不超过 16 KiB、6000 字符、3 份；需同时有 1–2000 字符用户问题。服务端按材料摘要固定 Run，内容仅留在私有 Run 输入并用于当轮，不进入公开事件、跨轮摘要或长期偏好。历史只保存材料编号、类型、摘要和已准备份数。暂不支持已有 Designer 草稿的素材约束变更；图片、PDF、Word 和独立素材生命周期是后续切片，均不能静默忽略。ENABLE_DURABLE_ASK_TEXT_MATERIALS 默认关闭，由服务端 capability 公告。原有衣橱图片导入不受影响。
+复用当前 Thread 的 AG-UI document/data content part，支持 text/plain、text/markdown、text/csv。材料总量不超过 16 KiB、6000 字符、3 份；需同时有 1–2000 字符用户问题。服务端按材料摘要固定 Run，内容仅留在私有 Run 输入并用于当轮，不进入公开事件、跨轮摘要或长期偏好。历史只保存材料编号、类型、摘要和已准备份数。暂不支持已有 Designer 草稿的素材约束变更；图片、PDF 原件/扫描件及视觉布局、Word 和独立素材生命周期是后续切片，均不能静默忽略。ENABLE_DURABLE_ASK_TEXT_MATERIALS 默认关闭，由服务端 capability 公告。原有衣橱图片导入不受影响。
 
 ## 数据库阻塞修复与验收门槛
 
@@ -35,7 +35,15 @@ Agent Room / shared project memory 提案（原 #235）仅为未来架构研究�
 - Durable Worker 将长决策、短证据（Provider journal / 工具读取 / 实时进度）与原控制连接隔离。每个 Worker 默认新增两个有界连接池（各 4 条、无溢出）；长决策并发不超过决策池容量，排队时不占连接、不提前发出 Provider 请求。部署需按 Worker 副本数核算 PostgreSQL 总连接预算。
 - 证据池 checkout 限时 5 秒、语句 10 秒；两个 Ask 池锁等待默认 5 秒。决策池单语句 30 秒、空闲事务 4 分钟保护。可选实时事件首次故障后停止本轮可选发布，不影响强制 journal 或已提交事实。
 - 已有会话不持有 conversation 行锁跨模型调用；保留 Thread 序列化，首次绑定用会话专属 advisory guard 防止重复付费。提交遵循 User -> conversation 顺序并重新验证 revision。持有 effect 的决策最终获取 User 锁使用 NOWAIT，避免与账户清理形成循环等待；冲突则回滚未提交的决策并按既有 effect_unknown 机制处理，不盲目重发。
-- 仍保留长决策事务以维持现有原子提交、幂等和账本恢复语义；没有声称整个数据库不存在其他正常锁竞争。全量 CI、单连接池压力和账户清理/版本并发回归通过后，才恢复素材开发。
+- 仍保留长决策事务以维持现有原子提交、幂等和账本恢复语义；没有声称整个数据库不存在其他正常锁竞争。上述门槛已在 63d2591 通过（全量 2726 passed / 16 skipped，专项 46/46）；后续保持这些回归门槛。
+
+## PDF 文本来源切片
+
+现有 /v1/style/sources 属于杂志入库及长期风格学习，保持独立，不用于 Ask 临时材料。原生客户端在设备上读取 PDF 文字层（原件 <= 10 MiB、<= 20 页），提交现有 AG-UI document/data 的 UTF-8 文本及 aidrobe_pdf_text 页码覆盖元数据。能力由 aidrobe.ask_pdf_text/1 公告，仍复用 ENABLE_DURABLE_ASK_TEXT_MATERIALS。材料共享原 3 份/16 KiB/6000 字符限制；全无文本、加密、超限文档拒绝，不悄悄截断。服务器只接收客户端提取文本和来源声明，不声称已解析原 PDF、图片布局或 OCR；部分页无文字时标明覆盖不足。保留现有 Run 摘要、重试与记忆隔离，不建新表，不上传原 PDF 到公开衣橱存储。
+
+## 分支收口记录
+
+2026-12-13：Backend 63d2591 全量 2726 passed / 16 skipped，12/12 CI。以精确远端 head 祖先核对为依据，已关闭被 #249 完整吸收的 #234、#236–245、#248（12 个旧 PR），原始远端分支/提交仍保留；不再在这些 PR 开发。#233、#235、#246、#247 独立保留。iOS 仍由 #53 汇总，待其全量 CI。
 
 ## 分支收口约束
 

@@ -77,6 +77,21 @@ def test_public_ask_evidence_rejects_free_text_and_invalid_claims() -> None:
     }})
 
 
+def test_pdf_material_public_evidence_is_bounded_and_never_exposes_document_contents() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/materials_prepared",
+        "activityType": "aidrobe.ask_evidence",
+        "content": {"stage": "materials_prepared", "count": 2, "pdf_text_count": 1, "pdf_partial_count": 1},
+    }
+    authorize_public_event(event)
+    for extra in (
+        {"pdf_text_count": 3}, {"pdf_partial_count": 2}, {"pdf_partial_count": True},
+        {"document_text": "private"}, {"filename": "private.pdf"}, {"text_pages": [1]},
+    ):
+        with pytest.raises(ValueError):
+            authorize_public_event({**event, "content": {**event["content"], **extra}})
+
+
 def test_projection_delta_is_atomic_and_cannot_reopen_a_terminal_commit() -> None:
     state = {"aidrobe": {"item_ids": []}, "com.example.durable": {"projection_version": 1,
              "domain_commit": {"id": "commit", "status": "confirmed", "domain_revisions": []}}}

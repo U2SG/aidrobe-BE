@@ -4,6 +4,7 @@ import base64
 import json
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from temporalio.testing import ActivityEnvironment
@@ -18,7 +19,8 @@ from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.persistence.models.user import User
 
 
-async def test_material_is_used_in_same_run_without_learning_or_public_raw_content(postgres_url, monkeypatch):
+@pytest.mark.parametrize("pdf", [False, True])
+async def test_material_is_used_in_same_run_without_learning_or_public_raw_content(postgres_url, monkeypatch, pdf):
     settings = get_settings()
     for key, value in {
         "ENABLE_ASK_AIDROBE": True, "ENABLE_ASK_STRUCTURED_OUTPUT": True,
@@ -30,12 +32,19 @@ async def test_material_is_used_in_same_run_without_learning_or_public_raw_conte
     owner, thread, run = uuid4(), str(uuid4()), str(uuid4())
     question = "Please use the document to suggest an outfit."
     sentinel = "PRIVATE_DOCUMENT_SENTINEL: dress code is business formal."
+    pdf_source = {"version": 1, "total_pages": 3, "text_pages": [2]}
+    document = {
+        "type": "document", "source": {"type": "data", "mimeType": "text/plain",
+                                      "value": base64.b64encode(sentinel.encode()).decode()},
+        **({"metadata": {"aidrobe_pdf_text": pdf_source}} if pdf else {}),
+    }
     calls = []
 
     class Provider:
         async def ask(self, system_prompt, user_question, *, json_mode=False):
             calls.append((system_prompt, user_question))
             assert sentinel in system_prompt and user_question == question
+            assert ("PDF text provenance is client-reported" in system_prompt) == pdf
             return LlmAnswer(json.dumps({
                 "answer": "Choose formal clothing.", "reply_kind": "general", "referenced_items": [],
                 "stated_preferences": [{"type": "color", "value": "red", "polarity": "positive",
@@ -55,8 +64,7 @@ async def test_material_is_used_in_same_run_without_learning_or_public_raw_conte
                 "threadId": thread, "runId": run, "messages": [{
                     "id": "m", "role": "user", "content": [
                         {"type": "text", "text": question},
-                        {"type": "document", "source": {"type": "data", "mimeType": "text/plain",
-                                                       "value": base64.b64encode(sentinel.encode()).decode()}},
+                        document,
                     ],
                 }],
             }, [], "material-test", register_thread=True)
@@ -74,12 +82,16 @@ async def test_material_is_used_in_same_run_without_learning_or_public_raw_conte
             await set_tenant(db, owner)
             frames = await read_page(db, UUID(ref.tenant_id), thread, 0)
             assert sentinel not in json.dumps([f.payload for f in frames])
-            assert any(f.payload.get("content") == {"stage": "materials_prepared", "count": 1} for f in frames)
+            expected_evidence = {"stage": "materials_prepared", "count": 1}
+            if pdf:
+                expected_evidence.update({"pdf_text_count": 1, "pdf_partial_count": 1})
+            assert any(f.payload.get("content") == expected_evidence for f in frames)
             saved = (await db.execute(text("""
                 SELECT question,context FROM ask_sessions WHERE user_id=:owner
             """), {"owner": owner})).mappings().one()
             assert saved["question"] == question
             assert len(saved["context"]["material_references"]) == 1
+            assert saved["context"]["material_references"][0].get("pdf_text_source") == (pdf_source if pdf else None)
             assert sentinel not in json.dumps(saved["context"])
             assert await db.scalar(text("""
                 SELECT count(*) FROM user_preference_memory WHERE user_id=:owner

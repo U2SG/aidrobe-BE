@@ -10,6 +10,7 @@ from app.application.ask.materials import (
     MaterialInputError,
     ask_text_material_scope,
     current_ask_text_materials,
+    material_preparation_evidence,
     material_prompt,
     material_references,
     read_text_materials,
@@ -70,3 +71,43 @@ def test_invalid_materials_are_rejected_not_silently_discarded(parts):
 def test_document_requires_explicit_user_question():
     with pytest.raises(DomainRejected, match="unsupported_modality"):
         ask_turn_from_input({"messages": [{"role": "user", "content": [document(b"hello")]}]})
+
+def test_client_extracted_pdf_keeps_page_provenance_without_original_binary():
+    raw = "[PDF page 2]\nDress code: dark suit.".encode()
+    part = document(raw)
+    source = {"version": 1, "total_pages": 3, "text_pages": [2]}
+    part["metadata"] = {"aidrobe_pdf_text": source}
+    materials = read_text_materials([part])
+    assert material_references(materials)[0]["pdf_text_source"] == source
+    assert material_preparation_evidence(materials) == {
+        "stage": "materials_prepared", "count": 1, "pdf_text_count": 1, "pdf_partial_count": 1,
+    }
+    prompt = material_prompt(materials)
+    assert "client-reported" in prompt
+    assert "not the original PDF" in prompt
+    assert "Do not claim to have seen missing pages" in prompt
+    assert "Dress code: dark suit." in prompt
+
+
+@pytest.mark.parametrize("source", [
+    None, {}, {"version": 2, "total_pages": 3, "text_pages": [1]},
+    {"version": 1, "total_pages": 21, "text_pages": [1]},
+    {"version": 1, "total_pages": 2, "text_pages": [True]},
+    {"version": 1, "total_pages": 2, "text_pages": [1, 1]},
+    {"version": 1, "total_pages": 2, "text_pages": [2, 1]},
+    {"version": 1, "total_pages": 2, "text_pages": [3]},
+    {"version": 1, "total_pages": 2, "text_pages": []},
+    {"version": 1, "total_pages": 2, "text_pages": [1], "raw": "private"},
+])
+def test_reject_malformed_pdf_text_metadata(source):
+    part = document(b"text")
+    part["metadata"] = {"aidrobe_pdf_text": source}
+    with pytest.raises(MaterialInputError):
+        read_text_materials([part])
+
+
+def test_pdf_metadata_requires_plain_text():
+    part = document(b"text", "text/csv")
+    part["metadata"] = {"aidrobe_pdf_text": {"version": 1, "total_pages": 1, "text_pages": [1]}}
+    with pytest.raises(MaterialInputError):
+        read_text_materials([part])

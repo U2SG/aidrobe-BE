@@ -30,7 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.butler import AskButler, pick_inspiration_outfit
 from app.application.ask.design_types import DesignBrief, StylingConstraints
-from app.application.ask.materials import AskTextMaterial, material_prompt, material_references
+from app.application.ask.materials import (
+    AskTextMaterial,
+    material_preparation_evidence,
+    material_prompt,
+    material_references,
+)
 from app.application.ask.packing_answer import read_saved_packing_answer
 from app.application.ask.purchase_context import (
     PurchaseContinuation,
@@ -1295,9 +1300,7 @@ async def answer_question(
     prompt_question = sanitized_question or question
     if materials and packing_answer is None and not inspiration_only:
         system_prompt += material_prompt(materials)
-        await report_ask_process("aidrobe.ask_evidence", {
-            "stage": "materials_prepared", "count": len(materials),
-        })
+        await report_ask_process("aidrobe.ask_evidence", material_preparation_evidence(materials))
     if packing_answer is None and not inspiration_only:
         await report_ask_process("aidrobe.ask_evidence", {
             "stage": "context_prepared",
