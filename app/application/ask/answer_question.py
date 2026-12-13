@@ -1341,10 +1341,10 @@ async def answer_question(
             material_after_setup = reference_prompt
         else:
             system_prompt += reference_prompt
-        evidence = material_preparation_evidence(materials)
+        prepared_evidence = material_preparation_evidence(materials)
         if material_reused:
-            evidence["reused"] = True
-        await report_ask_process("aidrobe.ask_evidence", evidence)
+            prepared_evidence["reused"] = True
+        await report_ask_process("aidrobe.ask_evidence", prepared_evidence)
     if packing_answer is None and not inspiration_only:
         await report_ask_process("aidrobe.ask_evidence", {
             "stage": "context_prepared",

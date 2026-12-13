@@ -76,7 +76,7 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
             positions = {item["category"]: item["position"] for item in search.content["items"]}
             chosen = [positions["top"], positions["bottom"], positions["shoes"]]
             checked = await execute("validate_outfit", {"positions": chosen})
-            assert checked.content["valid"] is True
+            assert checked.content["valid"] is True, checked.content
             return ToolAskAnswer(
                 text=json.dumps({"answer": "A checked indoor outfit.", "reply_kind": "outfit",
                                  "referenced_items": chosen}),
@@ -104,7 +104,10 @@ async def test_designer_retains_reuses_replaces_and_clears_references_without_pa
 
         async def submit(mode, expected, parts=(), *, target_thread=thread, revision=None):
             run = str(uuid4())
-            question = "保留现有设计条件，核实一套完整的室内通勤搭配。"
+            question = (
+                "请沿用这段设计，把整套穿搭调整得更简洁。"
+                if not prompts else "保留现在这三件衣物，再补充室内通勤的注意事项。"
+            )
             content: Any = question
             if parts:
                 content = [{"type": "text", "text": question}, *parts]
