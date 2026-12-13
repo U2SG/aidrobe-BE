@@ -843,6 +843,7 @@ async def run_ask_tool_loop(
                     checkpoint_message = _checkpoint_assistant_message(message, question, offered_names)
                     checkpoint_status = "tool_calls_pending"
                 if strict_candidate_replay:
+                    assert initial_fingerprint is not None
                     checkpoint_message["candidate_snapshot_sha256"] = initial_fingerprint
                 await record_provider_response_received(
                     identity.request_attempt_id,
