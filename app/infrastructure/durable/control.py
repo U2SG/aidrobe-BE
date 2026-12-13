@@ -16,6 +16,7 @@ from app.application.durable.control import (
     new_id,
     path_id,
 )
+from app.application.ask.materials import has_reference_image, image_materials_available
 from app.application.durable.plugin import DomainRejected, ask_turn_from_input
 from app.config.settings import get_settings
 from app.infrastructure.durable.ledger import PendingEvent, append_batch, set_tenant
@@ -184,7 +185,9 @@ async def accept_tool_receipts(
                     "Aidrobe Ask requires user text and supported, bounded reference materials",
                 ) from exc
             if materials and not get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS:
-                raise Refusal(422, "material_capability_unavailable", "Text reference materials are unavailable")
+                raise Refusal(422, "material_capability_unavailable", "Reference materials are unavailable")
+            if has_reference_image(materials) and not image_materials_available(get_settings()):
+                raise Refusal(422, "material_capability_unavailable", "Image reference analysis is unavailable")
 
     return accepted
 

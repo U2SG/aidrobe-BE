@@ -13,8 +13,9 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 
-from app.application.ask.materials import AskTextMaterial, ask_text_material_scope, material_references
+from app.application.ask.materials import AskImageMaterial, AskMaterial, ask_text_material_scope, material_references
 from app.application.ask.task_plan import DesignerTaskPlan
+from app.application.ask.visual_reference import ReferenceImageObservation
 from app.application.cost_guard import assert_within_quota
 from app.application.durable.answer_delivery import SPAN_BATCH_COUNT, SPAN_CHARS, AnswerSource, AnswerSpan
 from app.application.durable.ask_process import EVIDENCE_ACTIVITY, public_plan_event, public_process_event
@@ -52,7 +53,13 @@ from app.application.ports.llm_context import (
     provider_correlation,
     provider_request_recording,
 )
-from app.bootstrap.container import llm_response_retriever, llm_service, weather_service
+from app.bootstrap.container import (
+    llm_response_retriever,
+    llm_service,
+    vision_rate_limiter,
+    vision_service,
+    weather_service,
+)
 from app.common.exceptions import FriendlyException
 from app.config.settings import get_settings
 from app.infrastructure.durable.answer_delivery import load_committed_answer
@@ -66,6 +73,7 @@ from app.infrastructure.durable.runtime_effects import (
 )
 from app.infrastructure.durable.runtime_nodes import AskNode, read_ask_node, transition_ask_node
 from app.infrastructure.persistence.models.async_job import AsyncJob
+from app.infrastructure.vision.qwen_vision import QwenVision
 
 tracer = trace.get_tracer("aidrobe.durable.runtime", "2.1")
 meter = metrics.get_meter("aidrobe.durable.runtime", "2.1")
@@ -82,7 +90,7 @@ RESPONSE_SCHEMA = {
 KNOWN_ERRORS = {
     "capability_unavailable", "user_text_required", "unsupported_modality", "unsupported_domain_precondition",
     "domain_rejected", "decision_invalid", "effect_unknown", "quota_exhausted", "material_design_scope_unavailable",
-    "principal_inactive", "execution_failed",
+    "principal_inactive", "execution_failed", "material_vision_unavailable", "material_vision_unusable",
     "unsupported_checkpoint", "checkpoint_corrupt", "checkpoint_missing", "idempotency_conflict",
     "node_transition_conflict", "tool_permission_denied", "tool_input_invalid",
     "narrative_provider_error", "narrative_mismatch",
@@ -321,7 +329,7 @@ class RuntimeActivities:
     @staticmethod
     def _args_digest(
         run: RowMapping, question: str, conditions: list[dict[str, Any]],
-        materials: tuple[AskTextMaterial, ...],
+        materials: tuple[AskMaterial, ...],
     ) -> bytes:
         args: list[Any] = [str(run["principal_id"]), question, conditions]
         # Preserve existing text-only reservation hashes across rollout.
@@ -331,7 +339,7 @@ class RuntimeActivities:
 
     async def _inputs(
         self, session: AsyncSession, run: RowMapping, ref: RunRef,
-    ) -> tuple[str, list[dict[str, Any]], tuple[AskTextMaterial, ...]]:
+    ) -> tuple[str, list[dict[str, Any]], tuple[AskMaterial, ...]]:
         if not run["resumed_from_run_id"]:
             question, materials = ask_turn_from_input(run["run_input"])
             return question, run["domain_preconditions"], materials
@@ -370,6 +378,8 @@ class RuntimeActivities:
                 # operator reconciliation as an ambiguous external effect.
                 if exc.status_code == 429 and exc.message == "daily llm_ask quota exhausted":
                     return "quota_exhausted"
+                if exc.status_code == 422 and exc.message == "Reference image has no usable fashion details":
+                    return "material_vision_unusable"
                 # Other legacy use-case failures can happen after a billable
                 # call; their HTTP status alone cannot prove that no effect occurred.
                 return "effect_unknown"
@@ -404,11 +414,44 @@ class RuntimeActivities:
                 await recorder.mark_unavailable(request_attempt_id, error_type=type(exc).__name__)
                 return None
 
+    async def _observe_material_image(
+        self, recorder: DurableProviderRequestRecorder, ref: RunRef, image: AskImageMaterial,
+        *, recovery_only: bool,
+    ) -> tuple[ReferenceImageObservation, int]:
+        # Checkpointed visual facts are replayable without sending the image
+        # to the provider again. No read transaction is open during network I/O.
+        prior = await recorder.load_material_vision(image.sha256)
+        if prior is not None:
+            return prior
+        if recovery_only:
+            raise ToolReplayUnsafe("recovering a text response requires the original image observation")
+        settings = get_settings()
+        if settings.VISION_PROVIDER != "qwen" or not settings.QWEN_API_KEY:
+            raise DomainRejected("material_vision_unavailable")
+        provider = vision_service()
+        if not isinstance(provider, QwenVision):
+            raise DomainRejected("material_vision_unavailable")
+        try:
+            vision_rate_limiter().check(UUID(ref.tenant_id))
+        except FriendlyException as exc:
+            raise DomainRejected("material_vision_unavailable") from exc
+        attempt = uuid4()
+        await recorder.start_material_vision(attempt, image.sha256, settings.QWEN_VISION_MODEL)
+        try:
+            async with asyncio.timeout(min(30, settings.VISION_TIMEOUT_SECONDS + 2)):
+                observation, tokens_used = await provider.analyze_ask_reference(image.jpeg)
+        except Exception as exc:
+            await recorder.failed(attempt, error_type=type(exc).__name__)
+            raise DomainRejected("material_vision_unavailable") from exc
+        await recorder.complete_material_vision(attempt, observation, tokens_used)
+        return observation, tokens_used
+
     async def _decide(self, ref: RunRef) -> str:
         recovery_request: RowMapping | None = None
         recovered_answer: LlmAnswer | None = None
         execution: UUID
         execution_policy: AskExecutionPolicy | None = None
+        recovery_only = False
         async with self.transaction(ref, factory=self.decision_factory) as session:
             run = await _run(session, ref)
             if run["status"] in TERMINAL or run["status"] == "cancel_requested":
@@ -425,6 +468,7 @@ class RuntimeActivities:
             if existing["status"] == "completed":
                 return "committed"
             if existing["status"] != "reserved":
+                recovery_only = True
                 if existing["status"] != "in_flight":
                     return "effect_unknown"
                 current = await _run(session, ref, lock=True)
@@ -535,7 +579,10 @@ class RuntimeActivities:
                 observe_ask_process(lambda kind, content: self._publish_ask_observation(ref, kind, content)),
                 ask_tool_read_scope(self.evidence_factory),
                 ask_execution_policy(execution_policy),
-                ask_text_material_scope(materials),
+                ask_text_material_scope(
+                    materials,
+                    lambda image: self._observe_material_image(recorder, ref, image, recovery_only=recovery_only),
+                ),
             ):
                 try:
                     async with session.begin_nested():

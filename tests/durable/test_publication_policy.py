@@ -77,6 +77,22 @@ def test_public_ask_evidence_rejects_free_text_and_invalid_claims() -> None:
     }})
 
 
+def test_reference_image_observation_is_bounded_and_cannot_claim_unread_garments() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/image_observed",
+        "activityType": "aidrobe.ask_evidence",
+        "content": {"stage": "image_observed", "usable": True, "garment_count": 2,
+                    "categories": ["outerwear", "bottom"], "palette": ["navy"], "styles": ["classic"]},
+    }
+    authorize_public_event(event)
+    for extra in (
+        {"usable": False}, {"garment_count": 1}, {"garment_count": True},
+        {"palette": ["private"]}, {"styles": ["private"]}, {"text": "private"},
+    ):
+        with pytest.raises(ValueError):
+            authorize_public_event({**event, "content": {**event["content"], **extra}})
+
+
 def test_pdf_material_public_evidence_is_bounded_and_never_exposes_document_contents() -> None:
     event = {
         "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/materials_prepared",

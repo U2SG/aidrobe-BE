@@ -13,10 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.answer_question import answer_question, build_item_ref_snapshots
 from app.application.ask.materials import (
-    AskTextMaterial,
+    AskMaterial,
     MaterialInputError,
     current_ask_text_materials,
-    read_text_materials,
+    read_ask_materials,
 )
 from app.application.ask.styling import StylingRevisionConflict
 from app.application.durable.answer_delivery import AnswerSource
@@ -50,13 +50,13 @@ def digest(value: object) -> bytes:
     return hashlib.sha256(encoded(value).encode()).digest()
 
 
-def ask_turn_from_input(run_input: dict[str, Any]) -> tuple[str, tuple[AskTextMaterial, ...]]:
+def ask_turn_from_input(run_input: dict[str, Any]) -> tuple[str, tuple[AskMaterial, ...]]:
     messages = run_input.get("messages", [])
     if not messages or messages[-1].get("role") != "user":
         raise DomainRejected("user_text_required")
     content = messages[-1].get("content")
     try:
-        materials = read_text_materials(content)
+        materials = read_ask_materials(content)
     except MaterialInputError as exc:
         raise DomainRejected("unsupported_modality") from exc
     question = content

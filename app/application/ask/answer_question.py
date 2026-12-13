@@ -31,10 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.ask.butler import AskButler, pick_inspiration_outfit
 from app.application.ask.design_types import DesignBrief, StylingConstraints
 from app.application.ask.materials import (
+    REFERENCE_VISION_TOKEN_BUDGET,
+    AskMaterial,
     AskTextMaterial,
+    has_reference_image,
     material_preparation_evidence,
     material_prompt,
     material_references,
+    observe_reference_image,
 )
 from app.application.ask.packing_answer import read_saved_packing_answer
 from app.application.ask.purchase_context import (
@@ -45,6 +49,7 @@ from app.application.ask.purchase_context import (
     validate_purchase_continuation,
 )
 from app.application.ask.styling import StylingRevisionConflict, StylingService, conflict, fingerprint, lock_request
+from app.application.ask.visual_reference import ReferenceImageObservation
 from app.application.ask.wardrobe_context import (
     WardrobeContext,
     build_wardrobe_context,
@@ -852,7 +857,7 @@ async def answer_question(
     constraints: StylingConstraints | None = None,
     inspiration_id: uuid.UUID | None = None,
     inspiration_only: bool = False,
-    materials: tuple[AskTextMaterial, ...] = (),
+    materials: tuple[AskMaterial, ...] = (),
     durable_commit: bool = False,
 ) -> AskResult:
     turn_started_at = datetime.now(UTC)
@@ -1140,9 +1145,13 @@ async def answer_question(
     # reservation honest as the prompt grows. DB-aggregate path (no
     # redis_client) so tests are deterministic; no-op when ENABLE_COST_GUARD off.
     if packing_answer is None and not inspiration_only:
-        projected_tokens = _project_tokens(len(items)) + sum(item.byte_count for item in materials)
+        projected_tokens = _project_tokens(len(items)) + sum(
+            item.byte_count for item in materials if isinstance(item, AskTextMaterial)
+        )
         if tooling:
             projected_tokens = max(projected_tokens, settings.ASK_TOOL_MAX_TOTAL_TOKENS)
+        if has_reference_image(materials):
+            projected_tokens += REFERENCE_VISION_TOKEN_BUDGET
         await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=projected_tokens)
 
     structured = settings.ENABLE_ASK_STRUCTURED_OUTPUT
@@ -1298,8 +1307,24 @@ async def answer_question(
                 "Do not claim to have checked the photo; continue from the current outfit and explicit conditions."
             )
     prompt_question = sanitized_question or question
+    image_observation: ReferenceImageObservation | None = None
+    material_vision_tokens = 0
     if materials and packing_answer is None and not inspiration_only:
-        system_prompt += material_prompt(materials)
+        image_observation, material_vision_tokens = await observe_reference_image(materials)
+        if image_observation is not None:
+            await report_ask_process("aidrobe.ask_evidence", {
+                "stage": "image_observed",
+                "usable": image_observation.usable,
+                "garment_count": len(image_observation.garments) if image_observation.usable else 0,
+                "categories": sorted({g.category for g in image_observation.garments}) if image_observation.usable else [],
+                "palette": image_observation.palette if image_observation.usable else [],
+                "styles": image_observation.styles if image_observation.usable else [],
+            })
+            if not image_observation.usable:
+                # Refuse rather than let the language model pretend to see an
+                # unrelated, cropped or unrecognizable photo.
+                raise FriendlyException(error_codes.VALIDATION_ERROR, "Reference image has no usable fashion details", 422)
+        system_prompt += material_prompt(materials, image_observation)
         await report_ask_process("aidrobe.ask_evidence", material_preparation_evidence(materials))
     if packing_answer is None and not inspiration_only:
         await report_ask_process("aidrobe.ask_evidence", {
@@ -1507,7 +1532,7 @@ async def answer_question(
     weather_summaries = list(dict.fromkeys(tool.summary for tool in used_tools if tool.tool == "get_weather"))
     if weather_summaries:
         answer_text = "\n".join([*weather_summaries, "", answer_text])
-    tokens_used = answer.tokens_used + loop_tokens
+    tokens_used = answer.tokens_used + loop_tokens + material_vision_tokens
     heuristic_constraints = _heuristic_constraints(
         question=sanitized_question,
         context=context,

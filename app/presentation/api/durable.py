@@ -12,7 +12,12 @@ from fastapi.staticfiles import StaticFiles
 from opentelemetry import trace
 from sqlalchemy import text
 
-from app.application.ask.materials import PDF_TEXT_CAPABILITY, TEXT_MATERIAL_CAPABILITY
+from app.application.ask.materials import (
+    IMAGE_MATERIAL_CAPABILITY,
+    PDF_TEXT_CAPABILITY,
+    TEXT_MATERIAL_CAPABILITY,
+    image_materials_available,
+)
 from app.application.durable.answer_delivery import CAPABILITY, READER_CAPABILITY, SPAN_BATCH_COUNT, is_answer_span
 from app.application.durable.control import (
     CONTRACTS,
@@ -473,6 +478,8 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
                 ) + (
                     [TEXT_MATERIAL_CAPABILITY, PDF_TEXT_CAPABILITY]
                     if get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS else []
+                ) + (
+                    [IMAGE_MATERIAL_CAPABILITY] if image_materials_available(get_settings()) else []
                 ) if ask_available() else []
             )}
 

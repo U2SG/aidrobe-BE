@@ -6,11 +6,14 @@ from typing import Any, cast
 
 import httpx
 
+from app.application.ask.visual_reference import ReferenceImageObservation, reference_image_prompt
 from app.application.ports.vision import StyleAnalysis, VisionResult
 from app.common.garment_materials import GARMENT_MATERIALS
 from app.common.locale import DEFAULT_LOCALE, resolve_locale
 from app.config.settings import Settings
 from app.infrastructure.llm.qwen_llm import _thinking_off
+from app.infrastructure.llm.request_context import provider_request_identity
+from app.infrastructure.llm.tool_loop import _extract_total_tokens
 from app.infrastructure.storage.source_image import image_data_uri, load_source_bytes
 
 # Human-readable language names per locale for the prompt instruction. zh-CN
@@ -374,10 +377,29 @@ class QwenVision:
             "minor_differences": _review_notes(result.get("minor_differences")),
         }
 
+    async def analyze_ask_reference(self, jpeg: bytes) -> tuple[ReferenceImageObservation, int]:
+        """One real, bounded vision request over metadata-stripped image bytes."""
+        response = await self._request_json(
+            image_data_uri(jpeg), reference_image_prompt(), temperature=0, max_tokens=900,
+            correlation=True,
+        )
+        content = response["choices"][0]["message"]["content"]
+        observation = ReferenceImageObservation.model_validate_json(self._strip_json_fence(content))
+        return observation, _extract_total_tokens(response)
+
     async def _request_content(
         self, image_url: str, prompt: str, *reference_urls: str, source_key: str | None = None,
         temperature: float | None = None,
     ) -> str:
+        response = await self._request_json(
+            image_url, prompt, *reference_urls, source_key=source_key, temperature=temperature,
+        )
+        return str(response["choices"][0]["message"]["content"])
+
+    async def _request_json(
+        self, image_url: str, prompt: str, *reference_urls: str, source_key: str | None = None,
+        temperature: float | None = None, max_tokens: int | None = None, correlation: bool = False,
+    ) -> dict[str, Any]:
         # Inline private wardrobe images instead of exposing signed URLs to the
         # third-party vision provider.
         image_payload_url = await self._to_data_uri(image_url, source_key)
@@ -401,10 +423,14 @@ class QwenVision:
         }
         if temperature is not None:
             payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         headers = {
             "Authorization": f"Bearer {self.settings.QWEN_API_KEY}",
             "Content-Type": "application/json",
         }
+        if correlation:
+            headers.update(provider_request_identity("qwen", self.settings.QWEN_VISION_BASE_URL).headers)
         async with httpx.AsyncClient(timeout=self.settings.VISION_TIMEOUT_SECONDS) as client:
             response = await client.post(
                 self.settings.QWEN_VISION_BASE_URL,
@@ -412,7 +438,7 @@ class QwenVision:
                 json=payload,
             )
             response.raise_for_status()
-        return str(response.json()["choices"][0]["message"]["content"])
+        return cast(dict[str, Any], response.json())
 
     async def _to_data_uri(self, image_url: str, source_key: str | None = None) -> str:
         # Already inlined (e.g. a caller passed a data URI) — pass through.

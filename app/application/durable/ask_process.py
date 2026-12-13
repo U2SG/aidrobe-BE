@@ -9,6 +9,7 @@ from app.application.ask.outfit_comparison import (
     COMPARISON_SLOTS,
 )
 from app.application.ask.task_plan import DesignerTaskPlan
+from app.application.ask.visual_reference import REFERENCE_CATEGORIES, REFERENCE_COLORS, REFERENCE_STYLES
 
 PLAN_ACTIVITY = "aidrobe.ask_plan"
 EVIDENCE_ACTIVITY = "aidrobe.ask_evidence"
@@ -90,15 +91,34 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
     if stage == "materials_prepared":
         count = content.get("count")
         if type(count) is int and 1 <= count <= 3:
-            if set(content) == {"stage", "count"}:
-                return
-            pdf_count, partial = content.get("pdf_text_count"), content.get("pdf_partial_count")
+            allowed = {"stage", "count", "pdf_text_count", "pdf_partial_count", "image_count"}
+            pdf_count, partial = content.get("pdf_text_count", 0), content.get("pdf_partial_count", 0)
+            image_count = content.get("image_count", 0)
             if (
-                set(content) == {"stage", "count", "pdf_text_count", "pdf_partial_count"}
-                and type(pdf_count) is int and 1 <= pdf_count <= count
+                set(content) <= allowed
+                and ("pdf_text_count" in content) == ("pdf_partial_count" in content)
+                and type(pdf_count) is int and 0 <= pdf_count <= count
+                and ("pdf_text_count" not in content or pdf_count > 0)
                 and type(partial) is int and 0 <= partial <= pdf_count
+                and type(image_count) is int and image_count in (0, 1)
+                and ("image_count" not in content or image_count == 1)
+                and pdf_count + image_count <= count
             ):
                 return
+    elif stage == "image_observed":
+        usable, count = content.get("usable"), content.get("garment_count")
+        if (
+            set(content) == {"stage", "usable", "garment_count", "categories", "palette", "styles"}
+            and type(usable) is bool and type(count) is int and 0 <= count <= 8
+            and _valid_codes(content["categories"], REFERENCE_CATEGORIES)
+            and _valid_codes(content["palette"], REFERENCE_COLORS) and len(content["palette"]) <= 5
+            and _valid_codes(content["styles"], REFERENCE_STYLES) and len(content["styles"]) <= 5
+            and ((usable and count > 0 and 1 <= len(content["categories"]) <= count)
+                 or (not usable and count == 0 and not any(
+                     content[key] for key in ("categories", "palette", "styles")
+                 )))
+        ):
+            return
     elif stage == "context_prepared":
         count, preferences, history = (
             content.get("count"), content.get("preference_count"), content.get("has_history"),

@@ -9,8 +9,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.ask.task_plan import DesignerTaskPlan
+from app.application.ask.visual_reference import ReferenceImageObservation
 from app.application.durable.runtime import RunRef
-from app.application.ports.llm_context import ProviderRequestRecorder
+from app.application.ports.llm_context import ProviderRequestRecorder, ToolReplayUnsafe
 from app.infrastructure.durable.ledger import canonical_bytes, set_tenant
 
 
@@ -111,6 +112,80 @@ class DurableProviderRequestRecorder(ProviderRequestRecorder):
             })
             if stored != plan_sha256:
                 raise RuntimeError("a different Designer task plan is already pinned to this Run")
+
+    async def load_material_vision(self, sha256: str) -> tuple[ReferenceImageObservation, int] | None:
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            row = (await session.execute(text("""
+                SELECT status,material_sha256,material_observation,material_observation_sha256,tokens_used
+                FROM agent_provider_requests
+                WHERE tenant_id=:tenant AND run_id=:run AND tool_execution_id=:execution
+                  AND operation='material_vision'
+            """), {
+                "tenant": self.tenant_id, "run": self.run_id, "execution": self.execution_id,
+            })).mappings().one_or_none()
+        if row is None:
+            return None
+        payload = row["material_observation"]
+        if (
+            row["material_sha256"] != bytes.fromhex(sha256)
+            or row["status"] not in {"response_received", "consumed"}
+            or not isinstance(payload, dict)
+            or row["material_observation_sha256"] != hashlib.sha256(canonical_bytes(payload)).digest()
+        ):
+            # An ambiguous dispatch is never repeated, even if a later activity
+            # can otherwise recover a text tool round.
+            raise ToolReplayUnsafe("reference image observation unavailable or inconsistent")
+        try:
+            return ReferenceImageObservation.model_validate(payload), int(row["tokens_used"])
+        except (ValueError, TypeError) as exc:
+            raise ToolReplayUnsafe("reference image checkpoint invalid") from exc
+
+    async def start_material_vision(self, attempt: UUID, sha256: str, model: str) -> None:
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            inserted = await session.scalar(text("""
+                INSERT INTO agent_provider_requests(
+                    tenant_id,request_attempt_id,run_id,tool_execution_id,provider,model,
+                    operation,status,material_sha256
+                )
+                SELECT :tenant,:attempt,:run,:execution,'qwen',:model,
+                       'material_vision','dispatching',:sha
+                FROM agent_tool_executions e
+                WHERE e.tenant_id=:tenant AND e.tool_execution_id=:execution AND e.run_id=:run
+                  AND e.product_code='aidrobe' AND e.tool_name='aidrobe.ask' AND e.status='in_flight'
+                ON CONFLICT DO NOTHING RETURNING request_attempt_id
+            """), {
+                "tenant": self.tenant_id, "attempt": attempt, "run": self.run_id,
+                "execution": self.execution_id, "model": model, "sha": bytes.fromhex(sha256),
+            })
+            if inserted != attempt:
+                raise ToolReplayUnsafe("reference image request already reserved or retired")
+
+    async def complete_material_vision(
+        self, attempt: UUID, observation: ReferenceImageObservation, tokens_used: int,
+    ) -> None:
+        payload = observation.model_dump(mode="json")
+        data = canonical_bytes(payload)
+        if len(data) > 8192:
+            raise ValueError("material observation too large")
+        async with self.factory.begin() as session:
+            await set_tenant(session, self.tenant_id)
+            updated = await session.scalar(text("""
+                UPDATE agent_provider_requests SET status='response_received',
+                    material_observation=CAST(:payload AS jsonb),material_observation_sha256=:sha,
+                    tokens_used=:tokens,http_status=200,response_received_at=now()
+                WHERE tenant_id=:tenant AND request_attempt_id=:attempt
+                  AND run_id=:run AND tool_execution_id=:execution
+                  AND operation='material_vision' AND status='dispatching'
+                RETURNING request_attempt_id
+            """), {
+                "tenant": self.tenant_id, "attempt": attempt, "run": self.run_id,
+                "execution": self.execution_id, "payload": data.decode("utf-8"),
+                "sha": hashlib.sha256(data).digest(), "tokens": max(0, tokens_used),
+            })
+            if updated != attempt:
+                raise ToolReplayUnsafe("reference image response could not be checkpointed")
 
     async def started(
         self, request_attempt_id: UUID, *, provider: str, model: str, operation: str,

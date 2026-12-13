@@ -4,7 +4,7 @@
 
 - Backend: `feat/ask-thinking-process`，worktree `.claude/worktrees/ask-thinking-process`
 - iOS: `feat/ask-execution-details`，worktree `.worktrees/ask-execution-details`
-- Backend 当前迁移：0074_memory_correction_semantics（后续以本分支 Alembic head 为准）。
+- Backend 当前迁移：0075_ask_material_vision（后续以本分支 Alembic head 为准）。
 - Native iOS 优先；不切换旧 Ask UI、Android 或 Web；不改生产数据。
 
 ## 已整合，不再重复实现
@@ -40,6 +40,14 @@ Agent Room / shared project memory 提案（原 #235）仅为未来架构研究�
 ## PDF 文本来源切片
 
 现有 /v1/style/sources 属于杂志入库及长期风格学习，保持独立，不用于 Ask 临时材料。原生客户端在设备上读取 PDF 文字层（原件 <= 10 MiB、<= 20 页），提交现有 AG-UI document/data 的 UTF-8 文本及 aidrobe_pdf_text 页码覆盖元数据。能力由 aidrobe.ask_pdf_text/1 公告，仍复用 ENABLE_DURABLE_ASK_TEXT_MATERIALS。材料共享原 3 份/16 KiB/6000 字符限制；全无文本、加密、超限文档拒绝，不悄悄截断。服务器只接收客户端提取文本和来源声明，不声称已解析原 PDF、图片布局或 OCR；部分页无文字时标明覆盖不足。保留现有 Run 摘要、重试与记忆隔离，不建新表，不上传原 PDF 到公开衣橱存储。
+
+## 图片参考切片
+
+普通 Ask 同轮最多 1 张参考图与文档合计 3 份。JPEG/PNG 入参 <=96 KiB、边长 <=1024 px；iOS 在本机转换为限量 JPEG，服务器验证实际格式/尺寸并去元数据，拒绝 URL/provider file 及伪造图片，不访问外部存储。保留 256 KiB Run 请求上限。只在 ENABLE_DURABLE_ASK_TEXT_MATERIALS + ENABLE_DURABLE_ASK_IMAGE_MATERIALS 且真实 Qwen Vision 可用时公告 aidrobe.ask_image_materials/1。默认关闭。
+
+复用 QwenVision 请求路径，单次真实图片观察，有限类别/服饰类型/颜色/轮廓/图案/风格/正式程度；不读图片中的文字，不推断身份、人体尺寸、品牌、价格或面料成分。已有 Provider journal 增加 material_vision 独立操作与摘要校验（0075），按原 Run/effect 锁固定一次；有可靠文字回复恢复证据时复用原图片观察，不再次付费；仅视觉完成而后续文字请求未确认的崩溃仍安全失败，不自动重复发起 Ask。独立短证据事务，保留之前数据库容量和锁保护。成功回复计入视觉 tokens，失败的已知 Provider 请求保留执行账本；当前沿用已有成本聚合语义。
+
+图片只作当前临时参考，不导入衣橱或自动写入长期偏好；公开 AG-UI 只展示有界视觉观察与已准备份数，不暴露原始照片、内部推理或私有文件名。不能辨认服饰时拒绝，不把无法读取当成功。已有 Designer 草稿约束、扫描件 OCR、Word、多图联合比较仍未交付。
 
 ## 分支收口记录
 
