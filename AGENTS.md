@@ -13,3 +13,7 @@ When the user types `/graphify`, invoke the Skill tool with `skill: "graphify"` 
 - Tests and checks run only in GitHub CI; do not run pytest, ruff, mypy, builds, or migration round-trips locally unless the user explicitly overrides this preference.
 - `X-User-Id` is a development-only authentication shortcut. Production mode must reject it until real auth is implemented.
 - Before handoff after backend changes, ensure GitHub CI covers `uv run pytest -q`, `uv run ruff check .`, `uv run mypy app`, and an Alembic upgrade/downgrade/upgrade cycle when migrations change; report CI status without substituting local runs.
+
+## Current Agent / AG UI development
+
+For Agent, Designer, memory and Ask execution work, follow `docs/AGENT-DEVELOPMENT-CURRENT.md` as the only active development-line entry point. Historical branch names and previous plans are provenance, not alternate backlogs.
