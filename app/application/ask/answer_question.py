@@ -1316,14 +1316,17 @@ async def answer_question(
                 "stage": "image_observed",
                 "usable": image_observation.usable,
                 "garment_count": len(image_observation.garments) if image_observation.usable else 0,
-                "categories": sorted({g.category for g in image_observation.garments}) if image_observation.usable else [],
+                "categories": (sorted({g.category for g in image_observation.garments})
+                               if image_observation.usable else []),
                 "palette": image_observation.palette if image_observation.usable else [],
                 "styles": image_observation.styles if image_observation.usable else [],
             })
             if not image_observation.usable:
                 # Refuse rather than let the language model pretend to see an
                 # unrelated, cropped or unrecognizable photo.
-                raise FriendlyException(error_codes.VALIDATION_ERROR, "Reference image has no usable fashion details", 422)
+                raise FriendlyException(
+                    error_codes.VALIDATION_ERROR, "Reference image has no usable fashion details", 422,
+                )
         system_prompt += material_prompt(materials, image_observation)
         await report_ask_process("aidrobe.ask_evidence", material_preparation_evidence(materials))
     if packing_answer is None and not inspiration_only:

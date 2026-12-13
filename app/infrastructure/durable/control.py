@@ -7,6 +7,7 @@ from jsonschema import Draft202012Validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ask.materials import has_reference_image, image_materials_available
 from app.application.durable.control import (
     TERMINAL,
     Refusal,
@@ -16,7 +17,6 @@ from app.application.durable.control import (
     new_id,
     path_id,
 )
-from app.application.ask.materials import has_reference_image, image_materials_available
 from app.application.durable.plugin import DomainRejected, ask_turn_from_input
 from app.config.settings import get_settings
 from app.infrastructure.durable.ledger import PendingEvent, append_batch, set_tenant
