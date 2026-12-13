@@ -153,16 +153,19 @@ def _checkpoint_assistant_message(
         if not isinstance(arguments, dict):
             stored_call["replay_error"] = "invalid_arguments"
         elif name == "update_design_brief":
-            evidence = arguments.get("evidence_text")
-            start = question.find(evidence) if isinstance(evidence, str) and evidence else -1
-            if not isinstance(evidence, str) or not evidence or start < 0:
-                stored_call["replay_error"] = "evidence_quote_unrecoverable"
-            else:
-                arguments.pop("evidence_text", None)
+            evidence = arguments.pop("evidence_text", None)
+            if evidence is None:
+                # The current user message is authoritative when the quote is omitted.
+                stored_call["function"]["arguments"] = json.dumps(
+                    arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+                )
+            elif isinstance(evidence, str) and evidence and (start := question.find(evidence)) >= 0:
                 stored_call["evidence_span"] = [start, start + len(evidence)]
                 stored_call["function"]["arguments"] = json.dumps(
                     arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
                 )
+            else:
+                stored_call["replay_error"] = "evidence_quote_unrecoverable"
         else:
             stored_call["function"]["arguments"] = json.dumps(
                 arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
@@ -199,8 +202,8 @@ def _restore_tool_call(call: dict[str, Any], question: str) -> tuple[str, dict[s
     if not isinstance(arguments, dict):
         raise ToolReplayUnsafe("checkpointed tool arguments are not an object")
     span = call.get("evidence_span")
-    if name == "update_design_brief" and span is None:
-        raise ToolReplayUnsafe("checkpointed design brief is missing its evidence span")
+    if name == "update_design_brief" and "evidence_text" in arguments:
+        raise ToolReplayUnsafe("checkpointed design brief contains an untrusted raw evidence quote")
     if span is not None:
         if name != "update_design_brief" or (
             not isinstance(span, list) or len(span) != 2 or type(span[0]) is not int

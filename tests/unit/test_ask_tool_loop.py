@@ -18,7 +18,7 @@ from app.application.ports.llm_context import (
 )
 from app.config.settings import Settings
 from app.infrastructure.llm.qwen_llm import QwenLlm
-from app.infrastructure.llm.tool_loop import _extract_usage
+from app.infrastructure.llm.tool_loop import _checkpoint_assistant_message, _extract_usage, _restore_tool_call
 
 WEATHER = ToolSpec(
     name="get_weather",
@@ -855,3 +855,20 @@ async def test_final_response_checkpoint_regenerates_one_bounded_answer_after_cr
     assert answer.text == "recovered final answer"
     assert answer.tokens_used == 70 and answer.rounds == 2
     assert "Finish the answer using the existing evidence" in seen[1]["messages"][0]["content"]
+
+@pytest.mark.parametrize("args", [{"goal": "commute"}, {"goal": "commute", "evidence_text": None}])
+def test_optional_design_evidence_round_trips_without_raw_quote(args: dict[str, Any]) -> None:
+    checkpoint = _checkpoint_assistant_message(
+        {"tool_calls": [_call("update_design_brief", args)]}, "please dress for work", {"update_design_brief"},
+    )
+    call = checkpoint["tool_calls"][0]
+    assert "evidence_span" not in call and "replay_error" not in call
+    assert _restore_tool_call(call, "please dress for work") == (
+        "update_design_brief", {"goal": "commute"}, None,
+    )
+
+
+def test_restore_design_evidence_refuses_raw_quote() -> None:
+    call = _call("update_design_brief", {"goal": "commute", "evidence_text": "untrusted text"})
+    with pytest.raises(ToolReplayUnsafe, match="untrusted raw evidence"):
+        _restore_tool_call(call, "untrusted text")
