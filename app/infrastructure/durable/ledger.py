@@ -98,7 +98,7 @@ async def append_batch(
 ) -> list[int]:
     if not 0 < len(events) <= MAX_BATCH_COUNT:
         raise ValueError("invalid event batch size")
-    batch = []
+    batch: list[dict[str, Any]] = []
     internal_spans: list[AnswerSpan] = []
     for event in events:
         payload = validate_event(event.payload)
@@ -115,6 +115,24 @@ async def append_batch(
         digest = hashlib.sha256(canonical_bytes(payload)).hexdigest()
         batch.append({"run_id": event.run_id, "payload": payload, "digest": digest,
                       "commit_id": str(event.domain_commit_id) if event.domain_commit_id else None})
+    for index, entry in enumerate(batch):
+        payload = entry["payload"]
+        if (
+            payload.get("activityType") == "aidrobe.ask_evidence"
+            and payload.get("content", {}).get("stage") == "selected_comparison"
+        ):
+            previous = batch[index - 1] if index else None
+            if (
+                previous is None or previous["payload"]["type"] != "STATE_SNAPSHOT"
+                or entry["commit_id"] is None or entry["commit_id"] != previous["commit_id"]
+                or entry["run_id"] != previous["run_id"]
+                or payload["messageId"] != f'{entry["run_id"]}/activity/selected_comparison'
+            ):
+                raise ValueError("selected comparison requires its confirmed answer state in the same batch")
+            snapshot = previous["payload"].get("snapshot", {})
+            aidrobe = snapshot.get("aidrobe", {}) if isinstance(snapshot, dict) else {}
+            if not isinstance(aidrobe, dict) or not aidrobe.get("item_ids"):
+                raise ValueError("selected comparison requires a nonempty committed outfit")
     encoded = canonical_bytes(batch)
     if len(encoded) > MAX_BATCH_BYTES:
         raise ValueError("event batch exceeds byte limit")

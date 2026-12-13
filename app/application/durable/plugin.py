@@ -75,6 +75,7 @@ class VerifiedDecision:
     domain_commit_status: DomainCommitStatus
     item_attributes: dict[str, tuple[str, str]] = field(default_factory=dict)
     answer_source: AnswerSource | None = None
+    selected_comparison: dict[str, Any] | None = None
 
 
 class AgentDomainPlugin(Protocol):
@@ -217,7 +218,8 @@ class AidrobePlugin:
         return VerifiedDecision(str(result.ask_session_id), [str(card.item_id) for card in cards], [
             {"aggregate_type": "ask_conversation", "aggregate_id": str(result.conversation_id), "revision": revision},
             {"aggregate_type": "ask_session", "aggregate_id": str(result.ask_session_id), "revision": 1},
-        ], result.effective_locale, result.tokens_used, uuid4(), DomainCommitStatus.CONFIRMED, attributes, source)
+        ], result.effective_locale, result.tokens_used, uuid4(), DomainCommitStatus.CONFIRMED, attributes, source,
+            selected_comparison=result.selected_comparison)
 
 
 def grounded_text(item_count: int, locale: str) -> str:

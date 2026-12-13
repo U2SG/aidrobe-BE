@@ -8,8 +8,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from temporalio.testing import ActivityEnvironment
 
+from app.application.ask.task_plan import DesignerTaskPlan
+from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
 from app.application.durable.plugin import AidrobePlugin, DomainCommitStatus, VerifiedDecision, digest
 from app.application.durable.runtime import RunRef
+from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer
 from app.application.ports.llm_context import (
     AskExecutionPolicy,
@@ -27,6 +30,7 @@ from app.application.ports.llm_context import (
 )
 from app.application.users.durable_data import erase_durable_data
 from app.config.settings import Settings, get_settings
+from app.infrastructure.durable.ledger import read_page
 from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
 from app.infrastructure.durable.runtime_effects import pin_ask_execution_policy, reserve_ask_execution
@@ -581,6 +585,24 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
             self.plan_was_missing_before_pin = self.reloaded_plan is None
             assert self.plan_was_missing_before_pin
             await record_designer_task_plan(self.expected_plan)
+            await report_ask_process(PLAN_ACTIVITY, public_plan_content(
+                DesignerTaskPlan.model_validate(self.expected_plan), committed=False,
+            ))
+            fact = {"stage": "wardrobe_search", "count": 3, "filters": ["category"], "category": "top"}
+            await report_ask_process(EVIDENCE_ACTIVITY, fact)
+            await report_ask_process(EVIDENCE_ACTIVITY, fact)
+            await report_ask_process(EVIDENCE_ACTIVITY, {**fact, "category": "shoes", "count": 1})
+            # Independent public ledger transaction must be visible before
+            # the enclosing business decision can commit.
+            async with factory.begin() as evidence_session:
+                live_frames = await read_page(evidence_session, principal_id, ref.thread_id, 0)
+            evidence = [f.payload for f in live_frames if f.payload.get("activityType") == EVIDENCE_ACTIVITY]
+            assert len(evidence) == 2
+            assert [f["content"]["category"] for f in evidence] == ["top", "shoes"]
+            assert len({f["messageId"] for f in evidence}) == 2
+            assert any(
+                f.payload.get("content", {}).get("stage") == "scope_planned" for f in live_frames
+            )
             self.reloaded_plan = await load_designer_task_plan()
             assert self.reloaded_plan == self.expected_plan
             conflicting_plan = {**self.expected_plan, "target_slots": ["shoes", "top"]}
@@ -716,6 +738,13 @@ async def test_durable_activity_reenters_pinned_provider_for_complete_tool_round
                 "tenant": UUID(ref.tenant_id), "run": ref.run_id,
                 "execution": effect["tool_execution_id"],
             })
+            frames = await read_page(session, UUID(ref.tenant_id), ref.thread_id, 0)
+        public_scope = [f.payload for f in frames if f.payload.get("activityType") == "aidrobe.ask_plan"]
+        assert [event["content"]["stage"] for event in public_scope] == ["scope_planned", "scope_committed"]
+        assert public_scope[1]["content"] == {
+            "stage": "scope_committed", "mode": "local_adjustment", "target_slots": ["shoes"],
+            "preserved_slots": [], "locked_slots": [],
+        }
         assert status == "consumed"
         assert stored_plan["mode"] == "local_adjustment"
         assert stored_plan["target_slots"] == ["shoes"]

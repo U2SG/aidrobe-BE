@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -14,12 +15,16 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import Select, func, nulls_last, or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
+from app.application.ask.outfit_comparison import OutfitEvidence, compare_outfit_evidence, outfit_evidence
 from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
 from app.application.ask.tools import AskTool, ToolRegistry
+from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
 from app.application.llm_prompts.self_critique import negative_preference_violations
+from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
     ToolReplayUnsafe,
@@ -143,6 +148,10 @@ def _search_cache_key(raw: dict[str, Any]) -> str | None:
 class _OutfitArgs(_WeatherArgs):
     positions: list[Annotated[int, Field(strict=True, ge=1)]] = Field(min_length=2, max_length=8)
     occasion: FitScene | None = None
+    alternative_positions: list[Annotated[int, Field(strict=True, ge=1)]] | None = Field(
+        default=None, min_length=2, max_length=8,
+        description="Optional different complete candidate under the same conditions; validate both in one call",
+    )
 
 
 class _BriefArgs(_ToolArgs):
@@ -169,6 +178,7 @@ class _BriefArgs(_ToolArgs):
 class _CheckedOutfit:
     args: _OutfitArgs
     target: date
+    evidence: OutfitEvidence
 
 
 
@@ -336,6 +346,7 @@ class AskButler:
         question: str = "",
         preference_memory_enabled: bool = False,
         reference_styles: set[str] | None = None,
+        initial_preferences: dict[str, list[dict[str, Any]]] | None = None,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -352,6 +363,8 @@ class AskButler:
         self.preference_memory_enabled = preference_memory_enabled
         self.reference_styles = set(normalize_style_tags(list(reference_styles or ())))
         self.effective_preferences: dict[str, list[dict[str, Any]]] = {}
+        self._comparison_preferences = initial_preferences or {}
+        self.selected_comparison: dict[str, Any] | None = None
         self.brief_updated = False
         self.excluded_ids: set[uuid.UUID] = set()
         for item_id in excluded_ids:
@@ -421,7 +434,9 @@ class AskButler:
                     "validate_outfit",
                     "Only for a complete outfit, not a single piece or partial pairing. "
                     "Check the exact set: top + bottom or a dress, and shoes. "
-                    "Use the target date, requested city and occasion (formal for an interview or meeting).",
+                    "Use the target date, requested city and occasion (formal for an interview or meeting). "
+                    "For a meaningful trade-off, pass one real alternative_positions set in the same call; "
+                    "both sets are checked independently.",
                     _OutfitArgs,
                     stage="verification" if design_constraints is not None else None,
                     replay_policy="reexecute",
@@ -468,7 +483,15 @@ class AskButler:
                 "do not issue a second search for the same single-piece recommendation."
             )
         else:
-            details += " Keep full-outfit validation and requested weather checks unchanged."
+            details += (
+                " Keep full-outfit validation and requested weather checks unchanged."
+                " If two genuinely useful alternatives exist, use alternative_positions in the SAME"
+                " validate_outfit call, especially for a comparison or a trade-off request."
+                " First means positions; second means comparison.other_positions."
+                " Compare only the recorded dimensions; a higher formality value means more formal, not better."
+                " Choose an exact independently verified set, never mix sets."
+                " Do not invent a second outfit, extra provider calls, body proportions or an overall beauty score."
+            )
         if self.requested_date is not None:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
         if self.requested_occasion is not None:
@@ -622,6 +645,7 @@ class AskButler:
                     ],
                 )
             self.effective_preferences = preferences
+            self._comparison_preferences = preferences
         self.design_constraints = candidate
         self.task_plan = plan
         self.preserved_ids = {uuid.UUID(item_id) for item_id in plan.preserved_item_ids}
@@ -630,6 +654,7 @@ class AskButler:
         self.requested_occasion = next((scene for scene in FitScene if scene.value == candidate.scene), None)
         self._checked.clear()
         self.brief_updated = True
+        await report_ask_process(PLAN_ACTIVITY, public_plan_content(plan, committed=False))
         return ToolResult({
             "updated": True,
             "preferences": self.effective_preferences,
@@ -731,6 +756,8 @@ class AskButler:
                     nulls_last(WardrobeItem.last_worn_at.desc()), WardrobeItem.id
                 ).limit(80 if rank_by_style else args.limit)
             ))
+        negatives: list[dict[str, Any]] = []
+        desired_styles: set[str] = set()
         if rank_by_style:
             attributes = {
                 "color": "color_main", "material": "material", "fit": "fit_status", "footwear": "sub_category"
@@ -766,6 +793,21 @@ class AskButler:
             if self.lang == "en"
             else f"搜索了衣橱，显示 {len(rows)} 件"
         )
+        filters = [
+            key for key, present in (
+                ("category", args.category), ("color", args.color), ("season", args.season),
+                ("formality", args.min_formality is not None or args.max_formality is not None),
+                ("fit", args.fit_status is not None or args.status == WardrobeItemStatus.WEARABLE),
+                ("name", args.text), ("style", search_styles or (rank_by_style and desired_styles)),
+                ("preference", rank_by_style and negatives),
+            ) if present
+        ]
+        evidence: dict[str, Any] = {
+            "stage": "wardrobe_search", "count": len(results), "filters": filters,
+        }
+        if args.category and args.category.lower() in _CORE_CATEGORIES:
+            evidence["category"] = args.category.lower()
+        await report_ask_process(EVIDENCE_ACTIVITY, evidence)
         return ToolResult({"items": results}, summary)
 
     def _weather_key(self, args: _WeatherArgs, day: date) -> tuple[date, bool, str]:
@@ -830,10 +872,14 @@ class AskButler:
         was_cached = self._weather.get(key) is not None
         result = await self._load_weather(args, day)
         if result is None:
+            await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "weather_read", "kind": "unavailable"})
             return ToolResult(
                 {"error": "weather unavailable for this date", "date": day.isoformat(), "place": place}, ""
             )
         info, forecast = result
+        await report_ask_process(EVIDENCE_ACTIVITY, {
+            "stage": "weather_read", "kind": "forecast" if forecast else "current",
+        })
         place_label = sanitize_llm_text(info.location_name or place, max_len=120)
         self._place_names.setdefault(place_label, place)
         condition = sanitize_llm_text(info.condition, max_len=40)
@@ -906,6 +952,112 @@ class AskButler:
             return "replace at least one eligible piece to deliver the requested style refinement"
         return None
 
+    async def _report_check(
+        self, stage: str, items: list[WardrobeItem], args: _OutfitArgs, weather: WeatherInfo | None,
+    ) -> None:
+        criteria = ["wearable", "completeness", "season"]
+        if self.design_constraints is not None:
+            criteria.append("scope")
+        if args.occasion in (FitScene.FORMAL, FitScene.CASUAL) and any(
+            item.formality_score is not None for item in items
+        ):
+            criteria.append("occasion")
+        if weather is not None:
+            criteria.append("weather")
+        await report_ask_process(EVIDENCE_ACTIVITY, {
+            "stage": stage, "count": len(items), "criteria": criteria,
+        })
+
+    def _outfit_evidence(self, items: list[WardrobeItem]) -> OutfitEvidence:
+        desired = _style_terms(self.design_constraints.target_style if self.design_constraints else None)
+        return outfit_evidence(
+            items, desired_styles=desired or self.reference_styles, preferences=self._comparison_preferences,
+        )
+
+    def _comparable_candidates(
+        self, key: frozenset[int], approval: _CheckedOutfit,
+    ) -> list[tuple[frozenset[int], _CheckedOutfit]]:
+        # The same requested date, occasion and weather lookup context is
+        # required. Keep the latest three alternatives, never run another model.
+        context = self._weather_key(approval.args, approval.target)
+        return [
+            (positions, prior) for positions, prior in reversed(self._checked.items())
+            if positions != key and prior.args.occasion == approval.args.occasion
+            and self._weather_key(prior.args, prior.target) == context
+            and self._matches_weather(prior.args, prior.target)
+        ][:3]
+
+    async def _final_comparison(
+        self, key: frozenset[int], approval: _CheckedOutfit, items: list[WardrobeItem],
+        *, focus_rejected: bool,
+    ) -> dict[str, Any] | None:
+        selected = self._outfit_evidence(items)
+        if selected != approval.evidence:
+            return None
+        # Re-check the actual alternative, not a stale tool snapshot. At most
+        # three small reads, and no additional read for a one-candidate turn.
+        for positions, prior in self._comparable_candidates(key, approval):
+            try:
+                async with asyncio.timeout(2), self._tool_read_session() as tool_session:
+                    other = await self._fetch_wearable(sorted(positions), session=tool_session)
+            except (TimeoutError, SQLAlchemyError):
+                continue
+            if other is None or (
+                self.design_constraints is not None and self._task_plan_violation(other) is not None
+            ):
+                continue
+            if self.focused_item_id is not None and not focus_rejected and not any(
+                item.id == self.focused_item_id for item in other
+            ):
+                continue
+            if _outfit_issues(
+                other, prior.target, prior.args.occasion, self._checked_weather(prior.args, prior.target),
+            ):
+                continue
+            evidence = self._outfit_evidence(other)
+            if evidence != prior.evidence:
+                continue
+            comparison = compare_outfit_evidence(selected, evidence, stage="selected_comparison")
+            if comparison is not None:
+                return comparison
+        return None
+
+    async def _validate_candidate(
+        self, positions: list[int], args: _OutfitArgs, day: date, weather: WeatherInfo | None,
+    ) -> tuple[list[WardrobeItem] | None, _CheckedOutfit | None, dict[str, Any]]:
+        key = frozenset(positions)
+        self._checked.pop(key, None)
+        args = args.model_copy(update={"positions": positions, "alternative_positions": None})
+        async with self._tool_read_session() as tool_session:
+            items = await self._fetch_wearable(positions, session=tool_session)
+        if items is None:
+            await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "candidate_rejected", "reason": "unavailable_item"})
+            return None, None, {"error": "one or more pieces cannot be worn"}
+        if self.design_constraints is not None:
+            violation = self._task_plan_violation(items)
+            if violation is not None:
+                await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "candidate_rejected", "reason": "scope"})
+                return None, None, {"error": violation}
+        issues = _outfit_issues(items, day, args.occasion, weather)
+        if issues:
+            reason = {
+                "conflicting outfit slots": "conflicting_slots",
+                "includes out-of-season pieces": "season",
+                "not formal enough": "occasion", "too formal": "occasion",
+            }.get(str(issues.get("error")))
+            if reason is None and issues.get("missing_categories"):
+                reason = "weather" if (
+                    issues["missing_categories"] == ["outerwear"]
+                    and weather is not None and weather.feels_like_c < COLD_FEELS_LIKE_C
+                ) else "missing_piece"
+            if reason is not None:
+                await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "candidate_rejected", "reason": reason})
+            return None, None, issues
+        approval = _CheckedOutfit(args, day, self._outfit_evidence(items))
+        self._checked[key] = approval
+        await self._report_check("candidate_validated", items, args, weather)
+        return items, approval, {}
+
     async def validate_outfit(self, raw: dict[str, Any]) -> ToolResult:
         if self.single_piece_only:
             return ToolResult({"valid": False, "error": "single_piece_only"}, "")
@@ -934,19 +1086,10 @@ class AskButler:
         args = self._validation_weather_args(args, day)
         if not self._matches_weather(args, day):
             return ToolResult({"valid": False, "error": "use the date and place you looked up"}, "")
-        async with self._tool_read_session() as tool_session:
-            items = await self._fetch_wearable(positions, session=tool_session)
-        if items is None:
-            return ToolResult({"valid": False, "error": "one or more pieces cannot be worn"}, "")
-        if self.design_constraints is not None:
-            violation = self._task_plan_violation(items)
-            if violation is not None:
-                return ToolResult({"valid": False, "error": violation}, "")
         weather = self._checked_weather(args, day)
-        issues = _outfit_issues(items, day, args.occasion, weather)
-        if issues:
+        items, approval, issues = await self._validate_candidate(positions, args, day, weather)
+        if items is None or approval is None:
             return ToolResult({"valid": False, **issues}, "")
-        self._checked[key] = _CheckedOutfit(args, day)
         result: dict[str, Any] = {
             "valid": True, "positions": positions, "date": day.isoformat(), "weather_checked": weather is not None,
         }
@@ -960,6 +1103,36 @@ class AskButler:
                 "Copy reply_kind and referenced_items exactly into your final JSON. "
                 "Describe only these verified pieces, using their wardrobe attributes."
             )
+        if args.alternative_positions is not None:
+            other_positions = _positions(args.alternative_positions, len(self.item_ids), limit=8)
+            if other_positions is None or frozenset(other_positions) == key:
+                result["alternative"] = {"valid": False, "error": "alternative must be a different complete set"}
+            else:
+                try:
+                    async with asyncio.timeout(2):
+                        _, other, other_issues = await self._validate_candidate(other_positions, args, day, weather)
+                except (TimeoutError, SQLAlchemyError):
+                    self._checked.pop(frozenset(other_positions), None)
+                    other, other_issues = None, {"error": "alternative verification unavailable"}
+                result["alternative"] = (
+                    {"valid": True, "positions": other_positions} if other is not None
+                    else {"valid": False, **other_issues}
+                )
+        for alternative_positions, alternative in self._comparable_candidates(key, approval):
+            comparison = compare_outfit_evidence(
+                approval.evidence, alternative.evidence, stage="candidate_comparison",
+            )
+            if comparison is not None:
+                # Only the provider-facing tool result includes turn-local
+                # positions; the public ledger receives categorical facts.
+                result["comparison"] = {**comparison, "other_positions": sorted(alternative_positions)}
+                if self.design_constraints is not None:
+                    result["reply_instruction"] = (
+                        "Choose either positions or comparison.other_positions. Copy that exact verified set "
+                        "into referenced_items with reply_kind outfit. Never mix the sets."
+                    )
+                await report_ask_process(EVIDENCE_ACTIVITY, comparison)
+                break
         return ToolResult(
             result,
             "Checked outfit" if self.lang == "en" else "检查了搭配",
@@ -969,6 +1142,7 @@ class AskButler:
         self, reply_kind: object, raw_positions: object, *, tools_completed: bool, focus_rejected: bool
     ) -> list[WardrobeItem] | None:
         """Return current approved rows, or None to suppress the entire reply."""
+        self.selected_comparison = None
         positions = _positions(raw_positions, len(self.item_ids))
         if positions is None:
             return None
@@ -989,7 +1163,13 @@ class AskButler:
             if self._task_plan_violation(items) is not None:
                 return None
         if reply_kind == "item_advice":
-            return items if not has_first_outfit_core(item.category for item in items) else None
+            if has_first_outfit_core(item.category for item in items):
+                return None
+            if len(items) <= 8:
+                await report_ask_process(EVIDENCE_ACTIVITY, {
+                    "stage": "reply_checked", "count": len(items), "criteria": ["wearable"],
+                })
+            return items
         if self.focused_item_id is not None and not focus_rejected:
             if self.focused_item_id not in {item.id for item in items}:
                 return None
@@ -997,4 +1177,10 @@ class AskButler:
         if approval is None or not self._matches_weather(approval.args, approval.target):
             return None
         weather = self._checked_weather(approval.args, approval.target)
-        return None if _outfit_issues(items, approval.target, approval.args.occasion, weather) else items
+        if _outfit_issues(items, approval.target, approval.args.occasion, weather):
+            return None
+        await self._report_check("reply_checked", items, approval.args, weather)
+        self.selected_comparison = await self._final_comparison(
+            frozenset(positions), approval, items, focus_rejected=focus_rejected,
+        )
+        return items

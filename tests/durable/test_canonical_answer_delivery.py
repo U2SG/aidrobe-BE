@@ -163,6 +163,14 @@ async def test_canonical_answer_recovers_exact_owner_visible_text_without_plaint
         assert plugin.invocations == 1
         async with runtime.transaction(ref) as db:
             frames = await read_page(db, owner, ref.thread_id, 0)
+            progress = [e.payload for e in frames if e.payload["type"] == "ACTIVITY_SNAPSHOT"]
+            progress_stages = [event["content"]["stage"] for event in progress]
+            assert progress_stages == [
+                "preparing", "consulting_wardrobe", "generating_narrative", "completed",
+            ]
+            assert len({event["messageId"] for event in progress}) == len(progress), (
+                "Each stage must keep its own projection identity so Snapshot resync preserves the process trail"
+            )
             spans = [e for e in frames if is_answer_span(e.payload)]
             assert len(spans) > 1
             parsed = [AnswerSpan.parse(e.payload) for e in spans]
@@ -220,6 +228,16 @@ async def test_canonical_answer_recovers_exact_owner_visible_text_without_plaint
                                headers=headers) as client:
             caps = await client.get("/platform/v1/products/aidrobe/capabilities")
             assert CAPABILITY in caps.json()["capabilities"]
+            assert durable.ASK_HISTORY_BINDING_CAPABILITY in caps.json()["capabilities"]
+            binding_url = f"/platform/v1/aidrobe/conversations/{plugin.conversation_id}/binding"
+            binding = await client.get(binding_url)
+            assert binding.status_code == 200
+            assert binding.json() == {
+                "thread_id": ref.thread_id, "thread_generation": str(generation),
+                "run_id": ref.run_id, "answer_id": str(plugin.answer_id),
+            }
+            assert (await client.get(binding_url, headers={"X-User-Id": str(uuid4())})).status_code == 404
+            assert (await client.get(f"/platform/v1/aidrobe/conversations/{uuid4()}/binding")).status_code == 404
             page = await client.post(base + "/replay", json={"after_seq": "0"})
             assert page.status_code == 200
             assert [e["event"] for e in page.json()["events"]] == rendered

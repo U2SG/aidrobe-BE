@@ -13,8 +13,10 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 
+from app.application.ask.task_plan import DesignerTaskPlan
 from app.application.cost_guard import assert_within_quota
 from app.application.durable.answer_delivery import SPAN_BATCH_COUNT, SPAN_CHARS, AnswerSource, AnswerSpan
+from app.application.durable.ask_process import EVIDENCE_ACTIVITY, public_plan_event, public_process_event
 from app.application.durable.control import new_id
 from app.application.durable.narrative_stream import NarrativeUsage, estimated_tokens, narrative_events, until_stopped
 from app.application.durable.plugin import (
@@ -32,6 +34,7 @@ from app.application.durable.plugin import (
 )
 from app.application.durable.runtime import TERMINAL, RunRef
 from app.application.durable.runtime_stream import coalesced
+from app.application.ports.ask_process import observe_ask_process
 from app.application.ports.llm import (
     LlmAnswer,
     ProviderResponseRetryable,
@@ -114,7 +117,10 @@ async def _run(session: AsyncSession, ref: RunRef, *, lock: bool = False) -> Row
 
 
 def _stage(run: str, stage: str) -> dict[str, Any]:
-    return {"type": "ACTIVITY_SNAPSHOT", "messageId": f"{run}/activity",
+    # Each durable stage gets its own activity identity. Reusing one messageId
+    # would replace the previous stage in runtime_projection, leaving native
+    # clients with only the latest status instead of a recoverable process trail.
+    return {"type": "ACTIVITY_SNAPSHOT", "messageId": f"{run}/activity/{stage}",
             "activityType": "agent.progress", "content": {"stage": stage}}
 
 
@@ -227,6 +233,26 @@ class RuntimeActivities:
         async with self.factory.begin() as session:
             await set_tenant(session, UUID(ref.tenant_id))
             yield session
+
+    async def _publish_ask_observation(self, ref: RunRef, kind: str, content: dict[str, Any]) -> None:
+        if content.get("stage") == "selected_comparison":
+            raise ValueError("selected comparison requires the committed decision")
+        event = public_process_event(ref.run_id, kind, content)
+        # Same thread -> run lock order as the terminal commit. The decision
+        # transaction owns the effect row; this short transaction must not
+        # take that lock or read uncommitted business mutations.
+        async with self.transaction(ref) as session:
+            run = await _run(session, ref, lock=True)
+            if run["status"] != "running" or run["deactivated_at"] or run["purged_at"]:
+                return
+            previous = await session.scalar(text("""
+                SELECT payload FROM agent_event_log
+                WHERE tenant_id=:tenant AND thread_id=:thread AND run_id=:run
+                AND event_type='ACTIVITY_SNAPSHOT' AND payload->>'messageId'=:message
+                ORDER BY seq_id DESC LIMIT 1
+            """), {**_params(ref), "message": event["messageId"]})
+            if previous != event:
+                await _emit(session, ref, [event])
 
     @activity.defn(name="durable.prepare.v1")
     async def prepare(self, ref: RunRef) -> str:
@@ -478,6 +504,7 @@ class RuntimeActivities:
                 provider_correlation(str(execution)),
                 provider_request_recording(recorder),
                 designer_task_plan_recording(recorder),
+                observe_ask_process(lambda kind, content: self._publish_ask_observation(ref, kind, content)),
                 ask_execution_policy(execution_policy),
             ):
                 try:
@@ -505,6 +532,11 @@ class RuntimeActivities:
                     # A future side-effecting tool must supply an idempotent receipt
                     # before it can be replayed. Settle this Run as unknown/manual review.
                     return "effect_unknown"
+            # Only a pinned, validated plan may become a public scope summary.
+            # Its projection is committed atomically with the decision, never
+            # sourced from raw model reasoning or a speculative plan.
+            pinned_plan = await recorder.load_designer_task_plan()
+            plan = DesignerTaskPlan.model_validate(pinned_plan) if pinned_plan is not None else None
             # Fencing checks immediately before commit. A cooperative cancel
             # or deactivation rolls back domain rows in this same transaction.
             current = await _run(session, ref, lock=True)
@@ -515,12 +547,13 @@ class RuntimeActivities:
                 WHERE tenant_id=:tenant AND tool_execution_id=:exec
                   AND status IN ('response_received','retrieved')
             """), params)
-            await self._commit_decision(session, ref, claim, execution, decision)
+            await self._commit_decision(session, ref, claim, execution, decision, plan=plan)
         decision_tokens.add(decision.tokens_used, {"source": "legacy_provider_or_estimate"})
         return "committed"
 
     async def _commit_decision(
         self, session: AsyncSession, ref: RunRef, claim: AskNode, execution: UUID, decision: VerifiedDecision,
+        *, plan: DesignerTaskPlan | None = None,
     ) -> None:
         # This adapter owns the same database transaction as the ledger.
         # Independent domain stores publish receipts through the domain inbox.
@@ -545,9 +578,18 @@ class RuntimeActivities:
             VALUES (:tenant,:commit,:thread,:run,'aidrobe','confirmed',CAST(:revision_list AS jsonb))
         """), params)
         node = (await transition_ask_node(session, ref, claim, "completed", output_ref=decision.answer_id)).id
-        seq = await _emit(session, ref, [
+        if plan is not None:
+            await _emit(session, ref, [public_plan_event(ref.run_id, plan)])
+        events: list[dict[str, Any]] = [
             {"type": "STATE_SNAPSHOT", "snapshot": projection_state, "subagentRunId": str(node)},
-        ], commit_id=commit_id)
+        ]
+        if decision.selected_comparison is not None:
+            if not decision.item_ids or decision.selected_comparison.get("stage") != "selected_comparison":
+                raise DomainRejected("decision_invalid")
+            # Co-publish the selected comparison with its exact committed
+            # state snapshot. Never publish it from a tentative live tool.
+            events.append(public_process_event(ref.run_id, EVIDENCE_ACTIVITY, decision.selected_comparison))
+        seq = await _emit(session, ref, events, commit_id=commit_id)
         await session.execute(text("""
             INSERT INTO agent_event_domain_refs(tenant_id,thread_id,seq_id,domain_commit_id,product_code,
                 aggregate_type,aggregate_id,revision)
@@ -703,7 +745,10 @@ class RuntimeActivities:
             if row["finished"]:
                 return "committed"
             if created:
-                await _emit(session, ref, [{"type": "TEXT_MESSAGE_START", "messageId": message, "role": "assistant"}])
+                await _emit(session, ref, [
+                    _stage(ref.run_id, "generating_narrative"),
+                    {"type": "TEXT_MESSAGE_START", "messageId": message, "role": "assistant"},
+                ])
             # Only the insertion winner reserves quota and may dispatch a paid
             # stream. A retry finishes locally even if the HTTP outcome is unknown.
             # The canonical path needs no additional model echo request.

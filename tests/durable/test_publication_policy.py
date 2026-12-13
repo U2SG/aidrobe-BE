@@ -28,6 +28,55 @@ def test_private_events_validate_for_standard_binding_and_fail_publication() -> 
             authorize_public_event(payload)
 
 
+def test_public_design_scope_is_categorical_and_immutable() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/design_scope",
+        "activityType": "aidrobe.ask_plan", "content": {
+            "stage": "scope_committed", "mode": "local_adjustment", "target_slots": ["shoes"],
+            "preserved_slots": ["top", "bottom"], "locked_slots": ["top"],
+        },
+    }
+    assert encode_standard(event, SSE).startswith(b"data: ")
+    authorize_public_event(event)
+    for extra in (
+        {"provider": "private"}, {"target_slots": ["private tool"]}, {"locked_slots": ["top", "top"]},
+        {"mode": "secret"}, {"preserved_slots": [{"id": "private"}]}, {"stage": "invented"},
+    ):
+        invalid = {**event, "content": {**event["content"], **extra}}
+        with pytest.raises(ValueError):
+            authorize_public_event(invalid)
+    with pytest.raises(ValueError):
+        authorize_public_event({
+            "type": "ACTIVITY_DELTA", "messageId": event["messageId"], "activityType": "aidrobe.ask_plan",
+            "patch": [{"op": "add", "path": "/progress", "value": 100}],
+        })
+
+
+def test_public_ask_evidence_rejects_free_text_and_invalid_claims() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/wardrobe_search",
+        "activityType": "aidrobe.ask_evidence",
+        "content": {"stage": "wardrobe_search", "count": 4, "filters": ["category", "preference"]},
+    }
+    authorize_public_event(event)
+    for content in (
+        {**event["content"], "text": "private reasoning"},
+        {**event["content"], "count": True},
+        {**event["content"], "count": 21},
+        {**event["content"], "filters": ["private"]},
+        {**event["content"], "category": "private category"},
+        {"stage": "candidate_rejected", "reason": "private error"},
+        {"stage": "reply_checked", "count": 4, "criteria": ["weather"]},
+        {"stage": "weather_read", "kind": "private location"},
+    ):
+        with pytest.raises(ValueError):
+            authorize_public_event({**event, "content": content})
+    authorize_public_event({**event, "content": {**event["content"], "category": "top"}})
+    authorize_public_event({**event, "content": {
+        "stage": "reply_checked", "count": 4, "criteria": ["wearable", "weather"],
+    }})
+
+
 def test_projection_delta_is_atomic_and_cannot_reopen_a_terminal_commit() -> None:
     state = {"aidrobe": {"item_ids": []}, "com.example.durable": {"projection_version": 1,
              "domain_commit": {"id": "commit", "status": "confirmed", "domain_revisions": []}}}

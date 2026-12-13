@@ -59,6 +59,34 @@ _FINAL_JSON_REPAIR = (
 )
 
 
+_COMPARISON_FINAL = (
+    "\nBoth candidate sets have been independently checked. Finish this turn now. "
+    "Choose one exact set: positions or comparison.other_positions from the verified tool result. "
+    "Return one JSON object with answer, reply_kind outfit and referenced_items equal to that set. "
+    "If neither is suitable, return general with an empty referenced_items array. "
+    "Explain the meaningful recorded trade-offs in answer. No more tool calls."
+)
+
+
+def _has_verified_comparison(content: dict[str, Any]) -> bool:
+    comparison = content.get("comparison")
+    if content.get("valid") is not True or not isinstance(comparison, dict):
+        return False
+    if comparison.get("stage") != "candidate_comparison":
+        return False
+    primary, other = content.get("positions"), comparison.get("other_positions")
+    if not isinstance(primary, list) or not isinstance(other, list):
+        return False
+    if not all(
+        2 <= len(values) <= 8
+        and all(type(value) is int and value > 0 for value in values)
+        and len(set(values)) == len(values)
+        for values in (primary, other)
+    ):
+        return False
+    return set(primary) != set(other)
+
+
 def _valid_ask_envelope(raw: str) -> str | None:
     """Accept a complete JSON envelope, optionally wrapped in one exact code fence.
 
@@ -256,6 +284,7 @@ async def run_ask_tool_loop(
     )
     setup_done = setup_tool is None
     verified = False
+    comparison_ready = False
     auth_headers = {"Authorization": f"Bearer {api_key}"}
     used: list[ToolUse] = []
     trace: list[ToolTrace] = []
@@ -443,7 +472,11 @@ async def run_ask_tool_loop(
                             if name == setup_tool and result.content.get("updated") is True:
                                 setup_done = True
                                 verified = False
+                                comparison_ready = False
                                 evidence_seen.clear()
+                            elif name == outfit_check and _has_verified_comparison(result.content):
+                                comparison_ready = True
+                                verified = True
                             elif name == verification_tool and result.content.get("valid") is True:
                                 verified = True
                         if name in evidence_tools:
@@ -518,6 +551,8 @@ async def run_ask_tool_loop(
                         < max_successful_calls[tool["function"]["name"]])
                 ]
                 final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
+                if comparison_ready and final and json_mode and not final_repair_attempted:
+                    messages[0] = {"role": "system", "content": system_prompt + _COMPARISON_FINAL}
                 if verified and not final_repair_attempted:
                     final_answer_deadline = asyncio.get_running_loop().time() + settings.LLM_ASK_TIMEOUT_SECONDS
                     original_deadline = deadline.when()
@@ -649,7 +684,10 @@ async def run_ask_tool_loop(
                         # bounded formatting repair within the same Run/deadline,
                         # never a tool replay or a new business admission.
                         final_repair_attempted = True
-                        messages[0] = {"role": "system", "content": system_prompt + _FINAL_JSON_REPAIR}
+                        messages[0] = {
+                            "role": "system", "content": system_prompt
+                            + (_COMPARISON_FINAL if comparison_ready else "") + _FINAL_JSON_REPAIR,
+                        }
                         continue
                     # Nonempty invalid sentinel reaches the existing domain
                     # suppression path without triggering a second fallback ask.
@@ -711,7 +749,11 @@ async def run_ask_tool_loop(
                         if name == setup_tool and result.content.get("updated") is True:
                             setup_done = True
                             verified = False
+                            comparison_ready = False
                             evidence_seen.clear()
+                        elif name == outfit_check and _has_verified_comparison(result.content):
+                            comparison_ready = True
+                            verified = True
                         elif name == verification_tool and result.content.get("valid") is True:
                             verified = True
                     elif name == verification_tool and isinstance(result.content, dict):

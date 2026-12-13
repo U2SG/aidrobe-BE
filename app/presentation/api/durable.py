@@ -46,6 +46,7 @@ from app.presentation.api.v1.deps import get_current_user
 router = APIRouter(include_in_schema=False)
 tracer = trace.get_tracer(__name__)
 _MAX_BODY = 256 * 1024
+ASK_HISTORY_BINDING_CAPABILITY = "aidrobe.ask_history_binding/1"
 
 
 async def principal(request: Request) -> UUID:
@@ -419,6 +420,43 @@ async def tools(owner: Owner) -> dict[str, Any]:
     return {"tools": aidrobe_catalog().entries() if ask_available() else []}
 
 
+@router.get("/platform/v1/aidrobe/conversations/{conversation_id}/binding")
+async def ask_history_binding(conversation_id: UUID, owner: Owner) -> dict[str, Any]:
+    """Product extension: find the exact Run of the latest saved Ask answer.
+
+    Never infer a Thread ID from a business UUID or an arbitrary historical
+    Run. Legacy / unbound / ambiguous answers are intentionally unavailable.
+    """
+    async with AsyncSessionLocal.begin() as db:
+        await ledger.set_tenant(db, owner)
+        rows = (await db.execute(text("""
+            WITH latest AS (
+                SELECT m.ask_session_id
+                FROM ask_messages m JOIN ask_conversations c ON c.id=m.conversation_id
+                WHERE m.conversation_id=:conversation AND m.user_id=:owner AND c.user_id=:owner
+                  AND m.role='assistant'
+                ORDER BY m.created_at DESC,m.ask_session_id DESC NULLS LAST,m.id DESC LIMIT 1
+            )
+            SELECT DISTINCT t.thread_id,t.thread_generation::text,r.run_id,s.id::text AS answer_id
+            FROM latest l
+            JOIN ask_sessions s ON s.id=l.ask_session_id AND s.user_id=:owner AND s.answer IS NOT NULL
+            JOIN agent_thread_domains d ON d.conversation_id=:conversation AND d.tenant_id=:owner
+            JOIN agent_threads t USING (tenant_id,thread_id)
+            JOIN agent_domain_commits c USING (tenant_id,thread_id)
+            JOIN agent_runs r ON (r.tenant_id,r.thread_id,r.run_id)=(c.tenant_id,c.thread_id,c.run_id)
+            WHERE t.owner_id=:owner AND t.product_code='aidrobe' AND t.status='active'
+              AND r.principal_id=:owner AND c.product_code='aidrobe' AND c.status='confirmed'
+              AND c.domain_revisions @> jsonb_build_array(
+                  jsonb_build_object('aggregate_type','ask_conversation','aggregate_id',CAST(:conversation AS text)),
+                  jsonb_build_object('aggregate_type','ask_session','aggregate_id',s.id::text)
+              )
+            LIMIT 2
+        """), {"owner": owner, "conversation": conversation_id})).mappings().all()
+        if len(rows) != 1:
+            raise Refusal(404, "ask_binding_unavailable", "No uniquely attributable saved Ask")
+        return dict(rows[0])
+
+
 @router.get("/platform/v1/products/{code}/capabilities")
 async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
     if code != "aidrobe":
@@ -429,7 +467,7 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
                 # Reader support is independent from the new-write rollout.
                 # The stream capability is advertised only when new runs write
                 # canonical spans; the reader capability remains for history.
-                ["aidrobe.ask", "ui.focus_garment_slot", READER_CAPABILITY] + (
+                ["aidrobe.ask", "ui.focus_garment_slot", READER_CAPABILITY, ASK_HISTORY_BINDING_CAPABILITY] + (
                     [CAPABILITY] if get_settings().DURABLE_CANONICAL_ANSWER_STREAM_ENABLED else []
                 ) if ask_available() else []
             )}

@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.application.ports.ask_process import observe_ask_process
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.weather import WeatherInfo
 from app.bootstrap.container import llm_service
@@ -162,16 +163,45 @@ async def test_ask_butler_releases_only_the_checked_outfit(
     app.dependency_overrides[ask_router._ask_weather_service] = lambda: weather
     app.include_router(ask_router.router)
 
+    observations = []
+
+    async def observe(kind, content):
+        observations.append((kind, content))
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-        resp = await client.post(
-            "/v1/ask", headers={"X-User-Id": str(owner.id)}, json={"question": "明天下雨怎么穿？"}
-        )
+        with observe_ask_process(observe):
+            resp = await client.post(
+                "/v1/ask", headers={"X-User-Id": str(owner.id)}, json={"question": "明天下雨怎么穿？"}
+            )
         assert resp.status_code == 200, resp.text
         data = resp.json()
         history = await client.get("/v1/ask/history", headers={"X-User-Id": str(owner.id)})
         conversation = await client.get(
             f"/v1/ask/conversations/{data['conversation_id']}", headers={"X-User-Id": str(owner.id)}
         )
+
+    facts = [content for kind, content in observations if kind == "aidrobe.ask_evidence"]
+    prepared = facts[0]
+    assert prepared["stage"] == "context_prepared"
+    assert prepared["count"] == 5
+    assert prepared["preference_count"] == 0
+    assert prepared["has_history"] is False
+    assert {"stage": "weather_read", "kind": "forecast"} in facts
+    search = next(fact for fact in facts if fact["stage"] == "wardrobe_search")
+    assert search["count"] == 1
+    assert search["category"] == "outerwear"
+    assert set(search["filters"]) == {"category", "season", "fit", "name"}
+    assert {"stage": "candidate_rejected", "reason": "weather"} in facts
+    if scenario != "unchecked":
+        check = next(fact for fact in facts if fact["stage"] == "candidate_validated")
+        assert check["count"] == 4
+        assert set(check["criteria"]) == {"wearable", "completeness", "season", "weather"}
+    if scenario == "approved":
+        assert any(fact["stage"] == "reply_checked" for fact in facts)
+    else:
+        assert not any(fact["stage"] == "reply_checked" for fact in facts)
+    assert "Private Coat Title" not in json.dumps(facts)
+    assert "Shanghai" not in json.dumps(facts)
 
     [(location, forecast_date)] = weather.forecast_calls
     assert location == "Shanghai"

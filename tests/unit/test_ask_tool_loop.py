@@ -435,6 +435,30 @@ async def test_read_only_lane_finishes_when_repeat_adds_no_evidence(monkeypatch)
     assert len(answer.tool_trace) == 2
 
 
+async def test_verified_comparison_finishes_normal_ask_without_another_tool_round(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "选蓝色下装。", "reply_kind": "outfit", "referenced_items": [1, 4, 3]})
+    _route(monkeypatch, [
+        _reply(calls=[_call("validate_outfit", {"positions": [1, 2, 3], "alternative_positions": [1, 4, 3]})]),
+        _reply(final),
+    ], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        assert name == "validate_outfit"
+        return ToolResult({
+            "valid": True, "positions": [1, 2, 3],
+            "comparison": {"stage": "candidate_comparison", "other_positions": [1, 3, 4]},
+        }, "checked")
+
+    result = await _llm().ask_with_tools(
+        "sys", "比较两套搭配", [WEATHER, SEARCH, OPTIONAL_VALIDATION], execute, json_mode=True,
+    )
+    assert result.text == final
+    assert result.rounds == 2 and result.failure_reason is None
+    assert seen[-1]["tool_choice"] == "none"
+    assert "Both candidate sets have been independently checked" in seen[-1]["messages"][0]["content"]
+
+
 async def test_malformed_final_json_repairs_once_without_reexecuting_tools(monkeypatch) -> None:
     seen: list[dict[str, Any]] = []
     final = json.dumps({"answer": "穿白衬衫。", "reply_kind": "item_advice", "referenced_items": [1]})

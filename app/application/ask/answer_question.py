@@ -52,6 +52,7 @@ from app.application.llm_prompts.reasoning_policy import reasoning_policy
 from app.application.llm_prompts.response_contracts import ask_butler_contract, ask_structured_contract
 from app.application.llm_prompts.self_critique import negative_preference_violations
 from app.application.outfits.wear_feedback import wear_feedback_details
+from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.weather import WeatherPort
 from app.application.preferences.memory import (
@@ -305,6 +306,8 @@ class AskResult:
     failure_reason: str | None = None
     styling: AskStylingRevision | None = None
     design_brief: DesignBrief | None = None
+    # Internal trusted comparison for the exact verified answer. Never raw model prose.
+    selected_comparison: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1201,6 +1204,7 @@ async def answer_question(
             question=question,
             preference_memory_enabled=settings.ENABLE_PREFERENCE_MEMORY,
             reference_styles=set(inspiration_styles),
+            initial_preferences=preference_memory,
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -1257,6 +1261,14 @@ async def answer_question(
                 "Do not claim to have checked the photo; continue from the current outfit and explicit conditions."
             )
     prompt_question = sanitized_question or question
+    if packing_answer is None and not inspiration_only:
+        await report_ask_process("aidrobe.ask_evidence", {
+            "stage": "context_prepared",
+            "count": len(items),
+            "preference_count": len(ctx.preference_memory.get("positive", []))
+                + len(ctx.preference_memory.get("negative", [])),
+            "has_history": bool(conversation_context.get("recent_messages") or conversation_context.get("summary")),
+        })
     used_tools: list[ToolUse] = []
     tool_trace: list[ToolTrace] = []
     failure_reason: str | None = None
@@ -1733,6 +1745,9 @@ async def answer_question(
         failure_reason=failure_reason,
         styling=current_styling if designing else None,
         design_brief=current_brief if designing else None,
+        selected_comparison=(
+            butler.selected_comparison if butler is not None and verified_outfit and not suppressed_reply else None
+        ),
     )
 
 

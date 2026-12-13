@@ -8,6 +8,12 @@ from uuid import UUID
 
 import jsonpatch
 
+from app.application.durable.ask_process import (
+    EVIDENCE_ACTIVITY,
+    PLAN_ACTIVITY,
+    validate_public_evidence,
+    validate_public_plan,
+)
 from app.application.durable.projections import may_transition, validate_projection
 
 _CUSTOM_FIELDS = {
@@ -47,11 +53,17 @@ def authorize_public_event(event: dict[str, Any]) -> None:
             UUID(item)
         except (TypeError, ValueError) as exc:
             raise ValueError("unapproved public tool arguments") from exc
-    activities = {"agent.progress", "aidrobe.import", "aidrobe.tryon"}
+    activities = {"agent.progress", "aidrobe.import", "aidrobe.tryon", PLAN_ACTIVITY, EVIDENCE_ACTIVITY}
     if kind.startswith("ACTIVITY_") and event["activityType"] not in activities:
         raise ValueError("unregistered public activity")
     if kind == "ACTIVITY_SNAPSHOT":
         value = event["content"]
+        if event["activityType"] == PLAN_ACTIVITY:
+            validate_public_plan(value)
+            return
+        if event["activityType"] == EVIDENCE_ACTIVITY:
+            validate_public_evidence(value)
+            return
         if set(value) - {"stage", "progress", "resource_id"}:
             raise ValueError("unapproved activity fields")
         if not isinstance(value.get("stage"), str) or not re.fullmatch(r"[a-z0-9_]{1,64}", value["stage"]):
@@ -61,6 +73,8 @@ def authorize_public_event(event: dict[str, Any]) -> None:
         if "resource_id" in value and not isinstance(value["resource_id"], str):
             raise ValueError("invalid activity resource")
     if kind == "ACTIVITY_DELTA":
+        if event["activityType"] in {PLAN_ACTIVITY, EVIDENCE_ACTIVITY}:
+            raise ValueError("public Ask observations require full validated snapshots")
         for change in event["patch"]:
             if (set(change) != {"op", "path", "value"} or change["op"] not in {"replace", "add"}
                     or change["path"] != "/progress" or not _percent(change["value"])):
