@@ -13,7 +13,9 @@ from opentelemetry import trace
 from sqlalchemy import text
 
 from app.application.ask.materials import (
+    DOCX_TEXT_CAPABILITY,
     IMAGE_MATERIAL_CAPABILITY,
+    PDF_OCR_CAPABILITY,
     PDF_TEXT_CAPABILITY,
     TEXT_MATERIAL_CAPABILITY,
     image_materials_available,
@@ -476,7 +478,7 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
                 ["aidrobe.ask", "ui.focus_garment_slot", READER_CAPABILITY, ASK_HISTORY_BINDING_CAPABILITY] + (
                     [CAPABILITY] if get_settings().DURABLE_CANONICAL_ANSWER_STREAM_ENABLED else []
                 ) + (
-                    [TEXT_MATERIAL_CAPABILITY, PDF_TEXT_CAPABILITY]
+                    [TEXT_MATERIAL_CAPABILITY, PDF_TEXT_CAPABILITY, PDF_OCR_CAPABILITY, DOCX_TEXT_CAPABILITY]
                     if get_settings().ENABLE_DURABLE_ASK_TEXT_MATERIALS else []
                 ) + (
                     [IMAGE_MATERIAL_CAPABILITY] if image_materials_available(get_settings()) else []

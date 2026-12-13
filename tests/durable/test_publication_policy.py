@@ -93,6 +93,25 @@ def test_reference_image_observation_is_bounded_and_cannot_claim_unread_garments
             authorize_public_event({**event, "content": {**event["content"], **extra}})
 
 
+def test_ocr_and_word_public_evidence_disclose_coverage_without_text() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/materials_prepared",
+        "activityType": "aidrobe.ask_evidence",
+        "content": {
+            "stage": "materials_prepared", "count": 3, "pdf_text_count": 1,
+            "pdf_partial_count": 1, "pdf_ocr_count": 1, "docx_text_count": 1, "image_count": 1,
+        },
+    }
+    authorize_public_event(event)
+    for extra in (
+        {"pdf_ocr_count": 2}, {"pdf_ocr_count": False}, {"pdf_ocr_count": 0},
+        {"docx_text_count": 2}, {"docx_text_count": True}, {"count": 2},
+        {"ocr_pages": [2]}, {"docx_text": "private"}, {"filename": "private.docx"},
+    ):
+        with pytest.raises(ValueError):
+            authorize_public_event({**event, "content": {**event["content"], **extra}})
+
+
 def test_pdf_material_public_evidence_is_bounded_and_never_exposes_document_contents() -> None:
     event = {
         "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/materials_prepared",

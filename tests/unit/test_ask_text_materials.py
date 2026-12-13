@@ -111,3 +111,65 @@ def test_pdf_metadata_requires_plain_text():
     part["metadata"] = {"aidrobe_pdf_text": {"version": 1, "total_pages": 1, "text_pages": [1]}}
     with pytest.raises(MaterialInputError):
         read_text_materials([part])
+
+def test_ocr_and_word_are_bounded_client_reported_text_not_binary_or_complete_layout():
+    scan = document(b"[PDF page 2, OCR]\nDress code: business casual.")
+    source = {"version": 2, "total_pages": 3, "text_pages": [1], "ocr_pages": [2]}
+    scan["metadata"] = {"aidrobe_pdf_text": source}
+    word = document(b"Office dinner; no outdoor event.")
+    body = {"version": 1, "coverage": "main_document_body"}
+    word["metadata"] = {"aidrobe_docx_text": body}
+    materials = read_text_materials([scan, word])
+    assert material_references(materials)[0]["pdf_text_source"] == source
+    assert material_references(materials)[1]["docx_text_source"] == body
+    assert material_preparation_evidence(materials) == {
+        "stage": "materials_prepared", "count": 2, "pdf_text_count": 1,
+        "pdf_partial_count": 1, "pdf_ocr_count": 1, "docx_text_count": 1,
+    }
+    prompt = material_prompt(materials)
+    assert "OCR transcriptions" in prompt and "recognition can be wrong" in prompt
+    assert "main-document body text" in prompt and "not a full Word document review" in prompt
+    assert "business casual." in prompt and "Office dinner" in prompt
+
+
+@pytest.mark.parametrize("source", [
+    {"version": 2, "total_pages": 3, "text_pages": [1], "ocr_pages": [1]},
+    {"version": 2, "total_pages": 5, "text_pages": [], "ocr_pages": [1, 2, 3, 4, 5]},
+    {"version": 2, "total_pages": 3, "text_pages": [], "ocr_pages": []},
+    {"version": 2, "total_pages": 3, "text_pages": [1], "ocr_pages": []},
+    {"version": 2, "total_pages": 3, "text_pages": [1], "ocr_pages": [3, 2]},
+    {"version": 2, "total_pages": 3, "text_pages": [], "ocr_pages": [True]},
+    {"version": 1, "total_pages": 3, "text_pages": [1], "ocr_pages": [2]},
+])
+def test_invalid_ocr_page_coverage_is_rejected(source):
+    part = document(b"text")
+    part["metadata"] = {"aidrobe_pdf_text": source}
+    with pytest.raises(MaterialInputError):
+        read_text_materials([part])
+
+
+@pytest.mark.parametrize("source", [
+    {"version": True, "coverage": "main_document_body"},
+    {"version": 2, "coverage": "main_document_body"},
+    {"version": 1, "coverage": "entire_document"},
+    {"version": 1, "coverage": "main_document_body", "path": "private.docx"},
+    None,
+])
+def test_invalid_docx_provenance_is_rejected(source):
+    part = document(b"text")
+    part["metadata"] = {"aidrobe_docx_text": source}
+    with pytest.raises(MaterialInputError):
+        read_text_materials([part])
+
+
+def test_mixed_or_binary_docx_source_is_not_accepted():
+    part = document(b"PK", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    with pytest.raises(MaterialInputError):
+        read_text_materials([part])
+    part = document(b"text")
+    part["metadata"] = {
+        "aidrobe_docx_text": {"version": 1, "coverage": "main_document_body"},
+        "aidrobe_pdf_text": {"version": 1, "total_pages": 1, "text_pages": [1]},
+    }
+    with pytest.raises(MaterialInputError):
+        read_text_materials([part])

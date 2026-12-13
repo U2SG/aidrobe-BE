@@ -91,9 +91,13 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
     if stage == "materials_prepared":
         count = content.get("count")
         if type(count) is int and 1 <= count <= 3:
-            allowed = {"stage", "count", "pdf_text_count", "pdf_partial_count", "image_count"}
+            allowed = {
+                "stage", "count", "pdf_text_count", "pdf_partial_count", "pdf_ocr_count",
+                "docx_text_count", "image_count",
+            }
             pdf_count, partial = content.get("pdf_text_count", 0), content.get("pdf_partial_count", 0)
             image_count = content.get("image_count", 0)
+            ocr_count, docx_count = content.get("pdf_ocr_count", 0), content.get("docx_text_count", 0)
             if (
                 set(content) <= allowed
                 and ("pdf_text_count" in content) == ("pdf_partial_count" in content)
@@ -102,7 +106,11 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
                 and type(partial) is int and 0 <= partial <= pdf_count
                 and type(image_count) is int and image_count in (0, 1)
                 and ("image_count" not in content or image_count == 1)
-                and pdf_count + image_count <= count
+                and type(ocr_count) is int and 0 <= ocr_count <= pdf_count
+                and ("pdf_ocr_count" not in content or ocr_count > 0)
+                and type(docx_count) is int and 0 <= docx_count <= count
+                and ("docx_text_count" not in content or docx_count > 0)
+                and pdf_count + image_count + docx_count <= count
             ):
                 return
     elif stage == "image_observed":
