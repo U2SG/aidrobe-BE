@@ -73,7 +73,7 @@ def test_document_requires_explicit_user_question():
         ask_turn_from_input({"messages": [{"role": "user", "content": [document(b"hello")]}]})
 
 def test_client_extracted_pdf_keeps_page_provenance_without_original_binary():
-    raw = "[PDF page 2]\nDress code: dark suit.".encode()
+    raw = b"[PDF page 2]\nDress code: dark suit."
     part = document(raw)
     source = {"version": 1, "total_pages": 3, "text_pages": [2]}
     part["metadata"] = {"aidrobe_pdf_text": source}
