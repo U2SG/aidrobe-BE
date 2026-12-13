@@ -137,7 +137,7 @@ async def test_material_history_and_revocation_are_owner_scoped_and_do_not_start
     assert (await client.get(base + "/history")).status_code == 404
     async with factory.begin() as db:
         await set_tenant(db, owner)
-        await db.execute(text("INSERT INTO ask_conversations(id,user_id) VALUES (:conv,:owner)"),
+        await db.execute(text("INSERT INTO ask_conversations(id,user_id,message_count) VALUES (:conv,:owner,0)"),
                          {"conv": conv, "owner": owner})
         await db.execute(text("""
             INSERT INTO agent_thread_domains(tenant_id,thread_id,conversation_id)
@@ -193,7 +193,7 @@ async def test_material_history_and_revocation_are_owner_scoped_and_do_not_start
     async with factory.begin() as db:
         await set_tenant(db, owner)
         new_conv = uuid4()
-        await db.execute(text("INSERT INTO ask_conversations(id,user_id) VALUES (:conv,:owner)"),
+        await db.execute(text("INSERT INTO ask_conversations(id,user_id,message_count) VALUES (:conv,:owner,0)"),
                          {"conv": new_conv, "owner": owner})
         await db.execute(text("""
             INSERT INTO agent_thread_domains(tenant_id,thread_id,conversation_id) VALUES (:owner,:thread,:conv)
