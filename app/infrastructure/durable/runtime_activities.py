@@ -98,7 +98,7 @@ KNOWN_ERRORS = {
     "capability_unavailable", "user_text_required", "unsupported_modality", "unsupported_domain_precondition",
     "domain_rejected", "decision_invalid", "effect_unknown", "quota_exhausted", "material_design_scope_unavailable",
     "principal_inactive", "execution_failed", "material_vision_unavailable", "material_vision_unusable",
-    "material_scope_conflict", "material_scope_unavailable", "invalid_material_scope",
+    "material_scope_conflict", "material_scope_unavailable", "invalid_material_scope", "design_setup_rejected",
     "unsupported_checkpoint", "checkpoint_corrupt", "checkpoint_missing", "idempotency_conflict",
     "node_transition_conflict", "tool_permission_denied", "tool_input_invalid",
     "narrative_provider_error", "narrative_mismatch",
@@ -401,6 +401,8 @@ class RuntimeActivities:
                     return "quota_exhausted"
                 if exc.status_code == 422 and exc.message == "Reference image has no usable fashion details":
                     return "material_vision_unusable"
+                if exc.status_code == 422 and exc.message == "Design scope could not be confirmed":
+                    return "design_setup_rejected"
                 # Other legacy use-case failures can happen after a billable
                 # call; their HTTP status alone cannot prove that no effect occurred.
                 return "effect_unknown"

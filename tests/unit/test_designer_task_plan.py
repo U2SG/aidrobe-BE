@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from app.application.ask.task_plan import build_designer_task_plan
-from app.application.ports.llm_context import AskExecutionPolicy
+from app.application.ports.llm_context import DESIGNER_SCHEDULER_POLICY_VERSION, AskExecutionPolicy
 
 
 @pytest.fixture
@@ -23,6 +23,7 @@ def _plan(
     locked: list | None = None,
     excluded: list | None = None,
     redesign_all: bool = False,
+    policy_version: str = DESIGNER_SCHEDULER_POLICY_VERSION,
 ):
     return build_designer_task_plan(
         question=question,
@@ -43,6 +44,7 @@ def _plan(
             max_total_tokens=20_000,
             max_output_tokens_per_round=2_000,
             timeout_seconds=90,
+            policy_version=policy_version,
         ),
     )
 
@@ -814,3 +816,31 @@ def test_full_redesign_fails_closed_when_every_current_core_piece_is_locked(outf
 
     with pytest.raises(ValueError, match="no replaceable current outfit pieces"):
         _plan("整套重新设计", current, categories, locked=current)
+
+@pytest.mark.parametrize("question", [
+    "把黑色裤子换成蓝色裤子，上衣和鞋子保持不变。核实调整后的整套搭配。",
+    "只换下装，把黑裤子换成蓝裤子；上衣、鞋子都不变。",
+    "Replace the black trousers with blue trousers; top and shoes unchanged.",
+    "室内通勤这套搭配只换下装，把黑色裤子换成全季蓝色裤子，上衣和鞋子保持不变。核实调整后的整套搭配。",
+])
+def test_long_replacement_clause_does_not_grant_authority_over_preserved_slots(outfit, question) -> None:
+    current, categories = outfit
+    top, bottom, shoes = current
+    plan = _plan(question, current, categories, selected=[bottom])
+    assert plan.target_slots == ["bottom"]
+    assert plan.change_item_ids == [str(bottom)]
+    assert set(plan.preserved_item_ids) == {str(top), str(shoes)}
+
+
+def test_coordinated_preservation_is_enforced_during_full_redesign(outfit) -> None:
+    current, categories = outfit
+    top, bottom, shoes = current
+    plan = _plan("整套重新设计，但上衣和鞋子保持不变", current, categories, redesign_all=True)
+    assert set(plan.preserved_item_ids) == {str(top), str(shoes)}
+    assert plan.change_item_ids == [str(bottom)]
+
+
+def test_cross_clause_explicit_conflict_is_still_rejected(outfit) -> None:
+    current, categories = outfit
+    with pytest.raises(ValueError, match="preserved and requested"):
+        _plan("只换裤子，裤子保持不变", current, categories, selected=[current[1]])

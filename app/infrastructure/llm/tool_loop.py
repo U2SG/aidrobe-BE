@@ -342,6 +342,7 @@ async def run_ask_tool_loop(
     candidate_probe_ready = False
     probe_check_offered = False
     scheduled_checks = 0
+    setup_failed_rounds = 0
     deferred_reference = current_deferred_material_prompt()
     if deferred_reference and setup_tool is None:
         raise ToolReplayUnsafe("material reference requires a Designer setup tool")
@@ -431,6 +432,13 @@ async def run_ask_tool_loop(
                             tool_trace=trace, failure_reason="budget_exhausted",
                         )
                     if status == "final":
+                        if scheduled_design and not setup_done:
+                            if row_index != len(checkpoint_rounds) - 1 or stored_calls:
+                                raise ToolReplayUnsafe("setup rejection must terminate scheduled design")
+                            return ToolAskAnswer(
+                                text="", tokens_used=tokens, used=used, rounds=row_index + 1,
+                                tool_trace=trace, failure_reason="design_setup_rejected",
+                            )
                         if scheduled_design:
                             messages[0] = {"role": "system", "content": effective_prompt()}
                             input_budget.observe(
@@ -600,6 +608,15 @@ async def run_ask_tool_loop(
                     await complete_provider_tool_round(checkpoint["request_attempt_id"])
                     rounds = row_index + 1
                     last_row = checkpoint
+                    if scheduled_design and not setup_done:
+                        setup_failed_rounds += 1
+                        if setup_failed_rounds >= 2:
+                            if row_index != len(checkpoint_rounds) - 1:
+                                raise ToolReplayUnsafe("setup rejection must terminate scheduled design")
+                            return ToolAskAnswer(
+                                text="", tokens_used=tokens, used=used, rounds=rounds,
+                                tool_trace=trace, failure_reason="design_setup_rejected",
+                            )
                 if last_row is None:
                     raise ToolReplayUnsafe("provider tool recovery has no final checkpoint")
                 if final_checkpoint:
@@ -793,6 +810,11 @@ async def run_ask_tool_loop(
                         tool_trace=trace, failure_reason="budget_exhausted",
                     )
                 if final or not calls:
+                    if scheduled_design and not setup_done:
+                        return ToolAskAnswer(
+                            text="", tokens_used=tokens, used=used, rounds=rounds,
+                            tool_trace=trace, failure_reason="design_setup_rejected",
+                        )
                     raw = str(message.get("content") or "")
                     if not json_mode:
                         return ToolAskAnswer(text=raw, tokens_used=tokens, used=used,
@@ -927,6 +949,13 @@ async def run_ask_tool_loop(
                     )
                     phase = "provider"
                 await complete_provider_tool_round(identity.request_attempt_id)
+                if scheduled_design and not setup_done:
+                    setup_failed_rounds += 1
+                    if setup_failed_rounds >= 2:
+                        return ToolAskAnswer(
+                            text="", tokens_used=tokens, used=used, rounds=rounds,
+                            tool_trace=trace, failure_reason="design_setup_rejected",
+                        )
                 unavailable_only_rounds = unavailable_only_rounds + 1 if only_unavailable else 0
                 if (unavailable_only_rounds >= 2 and setup_done
                         and verification_tool is None and outfit_check is None):

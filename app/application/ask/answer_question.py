@@ -1425,6 +1425,8 @@ async def answer_question(
         )
         answer = tool_answer
         tools_completed = bool(tool_answer.text)
+        if failure_reason == "design_setup_rejected":
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "Design scope could not be confirmed", 422)
         if material_after_setup and not butler.brief_updated:
             # Never claim to use a reference whose contents were withheld from
             # setup. No secondary unscoped model request.

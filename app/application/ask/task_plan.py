@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.application.ports.llm_context import AskExecutionPolicy
+from app.application.ports.llm_context import DESIGNER_SCHEDULER_POLICY_VERSION, AskExecutionPolicy
 
 Slot = Literal["top", "bottom", "outerwear", "dress", "shoes"]
 PlanMode = Literal["local_adjustment", "additive_refinement", "full_redesign"]
@@ -276,13 +276,34 @@ def _negated_preserve(text: str, match: re.Match[str]) -> bool:
     ) is not None
 
 
-def _requested_slots(question: str) -> set[Slot]:
+_CLAUSE_BOUNDARY = re.compile(r"[,，。；;!?！？\n]")
+_COORDINATED_SLOT = "(?:" + "|".join(pattern.pattern for pattern in _SLOT_PATTERNS.values()) + ")"
+_COORDINATED_KEEP_AFTER = re.compile(
+    r"^\s*(?:(?:和|与|以及|及|、|\band\b)\s*" + _COORDINATED_SLOT + r"\s*)*"
+    r"(?:都|均|全部|both|all)?\s*(?:保持原样|保持不变|保持不动|维持原样|不变|unchanged|as-is)",
+    re.I,
+)
+
+
+def _slot_context(
+    question: str, match: re.Match[str], before_limit: int, after_limit: int, *, clause_scoped: bool,
+) -> tuple[str, str]:
+    before = question[max(0, match.start() - before_limit):match.start()]
+    after = question[match.end():match.end() + after_limit]
+    if clause_scoped:
+        # A change verb in the preceding clause cannot grant authority to
+        # modify pieces named in a subsequent keep/description clause.
+        before = _CLAUSE_BOUNDARY.split(before)[-1]
+        after = _CLAUSE_BOUNDARY.split(after, maxsplit=1)[0]
+    return before, after
+
+
+def _requested_slots(question: str, *, clause_scoped: bool = False) -> set[Slot]:
     """Recognize a slot only when its nearest instruction changes or adds it."""
     result: set[Slot] = set()
     for slot, pattern in _SLOT_PATTERNS.items():
         for match in pattern.finditer(question):
-            before = question[max(0, match.start() - 20):match.start()]
-            after = question[match.end():match.end() + 16]
+            before, after = _slot_context(question, match, 20, 16, clause_scoped=clause_scoped)
             change_matches = list(_CHANGE_VERBS.finditer(before))
             preserve_matches = list(_PRESERVE_VERBS.finditer(before))
             last_change = change_matches[-1] if change_matches else None
@@ -308,7 +329,7 @@ def _requested_slots(question: str) -> set[Slot]:
                 is not None
                 and _NEGATED_CHANGE_AFTER.search(after) is None
             )
-            additive_context = question[max(0, match.start() - 20):match.end()]
+            additive_context = before + match.group()
             additive_matches = list(_ADDITIVE_VERBS.finditer(additive_context))
             last_additive = additive_matches[-1] if additive_matches else None
             add_before = (
@@ -327,13 +348,12 @@ def _requested_slots(question: str) -> set[Slot]:
     return result
 
 
-def _preserved_slots(question: str) -> set[Slot]:
+def _preserved_slots(question: str, *, clause_scoped: bool = False) -> set[Slot]:
     """Slots the user explicitly said to keep, including positive preservation."""
     result: set[Slot] = set()
     for slot, pattern in _SLOT_PATTERNS.items():
         for match in pattern.finditer(question):
-            before = question[max(0, match.start() - 24):match.start()]
-            after = question[match.end():match.end() + 24]
+            before, after = _slot_context(question, match, 24, 24, clause_scoped=clause_scoped)
             change_matches = list(_CHANGE_VERBS.finditer(before))
             preserve_matches = list(_PRESERVE_VERBS.finditer(before))
             last_change = change_matches[-1] if change_matches else None
@@ -341,10 +361,9 @@ def _preserved_slots(question: str) -> set[Slot]:
             negated_change_before = (
                 last_change is not None and _negated_change(before, last_change)
             )
-            preserve_context_start = max(0, match.start() - 24)
-            additive_after_preserve = question[
-                preserve_context_start + last_preserve.end():match.end()
-            ] if last_preserve is not None else ""
+            additive_after_preserve = (
+                before[last_preserve.end():] + match.group() if last_preserve is not None else ""
+            )
             later_additive = (
                 last_preserve is not None
                 and _ADDITIVE_VERBS.search(additive_after_preserve) is not None
@@ -355,11 +374,13 @@ def _preserved_slots(question: str) -> set[Slot]:
                 and not later_additive
                 and not _negated_preserve(before, last_preserve)
             )
-            positive_preserve_after = re.match(
-                r"^\s*(?:保持原样|保持不变|保持不动|维持原样|不变|unchanged|as-is)",
-                after,
-                re.I,
-            ) is not None
+            positive_preserve_after = (
+                _COORDINATED_KEEP_AFTER.match(after) is not None if clause_scoped else re.match(
+                    r"^\s*(?:保持原样|保持不变|保持不动|维持原样|不变|unchanged|as-is)",
+                    after,
+                    re.I,
+                ) is not None
+            )
             if (
                 negated_change_before
                 or _NEGATED_CHANGE_AFTER.search(after)
@@ -429,8 +450,11 @@ def build_designer_task_plan(
     if redesign_all and current and not explicit_full:
         raise ValueError("a full redesign requires an explicit request from the user")
 
-    requested = _requested_slots(question)
-    preserved_categories = _preserved_slots(question)
+    # Old pinned policy remains replay-compatible. New runs and non-Durable
+    # calls use clause-local scope; explicit contradictions still fail closed.
+    clause_scoped = budget is None or budget.policy_version == DESIGNER_SCHEDULER_POLICY_VERSION
+    requested = _requested_slots(question, clause_scoped=clause_scoped)
+    preserved_categories = _preserved_slots(question, clause_scoped=clause_scoped)
     broad_style_intent = bool(_BROAD_STYLE_INTENT.search(question)) or (
         bool(_NEXT_OUTFIT_INTENT.search(question))
         and not bool(_NEGATED_NEXT_OUTFIT.search(question))

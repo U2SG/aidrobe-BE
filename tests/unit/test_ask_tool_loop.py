@@ -254,6 +254,26 @@ async def test_scheduled_designer_reserves_verification_before_optional_search(m
     assert "PRIVATE_REFERENCE" in seen[1]["messages"][0]["content"]
 
 
+async def test_scheduled_designer_bounds_setup_rejection_to_one_repair(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup1", prompt=2800),
+        _usage_reply(name="update_design_brief", call_id="setup2", prompt=3000),
+    ], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        assert name == "update_design_brief"
+        return ToolResult({"error": "task_plan_conflicts_with_user_scope"}, "")
+
+    with ask_execution_policy(_scheduled_policy()), deferred_material_prompt(" PRIVATE_REFERENCE"):
+        answer = await _llm().ask_with_tools("User design " * 100, "Indoor outfit", DESIGN_TOOLS, execute,
+                                             json_mode=True)
+    assert len(seen) == 2 and answer.rounds == 2
+    assert answer.failure_reason == "design_setup_rejected"
+    assert not answer.text and answer.tokens_used == 6000
+    assert all("PRIVATE_REFERENCE" not in json.dumps(request) for request in seen)
+
+
 async def test_scheduled_designer_without_probe_keeps_weather_and_search_tools(monkeypatch) -> None:
     seen: list[dict[str, Any]] = []
     final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
