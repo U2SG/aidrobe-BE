@@ -1112,6 +1112,7 @@ async def answer_question(
             .order_by(*priority_order)
         )
     )
+    small_complete_pool = len(pool) <= 12 < _PER_CATEGORY_FETCH_CAP
     if conversations_enabled and existing_rejected_ids:
         pool = [item for item in pool if str(item.id) not in existing_rejected_ids]
     # Curate to a stable, explainable set; the focused item (if any) is pinned
@@ -1257,6 +1258,9 @@ async def answer_question(
             initial_preferences=preference_memory,
             modified_category_tendencies=modified_category_tendencies,
             image_reference=has_reference_image(materials),
+            candidate_snapshot_complete=(small_complete_pool and {item.id for item in pool}.issubset(
+                item.id for item in items
+            )),
         )
     system_prompt = _build_system_prompt(
         user_id,

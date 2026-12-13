@@ -12,8 +12,11 @@ from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
+    DESIGNER_SCHEDULER_POLICY_VERSION,
+    AskExecutionPolicy,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
+    ask_execution_policy,
     provider_correlation,
     provider_request_recording,
 )
@@ -203,6 +206,88 @@ async def test_reference_contents_only_reach_provider_after_designer_setup(monke
     assert _offered_names(seen[0]) == {"update_design_brief"}
     assert seen[0]["tool_choice"] == {"type": "function", "function": {"name": "update_design_brief"}}
     assert all("PRIVATE_SOURCE_ONLY_AFTER_SETUP" in request["messages"][0]["content"] for request in seen[1:])
+
+
+def _scheduled_policy(*, budget: int = 16_000, version: str = DESIGNER_SCHEDULER_POLICY_VERSION):
+    return AskExecutionPolicy(
+        provider="qwen", model="qwen3.8-flash", route_mode="static", route_reason="static_provider",
+        complexity_score=3, max_rounds=5, max_total_tokens=budget,
+        max_output_tokens_per_round=2048, timeout_seconds=30, policy_version=version,
+    )
+
+
+def _usage_reply(*, name=None, args=None, call_id="c", content="", prompt=3000, completion=100):
+    reply = _reply(content, [_call(name, args or {}, call_id)] if name else None, prompt + completion)
+    reply["usage"].update(prompt_tokens=prompt, completion_tokens=completion)
+    return reply
+
+
+async def test_scheduled_designer_reserves_verification_before_optional_search(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=2800),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=3100),
+        _usage_reply(content=final, prompt=3200),
+    ], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, name)
+        assert name == "validate_outfit"
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with ask_execution_policy(_scheduled_policy()), deferred_material_prompt(" PRIVATE_REFERENCE"):
+        answer = await _llm().ask_with_tools("User design " * 100, "Indoor outfit", DESIGN_TOOLS, execute,
+                                             json_mode=True)
+    assert executed == ["update_design_brief", "validate_outfit"]
+    assert answer.rounds == 3 and answer.text == final and answer.failure_reason is None
+    assert answer.tokens_used == 9400
+    assert _offered_names(seen[0]) == {"update_design_brief"}
+    assert _offered_names(seen[1]) == {"validate_outfit"}
+    assert seen[1]["tool_choice"] == {"type": "function", "function": {"name": "validate_outfit"}}
+    assert seen[1]["max_tokens"] <= 512
+    assert not _offered_names(seen[2]) and "tool_choice" not in seen[2]
+    assert "PRIVATE_REFERENCE" not in json.dumps(seen[0])
+    assert "PRIVATE_REFERENCE" in seen[1]["messages"][0]["content"]
+
+
+async def test_scheduled_designer_without_probe_keeps_weather_and_search_tools(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=100),
+        _usage_reply(name="get_weather", call_id="weather", prompt=100),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=100),
+        _usage_reply(content=final, prompt=100),
+    ], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        if name == "update_design_brief":
+            return ToolResult({"updated": True}, name)
+        if name == "get_weather":
+            return ToolResult({"temperature_c": 20}, name)
+        return ToolResult({"valid": True}, name)
+
+    with ask_execution_policy(_scheduled_policy()):
+        answer = await _llm().ask_with_tools("sys", "Check weather first", DESIGN_TOOLS, execute, json_mode=True)
+    assert {"get_weather", "search_wardrobe"}.issubset(_offered_names(seen[1]))
+    assert answer.text == final and answer.rounds == 4
+
+
+async def test_scheduled_design_does_not_dispatch_obviously_unaffordable_input(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [_usage_reply(name="update_design_brief", prompt=2800, completion=100)], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, name)
+
+    with ask_execution_policy(_scheduled_policy(budget=3200)), deferred_material_prompt("reference " * 200):
+        answer = await _llm().ask_with_tools("sys " * 100, "Indoor outfit", DESIGN_TOOLS, execute, json_mode=True)
+    assert len(seen) == 1 and answer.tokens_used == 2900 and answer.rounds == 1
+    assert answer.failure_reason == "budget_exhausted"
 
 
 async def test_direct_reference_validation_reserves_first_round_and_finishes(monkeypatch) -> None:
@@ -819,6 +904,36 @@ async def test_tool_round_recovery_reexecutes_read_tools_and_rebuilds_chat_trans
     assert seen[1]["messages"][-2]["content"] == ""
     assert seen[1]["messages"][-2]["tool_calls"][0]["function"]["name"] == "search_wardrobe"
     assert json.loads(seen[1]["messages"][-1]["content"]) == {"items": [{"position": 2}]}
+
+
+async def test_scheduled_designer_recovery_rebuilds_probe_without_repeating_setup(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1000),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1200),
+        _usage_reply(content=final, prompt=1100),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_on_start=2)
+    tools = [replace(tool, replay_policy="reexecute") for tool in DESIGN_TOOLS]
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, name)
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy()), deferred_material_prompt(" PRIVATE_REFERENCE"),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys " * 100, "Indoor outfit", tools, execute, json_mode=True)
+        recorder.crash_on_start = None
+        answer = await _llm().ask_with_tools("sys " * 100, "Indoor outfit", tools, execute, json_mode=True)
+    assert len(seen) == 3 and answer.text == final
+    assert _offered_names(seen[1]) == {"validate_outfit"}
+    assert not _offered_names(seen[2])
+    assert answer.tokens_used == 3600
 
 
 async def test_tool_round_recovery_reconstructs_brief_evidence_without_persisting_quote(

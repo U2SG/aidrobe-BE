@@ -8,6 +8,9 @@ from typing import Any, Protocol
 from uuid import UUID
 
 
+DESIGNER_SCHEDULER_POLICY_VERSION = "designer-agent-runtime/2"
+
+
 @dataclass(frozen=True)
 class AskExecutionPolicy:
     provider: str

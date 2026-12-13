@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from itertools import product
+from itertools import combinations, product
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -28,6 +28,7 @@ from app.application.ports.ask_database import current_ask_tool_read_factory
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
+    DESIGNER_SCHEDULER_POLICY_VERSION,
     ToolReplayUnsafe,
     current_ask_execution_policy,
     current_provider_correlation_id,
@@ -121,6 +122,28 @@ def explicit_indoor_outfit_verification(question: str) -> bool:
         question, re.IGNORECASE,
     )
     return indoor is not None and verification is not None
+
+
+def explicit_indoor_design(question: str) -> bool:
+    """Only explicit indoor requests with no unresolved weather/date context.
+
+    This gates a scheduling optimization, not design intent or permissions.
+    The task plan and final validator remain authoritative.
+    """
+    if _NO_COMPLETE_LOOK.search(question) or explicit_single_piece_request(question):
+        return False
+    if re.search(
+        r"[「」『』“”\"\n]|翻译|假设|示例|如果|室外|室内外|户外|天气|气温|下雨|降温|明天|后天|"
+        r"\d{1,2}[月日]|旅行|出差|"
+        r"\b(?:weather|temperature|outdoor|tomorrow|forecast|translate|suppose|if|travel)\b",
+        question, re.IGNORECASE,
+    ):
+        return False
+    if re.search(r"(?:不要|不在|不是|别在|非)\s*(?:室内|办公室内|办公室里)", question):
+        return False
+    if re.search(r"\b(?:not|never|no)\s+(?:indoors?|inside)\b", question, re.IGNORECASE):
+        return False
+    return re.search(r"室内|办公室内|办公室里|\bindoors?\b", question, re.IGNORECASE) is not None
 
 
 def _style_terms(raw: str | None) -> set[str]:
@@ -379,6 +402,7 @@ class AskButler:
         initial_preferences: dict[str, list[dict[str, Any]]] | None = None,
         modified_category_tendencies: list[tuple[str, int]] | None = None,
         image_reference: bool = False,
+        candidate_snapshot_complete: bool = False,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -395,6 +419,8 @@ class AskButler:
             and has_first_outfit_core(item.category for item in items)
             and explicit_indoor_outfit_verification(question)
         )
+        self._initial_items = tuple(items)
+        self._candidate_snapshot_complete = candidate_snapshot_complete and len(items) <= 12
         self.current_outfit_ids = set(current_outfit_ids or [])
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
@@ -728,7 +754,7 @@ class AskButler:
         self._checked.clear()
         self.brief_updated = True
         await report_ask_process(PLAN_ACTIVITY, public_plan_content(plan, committed=False))
-        return ToolResult({
+        result: dict[str, Any] = {
             "updated": True,
             "preferences": self.effective_preferences,
             "task_plan": {
@@ -754,7 +780,55 @@ class AskButler:
                 ],
                 "verification_required": plan.verification_required,
             },
-        }, "Updated your design brief" if self.lang == "en" else "更新了本次穿搭目标")
+        }
+        if candidate_sets := self._preflight_design_candidates():
+            result["candidate_probe"] = {
+                "position_sets": candidate_sets,
+                "instruction": (
+                    "Snapshot feasibility only, NOT a verification. Select or compare suitable sets "
+                    "using the current request and references, then call validate_outfit. "
+                    "These are examples, not required selections. Do not invent or copy unowned pieces."
+                ),
+            }
+        return ToolResult(result, "Updated your design brief" if self.lang == "en" else "更新了本次穿搭目标")
+
+    def _preflight_design_candidates(self) -> list[list[int]]:
+        """Find a few scope-feasible sets in the complete, bounded input snapshot.
+
+        No new DB query and no approval cache entries. The real verification
+        re-reads the exact set, checking availability, plan, date and occasion.
+        A missing result never forbids the normal evidence/search path.
+        """
+        policy = current_ask_execution_policy()
+        if (
+            policy is None or policy.policy_version != DESIGNER_SCHEDULER_POLICY_VERSION
+            or not self._candidate_snapshot_complete or self.task_plan is None
+            or self.design_constraints is None or self.design_constraints.scene == "travel"
+            or self.requested_date != self.today or not explicit_indoor_design(self.question)
+            or self.focused_item_id is not None
+        ):
+            return []
+        eligible = [
+            item for item in self._initial_items
+            if item.id not in self.excluded_ids and item.deleted_at is None
+            and item.status == WardrobeItemStatus.WEARABLE.value
+            and item.fit_status != FitStatus.NO_LONGER_FITS.value
+            and item.category in _CORE_CATEGORIES
+        ]
+        # At most 12 input items (4096 subsets); no unbounded cartesian search.
+        # Keep representative short sets. The model still chooses by style.
+        sets: list[list[int]] = []
+        for size in range(2, min(5, len(eligible)) + 1):
+            for combination in combinations(eligible, size):
+                items = list(combination)
+                if (
+                    self._task_plan_violation(items) is None
+                    and not _outfit_issues(items, self.today, self.requested_occasion, None)
+                ):
+                    sets.append(sorted(self._known_positions[item.id] for item in items))
+                    if len(sets) == 4:
+                        return sets
+        return sets
 
     def _tool_read_session(self) -> AsyncSession:
         # A provider's total deadline may cancel a DB query. Use an independent

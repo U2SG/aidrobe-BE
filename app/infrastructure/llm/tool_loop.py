@@ -8,6 +8,8 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from math import ceil
 from time import monotonic
 from typing import Any, Literal, NoReturn, Protocol
 
@@ -16,6 +18,7 @@ import httpx
 from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
+    DESIGNER_SCHEDULER_POLICY_VERSION,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
     complete_provider_tool_round,
@@ -33,6 +36,51 @@ from app.infrastructure.llm.request_context import ProviderRequestIdentity, prov
 _MAX_TOOL_CALLS_PER_ROUND = 4
 _MAX_TRACE_TEXT = 12_000
 _READ_ONLY_EVIDENCE_TOOLS = frozenset({"search_wardrobe", "get_weather"})
+
+
+@dataclass
+class _ObservedInputBudget:
+    """Approximate the next input cost from this Run's actual provider usage.
+
+    JSON byte size is a scaling proxy, NOT a provider tokenizer. The ledger
+    still enforces actual reported usage; no estimate is used before one
+    provider reports a nonzero prompt count.
+    """
+
+    prompt_tokens: int = 0
+    prompt_bytes: int = 0
+
+    @staticmethod
+    def size(messages: list[dict[str, Any]], definitions: list[dict[str, Any]]) -> int:
+        return len(json.dumps(
+            {"messages": messages, "tools": definitions}, ensure_ascii=False,
+            separators=(",", ":"), default=str, allow_nan=False,
+        ).encode("utf-8"))
+
+    def observe(self, tokens: int, size: int) -> None:
+        if tokens > 0 and size > 0:
+            self.prompt_tokens, self.prompt_bytes = tokens, size
+
+    def estimate(self, size: int) -> int:
+        if not self.prompt_bytes:
+            return 0
+        # Account for growing transcripts and changed advertised tool schemas.
+        # A small margin allows protocol overhead to differ between rounds.
+        return ceil(self.prompt_tokens * size / self.prompt_bytes) + 64
+
+
+def _has_candidate_probe(content: dict[str, Any]) -> bool:
+    probe = content.get("candidate_probe")
+    sets = probe.get("position_sets") if isinstance(probe, dict) else None
+    return (
+        isinstance(sets, list) and 1 <= len(sets) <= 4
+        and all(
+            isinstance(values, list) and 2 <= len(values) <= 5
+            and all(type(value) is int and value > 0 for value in values)
+            and len(values) == len(set(values))
+            for values in sets
+        )
+    )
 
 
 def _trace_payload(value: Any) -> dict[str, Any]:
@@ -286,6 +334,14 @@ async def run_ask_tool_loop(
         execution_policy.max_output_tokens_per_round if execution_policy is not None
         else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
     )
+    scheduled_design = (
+        execution_policy is not None and execution_policy.policy_version == DESIGNER_SCHEDULER_POLICY_VERSION
+        and setup_tool is not None and verification_tool is not None
+    )
+    input_budget = _ObservedInputBudget()
+    candidate_probe_ready = False
+    probe_check_offered = False
+    scheduled_checks = 0
     deferred_reference = current_deferred_material_prompt()
     if deferred_reference and setup_tool is None:
         raise ToolReplayUnsafe("material reference requires a Designer setup tool")
@@ -294,6 +350,13 @@ async def run_ask_tool_loop(
 
     def effective_prompt() -> str:
         return system_prompt + (deferred_reference if setup_done else "")
+
+    def tool_message_content(value: Any) -> str:
+        return json.dumps(
+            value, ensure_ascii=False, default=str, allow_nan=False,
+            separators=(",", ":") if scheduled_design else None,
+        )
+
     verified = False
     comparison_ready = False
     auth_headers = {"Authorization": f"Bearer {api_key}"}
@@ -368,6 +431,12 @@ async def run_ask_tool_loop(
                             tool_trace=trace, failure_reason="budget_exhausted",
                         )
                     if status == "final":
+                        if scheduled_design:
+                            messages[0] = {"role": "system", "content": effective_prompt()}
+                            input_budget.observe(
+                                max(0, int(checkpoint.get("prompt_tokens") or 0)),
+                                input_budget.size(messages, []),
+                            )
                         if stored_calls:
                             raise ToolReplayUnsafe("final checkpoint unexpectedly contains tool calls")
                         final_checkpoint = True
@@ -388,6 +457,16 @@ async def run_ask_tool_loop(
                             or any(not isinstance(name, str) for name in offered_tools)):
                         raise ToolReplayUnsafe("checkpointed offered-tool set is invalid")
                     offered_names = set(offered_tools)
+                    if scheduled_design:
+                        messages[0] = {"role": "system", "content": effective_prompt()}
+                        input_budget.observe(
+                            max(0, int(checkpoint.get("prompt_tokens") or 0)),
+                            input_budget.size(messages, [
+                                tool for tool in tool_defs if tool["function"]["name"] in offered_names
+                            ]),
+                        )
+                        if candidate_probe_ready and offered_names == {verification_tool}:
+                            probe_check_offered = True
                     receipts = checkpoint.get("tool_receipts")
                     if isinstance(receipts, str):
                         try:
@@ -485,6 +564,8 @@ async def run_ask_tool_loop(
                                 verified = False
                                 comparison_ready = False
                                 evidence_seen.clear()
+                                candidate_probe_ready = scheduled_design and _has_candidate_probe(result.content)
+                                probe_check_offered = False
                             elif name == outfit_check and _has_verified_comparison(result.content):
                                 comparison_ready = True
                                 verified = True
@@ -513,9 +594,7 @@ async def run_ask_tool_loop(
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(
-                                result.content, ensure_ascii=False, default=str, allow_nan=False,
-                            ),
+                            "content": tool_message_content(result.content),
                         })
                         phase = "provider"
                     await complete_provider_tool_round(checkpoint["request_attempt_id"])
@@ -579,35 +658,64 @@ async def run_ask_tool_loop(
                         if original_deadline is not None else final_answer_deadline
                     )
                 required_tool = None
+                remaining_tokens = max_total_tokens - tokens
+                # A real feasible snapshot, not a model's self-assessment,
+                # makes the first post-setup verification mandatory. If it
+                # fails, the ordinary read path remains available while there
+                # is enough budget for a check and a final answer.
                 if not final:
                     if not setup_done:
                         required_tool = setup_tool
+                    elif scheduled_design and candidate_probe_ready and not probe_check_offered:
+                        required_tool = verification_tool
+                        scheduled_checks += 1
                     elif rounds == round_limit - 1:
                         required_tool = verification_tool or (outfit_check if last_check_only else None)
-                remaining_tokens = max_total_tokens - tokens
-                if remaining_tokens <= 0:
+                    elif scheduled_design and candidate_probe_ready:
+                        estimated = input_budget.estimate(input_budget.size(messages, available_defs))
+                        if estimated and remaining_tokens < 3 * (estimated + 256):
+                            required_tool = verification_tool
+                            scheduled_checks += 1
+                offered = (
+                    [tool for tool in available_defs if tool["function"]["name"] == required_tool]
+                    if required_tool is not None else available_defs
+                )
+                if scheduled_design and final:
+                    # Do not pay to resend unused tool schemas in the final
+                    # natural-language round. Historical call/receipt messages
+                    # still contain the complete verified evidence.
+                    offered = []
+                offered_names = {tool["function"]["name"] for tool in offered}
+                if scheduled_design and candidate_probe_ready and required_tool == verification_tool:
+                    probe_check_offered = True
+                logical_input_size = input_budget.size(messages, offered) if scheduled_design else 0
+                estimated_input = input_budget.estimate(logical_input_size) if scheduled_design else 0
+                output_allowance = min(max_output_tokens, remaining_tokens - estimated_input)
+                if scheduled_design and not final and required_tool is not None:
+                    output_allowance = min(output_allowance, 512 if required_tool == verification_tool else 1024)
+                if remaining_tokens <= 0 or (scheduled_design and output_allowance < 128):
+                    # Do not issue an obviously unaffordable paid request.
+                    # A forecast is approximate; report budget exhaustion, not
+                    # a fabricated answer or an unverified outfit.
                     return ToolAskAnswer(
-                        text="", tokens_used=tokens, used=used, rounds=rounds,
+                        text="", tokens_used=tokens, used=used, rounds=rounds - int(scheduled_design),
                         tool_trace=trace, failure_reason="budget_exhausted",
                     )
                 payload: dict[str, Any] = {
                     "model": model,
                     "messages": messages,
                     "temperature": 0.0 if final_repair_attempted else (0.2 if verified else 0.8),
-                    "max_tokens": min(max_output_tokens, remaining_tokens),
+                    "max_tokens": output_allowance,
                     **extra_payload,
                 }
-                offered = (
-                    [tool for tool in available_defs if tool["function"]["name"] == required_tool]
-                    if required_tool is not None else available_defs
-                )
-                offered_names = {tool["function"]["name"] for tool in offered}
-                if tool_defs:
+                if tool_defs and not (scheduled_design and final):
                     payload["tools"] = offered
                     if final:
                         payload["tool_choice"] = "none"
                     elif required_tool is not None and (
-                        required_tool == verification_tool or (deferred_reference and required_tool == setup_tool)
+                        required_tool == verification_tool or (
+                            required_tool == setup_tool and (deferred_reference or scheduled_design)
+                        )
                     ):
                         payload["tool_choice"] = {"type": "function", "function": {"name": required_tool}}
                     else:
@@ -629,6 +737,8 @@ async def run_ask_tool_loop(
                 response.raise_for_status()
                 raw_data = response.json()
                 usage_total, usage_prompt, usage_completion = _extract_usage(raw_data)
+                if scheduled_design:
+                    input_budget.observe(usage_prompt, logical_input_size)
                 response_id = raw_data.get("id")
                 response_model = raw_data.get("model")
                 tokens += usage_total
@@ -715,7 +825,8 @@ async def run_ask_tool_loop(
                                          rounds=rounds, tool_trace=trace, failure_reason="invalid_output")
                 calls = calls[:_MAX_TOOL_CALLS_PER_ROUND]
                 messages.append(
-                    {"role": "assistant", "content": message.get("content") or "", "tool_calls": calls}
+                    {"role": "assistant", "content": "" if scheduled_design else message.get("content") or "",
+                     "tool_calls": calls}
                 )
                 validation_failed = False
                 only_successful_reads = bool(calls)
@@ -771,6 +882,8 @@ async def run_ask_tool_loop(
                             verified = False
                             comparison_ready = False
                             evidence_seen.clear()
+                            candidate_probe_ready = scheduled_design and _has_candidate_probe(result.content)
+                            probe_check_offered = False
                         elif name == outfit_check and _has_verified_comparison(result.content):
                             comparison_ready = True
                             verified = True
@@ -809,7 +922,7 @@ async def run_ask_tool_loop(
                         {
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(result.content, ensure_ascii=False, default=str, allow_nan=False),
+                            "content": tool_message_content(result.content),
                         }
                     )
                     phase = "provider"
@@ -820,7 +933,7 @@ async def run_ask_tool_loop(
                     # A provider ignoring the advertised capability set must
                     # not spend the rest of the turn retrying impossible calls.
                     round_limit = min(round_limit, rounds + 1)
-                if (validation_failed and verification_tool is not None and not verified
+                if (not scheduled_design and validation_failed and verification_tool is not None and not verified
                         and rounds == round_limit - 1 and not repair_used):
                     # A rejected mandatory verification still gets its original
                     # one bounded repair opportunity after shortening the read loop.
@@ -867,7 +980,8 @@ async def run_ask_tool_loop(
                     provider_tokens=tokens, prompt_tokens=prompt_tokens_total,
                     completion_tokens=completion_tokens_total, provider_usage_missing=provider_usage_missing,
                     call_limit_rejections=call_limit_rejections, invalid_final_count=invalid_final_count,
-                    final_repair_attempted=final_repair_attempted)
+                    final_repair_attempted=final_repair_attempted,
+                    scheduled_design=scheduled_design, planned_verification_rounds=scheduled_checks)
 
 
 def _extract_usage(data: dict[str, Any]) -> tuple[int, int, int]:
