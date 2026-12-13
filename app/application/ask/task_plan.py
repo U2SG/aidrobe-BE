@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.application.ports.llm_context import DESIGNER_SCHEDULER_POLICY_VERSION, AskExecutionPolicy
+from app.application.ports.llm_context import SCHEDULED_DESIGN_POLICY_VERSIONS, AskExecutionPolicy
 
 Slot = Literal["top", "bottom", "outerwear", "dress", "shoes"]
 PlanMode = Literal["local_adjustment", "additive_refinement", "full_redesign"]
@@ -452,7 +452,7 @@ def build_designer_task_plan(
 
     # Old pinned policy remains replay-compatible. New runs and non-Durable
     # calls use clause-local scope; explicit contradictions still fail closed.
-    clause_scoped = budget is None or budget.policy_version == DESIGNER_SCHEDULER_POLICY_VERSION
+    clause_scoped = budget is None or budget.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
     requested = _requested_slots(question, clause_scoped=clause_scoped)
     preserved_categories = _preserved_slots(question, clause_scoped=clause_scoped)
     broad_style_intent = bool(_BROAD_STYLE_INTENT.search(question)) or (

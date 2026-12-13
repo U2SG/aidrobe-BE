@@ -18,10 +18,12 @@ import httpx
 from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
-    DESIGNER_SCHEDULER_POLICY_VERSION,
+    DESIGNER_CANDIDATE_POLICY_VERSION,
+    SCHEDULED_DESIGN_POLICY_VERSIONS,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
     complete_provider_tool_round,
+    current_ask_candidate_fingerprint,
     current_ask_execution_policy,
     current_provider_correlation_id,
     load_provider_tool_rounds,
@@ -265,8 +267,14 @@ def _restore_tool_call(call: dict[str, Any], question: str) -> tuple[str, dict[s
 
 
 def _tool_receipt(name: str, result: ToolResult, replay_policy: str) -> dict[str, Any]:
+    # Include the private turn-local position map in the digest for new
+    # Designer executions. Identical-looking garments must not alias.
+    value = (
+        {"content": result.content, "position_sha256": result.replay_context_sha256}
+        if result.replay_context_sha256 is not None else result.content
+    )
     payload = json.dumps(
-        result.content, ensure_ascii=False, default=str, allow_nan=False, sort_keys=True, separators=(",", ":"),
+        value, ensure_ascii=False, default=str, allow_nan=False, sort_keys=True, separators=(",", ":"),
     )
     return {
         "tool": name[:80],
@@ -335,11 +343,22 @@ async def run_ask_tool_loop(
         else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
     )
     scheduled_design = (
-        execution_policy is not None and execution_policy.policy_version == DESIGNER_SCHEDULER_POLICY_VERSION
+        execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
         and setup_tool is not None and verification_tool is not None
     )
+    strict_candidate_replay = (
+        scheduled_design and execution_policy is not None
+        and execution_policy.policy_version == DESIGNER_CANDIDATE_POLICY_VERSION
+    )
+    initial_fingerprint = current_ask_candidate_fingerprint()
+    if strict_candidate_replay and (
+        not isinstance(initial_fingerprint, str) or len(initial_fingerprint) != 64
+    ):
+        raise ToolReplayUnsafe("Designer candidate identity is missing")
     input_budget = _ObservedInputBudget()
     candidate_probe_ready = False
+    candidate_probe_sampled = False
+    sampled_exploration_offered = False
     probe_check_offered = False
     scheduled_checks = 0
     setup_failed_rounds = 0
@@ -423,6 +442,11 @@ async def run_ask_tool_loop(
                         or stored_message.get("content") != ""
                     ):
                         raise ToolReplayUnsafe("checkpointed assistant message is missing or contains prose")
+                    if (
+                        strict_candidate_replay
+                        and stored_message.get("candidate_snapshot_sha256") != initial_fingerprint
+                    ):
+                        raise ToolReplayUnsafe("Designer candidate positions changed since the original provider round")
                     stored_calls = stored_message.get("tool_calls") or []
                     if status == "budget_exhausted":
                         if row_index != len(checkpoint_rounds) - 1 or stored_calls:
@@ -475,6 +499,8 @@ async def run_ask_tool_loop(
                         )
                         if candidate_probe_ready and offered_names == {verification_tool}:
                             probe_check_offered = True
+                        if candidate_probe_sampled and "search_wardrobe" in offered_names:
+                            sampled_exploration_offered = True
                     receipts = checkpoint.get("tool_receipts")
                     if isinstance(receipts, str):
                         try:
@@ -555,6 +581,13 @@ async def run_ask_tool_loop(
                         else:
                             phase = "tool"
                             result = await execute(name, arguments or {})
+                        previous_receipt = receipts.get(call_id)
+                        if strict_candidate_replay and previous_receipt is not None:
+                            expected_receipt = _tool_receipt(
+                                name, result, spec.replay_policy if spec is not None else "fail_closed",
+                            )
+                            if previous_receipt != expected_receipt:
+                                raise ToolReplayUnsafe("Designer tool evidence changed during recovery")
                         content = _trace_payload(result.content)
                         failed = bool(content.get("error")) or (
                             isinstance(result.content, dict) and result.content.get("valid") is False
@@ -573,6 +606,14 @@ async def run_ask_tool_loop(
                                 comparison_ready = False
                                 evidence_seen.clear()
                                 candidate_probe_ready = scheduled_design and _has_candidate_probe(result.content)
+                                probe = result.content.get("candidate_probe")
+                                candidate_probe_sampled = (
+                                    strict_candidate_replay and candidate_probe_ready and isinstance(probe, dict)
+                                    and probe.get("sampled") is True
+                                )
+                                if candidate_probe_sampled:
+                                    max_successful_calls.setdefault("search_wardrobe", 1)
+                                sampled_exploration_offered = False
                                 probe_check_offered = False
                             elif name == outfit_check and _has_verified_comparison(result.content):
                                 comparison_ready = True
@@ -684,13 +725,25 @@ async def run_ask_tool_loop(
                     if not setup_done:
                         required_tool = setup_tool
                     elif scheduled_design and candidate_probe_ready and not probe_check_offered:
-                        required_tool = verification_tool
-                        scheduled_checks += 1
+                        # A sampled closet is not exhaustive. Permit one
+                        # focused evidence round ONLY if both check and final
+                        # still fit the measured remaining budget and round cap.
+                        estimated = input_budget.estimate(input_budget.size(messages, available_defs))
+                        can_explore_sample = (
+                            candidate_probe_sampled and not sampled_exploration_offered and estimated > 0
+                            and rounds + 2 <= round_limit
+                            and remaining_tokens >= 3 * (estimated + 256)
+                        )
+                        if not can_explore_sample:
+                            required_tool = verification_tool
+                            scheduled_checks += 1
                     elif rounds == round_limit - 1:
                         required_tool = verification_tool or (outfit_check if last_check_only else None)
                     elif scheduled_design and candidate_probe_ready:
                         estimated = input_budget.estimate(input_budget.size(messages, available_defs))
-                        if estimated and remaining_tokens < 3 * (estimated + 256):
+                        if (candidate_probe_sampled and sampled_exploration_offered) or (
+                            estimated and remaining_tokens < 3 * (estimated + 256)
+                        ):
                             required_tool = verification_tool
                             scheduled_checks += 1
                 offered = (
@@ -705,6 +758,8 @@ async def run_ask_tool_loop(
                 offered_names = {tool["function"]["name"] for tool in offered}
                 if scheduled_design and candidate_probe_ready and required_tool == verification_tool:
                     probe_check_offered = True
+                if candidate_probe_sampled and not final and "search_wardrobe" in offered_names:
+                    sampled_exploration_offered = True
                 logical_input_size = input_budget.size(messages, offered) if scheduled_design else 0
                 estimated_input = input_budget.estimate(logical_input_size) if scheduled_design else 0
                 output_allowance = min(max_output_tokens, remaining_tokens - estimated_input)
@@ -787,6 +842,8 @@ async def run_ask_tool_loop(
                 else:
                     checkpoint_message = _checkpoint_assistant_message(message, question, offered_names)
                     checkpoint_status = "tool_calls_pending"
+                if strict_candidate_replay:
+                    checkpoint_message["candidate_snapshot_sha256"] = initial_fingerprint
                 await record_provider_response_received(
                     identity.request_attempt_id,
                     provider_request_id=provider_request_id(response, raw_data),
@@ -905,6 +962,14 @@ async def run_ask_tool_loop(
                             comparison_ready = False
                             evidence_seen.clear()
                             candidate_probe_ready = scheduled_design and _has_candidate_probe(result.content)
+                            probe = result.content.get("candidate_probe")
+                            candidate_probe_sampled = (
+                                strict_candidate_replay and candidate_probe_ready and isinstance(probe, dict)
+                                and probe.get("sampled") is True
+                            )
+                            if candidate_probe_sampled:
+                                max_successful_calls.setdefault("search_wardrobe", 1)
+                            sampled_exploration_offered = False
                             probe_check_offered = False
                         elif name == outfit_check and _has_verified_comparison(result.content):
                             comparison_ready = True

@@ -103,6 +103,8 @@ class ToolResult:
     # Internal hint only: an authenticated turn-local read was reused.
     # Neither provider tool messages nor public API schemas serialize this flag.
     cache_hit: bool = False
+    # Private position-map identity for replay, not provider/public content.
+    replay_context_sha256: str | None = None
 
 
 @dataclass(frozen=True)

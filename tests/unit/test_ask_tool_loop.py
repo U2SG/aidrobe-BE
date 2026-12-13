@@ -12,10 +12,12 @@ from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
+    DESIGNER_CANDIDATE_POLICY_VERSION,
     DESIGNER_SCHEDULER_POLICY_VERSION,
     AskExecutionPolicy,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
+    ask_candidate_fingerprint,
     ask_execution_policy,
     provider_correlation,
     provider_request_recording,
@@ -252,6 +254,49 @@ async def test_scheduled_designer_reserves_verification_before_optional_search(m
     assert not _offered_names(seen[2]) and "tool_choice" not in seen[2]
     assert "PRIVATE_REFERENCE" not in json.dumps(seen[0])
     assert "PRIVATE_REFERENCE" in seen[1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("ample_budget", [False, True])
+async def test_sampled_designer_allows_at_most_one_evidence_round_then_verifies(monkeypatch, ample_budget) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    replies = [_usage_reply(name="update_design_brief", call_id="setup", prompt=1000 if ample_budget else 4000)]
+    if ample_budget:
+        replies.append(_reply(calls=[
+            _call("search_wardrobe", {"category": "bottom"}, "read1"),
+            _call("search_wardrobe", {"category": "top"}, "read2"),
+        ], tokens=1100))
+    replies += [
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check",
+                     prompt=1000 if ample_budget else 4000),
+        _usage_reply(content=final, prompt=1000 if ample_budget else 4000),
+    ]
+    _route(monkeypatch, replies, seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {
+                "position_sets": [[1, 2, 3], [1, 4, 3]], "sampled": True,
+            }}, name)
+        if name == "search_wardrobe":
+            return ToolResult({"items": [{"position": 4}]}, name)
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=DESIGNER_CANDIDATE_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        answer = await _llm().ask_with_tools("User design " * 300, "Indoor outfit", DESIGN_TOOLS, execute,
+                                             json_mode=True)
+    assert answer.text == final and answer.failure_reason is None
+    assert executed == (
+        ["update_design_brief", "search_wardrobe", "validate_outfit"] if ample_budget
+        else ["update_design_brief", "validate_outfit"]
+    )
+    assert _offered_names(seen[-2]) == {"validate_outfit"}
+    assert not _offered_names(seen[-1])
 
 
 async def test_scheduled_designer_bounds_setup_rejection_to_one_repair(monkeypatch) -> None:
@@ -954,6 +999,52 @@ async def test_scheduled_designer_recovery_rebuilds_probe_without_repeating_setu
     assert _offered_names(seen[1]) == {"validate_outfit"}
     assert not _offered_names(seen[2])
     assert answer.tokens_used == 3600
+
+
+@pytest.mark.parametrize("changed", ["initial", "tool_result", "position_map", "unchanged"])
+async def test_v3_designer_recovery_refuses_changed_position_or_tool_evidence(monkeypatch, changed) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1000),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1200),
+        _usage_reply(content=final, prompt=1100),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_on_start=2)
+    tools = [replace(tool, replay_policy="reexecute") for tool in DESIGN_TOOLS]
+    changed_result = False
+    changed_map = False
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        if name == "update_design_brief":
+            return ToolResult(
+                {"updated": True, "candidate_probe": {"position_sets": [[1, 2, 4 if changed_result else 3]]}},
+                name, replay_context_sha256="b" * 64 if changed_map else "a" * 64,
+            )
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=DESIGNER_CANDIDATE_POLICY_VERSION)),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        with ask_candidate_fingerprint("a" * 64), pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys " * 100, "Indoor outfit", tools, execute, json_mode=True)
+        stored = next(iter(recorder.rows.values()))
+        assert stored["assistant_message"]["candidate_snapshot_sha256"] == "a" * 64
+        receipt = dict(stored["tool_receipts"])
+        recorder.crash_on_start = None
+        changed_result = changed == "tool_result"
+        changed_map = changed == "position_map"
+        with ask_candidate_fingerprint("b" * 64 if changed == "initial" else "a" * 64):
+            if changed != "unchanged":
+                with pytest.raises(ToolReplayUnsafe):
+                    await _llm().ask_with_tools("sys " * 100, "Indoor outfit", tools, execute, json_mode=True)
+                assert len(seen) == 1
+                assert stored["tool_receipts"] == receipt
+            else:
+                answer = await _llm().ask_with_tools("sys " * 100, "Indoor outfit", tools, execute, json_mode=True)
+                assert answer.text == final and answer.tokens_used == 3600
+                assert len(seen) == 3
 
 
 async def test_tool_round_recovery_reconstructs_brief_evidence_without_persisting_quote(

@@ -18,6 +18,7 @@ from sqlalchemy import Select, func, nulls_last, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, plan_feasible_sets, position_fingerprint
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
 from app.application.ask.outfit_comparison import OutfitEvidence, compare_outfit_evidence, outfit_evidence
 from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
@@ -28,7 +29,7 @@ from app.application.ports.ask_database import current_ask_tool_read_factory
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
-    DESIGNER_SCHEDULER_POLICY_VERSION,
+    SCHEDULED_DESIGN_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
     current_provider_correlation_id,
@@ -403,6 +404,7 @@ class AskButler:
         modified_category_tendencies: list[tuple[str, int]] | None = None,
         image_reference: bool = False,
         candidate_snapshot_complete: bool = False,
+        candidate_snapshot_sampled: bool = False,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -421,6 +423,7 @@ class AskButler:
         )
         self._initial_items = tuple(items)
         self._candidate_snapshot_complete = candidate_snapshot_complete and len(items) <= 12
+        self._candidate_snapshot_sampled = candidate_snapshot_sampled and len(items) <= DESIGNER_SAMPLE_LIMIT
         self.current_outfit_ids = set(current_outfit_ids or [])
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
@@ -589,6 +592,13 @@ class AskButler:
                 + "、".join(repeated)
                 + "。当本轮目标和衣橱条件允许时，可以为这些类别准备更有区分度的备选；"
                 "这不是负面偏好，不得覆盖当前请求、保留项或锁定项。"
+            )
+        if self._candidate_snapshot_sampled:
+            details += (
+                "\nThe initial wardrobe positions are a season-aware, category-balanced SAMPLE, not the whole "
+                "wardrobe. Use them first. If the current request needs a missing named item or attribute, "
+                "use one focused search for the missing evidence instead of assuming it does not exist. "
+                "Never claim all wardrobe items were examined."
             )
         if self.design_constraints is not None:
             brief = self.design_constraints.model_dump(mode="json", exclude={
@@ -781,9 +791,16 @@ class AskButler:
                 "verification_required": plan.verification_required,
             },
         }
-        if candidate_sets := self._preflight_design_candidates():
+        candidate_sets = self._preflight_design_candidates()
+        if self._candidate_snapshot_sampled:
+            await report_ask_process(EVIDENCE_ACTIVITY, {
+                "stage": "candidate_shortlist", "count": len(self._initial_items),
+                "feasible_count": len(candidate_sets),
+            })
+        if candidate_sets:
             result["candidate_probe"] = {
                 "position_sets": candidate_sets,
+                **({"sampled": True} if self._candidate_snapshot_sampled else {}),
                 "instruction": (
                     "Snapshot feasibility only, NOT a verification. Select or compare suitable sets "
                     "using the current request and references, then call validate_outfit. "
@@ -793,7 +810,7 @@ class AskButler:
         return ToolResult(result, "Updated your design brief" if self.lang == "en" else "更新了本次穿搭目标")
 
     def _preflight_design_candidates(self) -> list[list[int]]:
-        """Find a few scope-feasible sets in the complete, bounded input snapshot.
+        """Find a few scope-feasible sets in a complete small or bounded sampled snapshot.
 
         No new DB query and no approval cache entries. The real verification
         re-reads the exact set, checking availability, plan, date and occasion.
@@ -801,13 +818,21 @@ class AskButler:
         """
         policy = current_ask_execution_policy()
         if (
-            policy is None or policy.policy_version != DESIGNER_SCHEDULER_POLICY_VERSION
-            or not self._candidate_snapshot_complete or self.task_plan is None
+            policy is None or policy.policy_version not in SCHEDULED_DESIGN_POLICY_VERSIONS
+            or not (self._candidate_snapshot_complete or self._candidate_snapshot_sampled) or self.task_plan is None
             or self.design_constraints is None or self.design_constraints.scene == "travel"
             or self.requested_date != self.today or not explicit_indoor_design(self.question)
             or self.focused_item_id is not None
         ):
             return []
+        if self._candidate_snapshot_sampled:
+            return plan_feasible_sets(
+                self._initial_items, self._known_positions, target=self.today, excluded=self.excluded_ids,
+                question=self.question, target_style=self.design_constraints.target_style,
+                preferences=self._comparison_preferences,
+                feasible=lambda look: self._task_plan_violation(look) is None
+                and not _outfit_issues(look, self.today, self.requested_occasion, None),
+            )
         eligible = [
             item for item in self._initial_items
             if item.id not in self.excluded_ids and item.deleted_at is None
@@ -829,6 +854,13 @@ class AskButler:
                     if len(sets) == 4:
                         return sets
         return sets
+
+    def candidate_fingerprint(self) -> str:
+        return position_fingerprint(self.item_ids)
+
+    async def execute_with_identity(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        result = await self.registry.execute(name, arguments)
+        return replace(result, replay_context_sha256=self.candidate_fingerprint())
 
     def _tool_read_session(self) -> AsyncSession:
         # A provider's total deadline may cancel a DB query. Use an independent

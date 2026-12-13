@@ -8,6 +8,22 @@ from typing import Any, Protocol
 from uuid import UUID
 
 DESIGNER_SCHEDULER_POLICY_VERSION = "designer-agent-runtime/2"
+DESIGNER_CANDIDATE_POLICY_VERSION = "designer-agent-runtime/3"
+SCHEDULED_DESIGN_POLICY_VERSIONS = frozenset({DESIGNER_SCHEDULER_POLICY_VERSION, DESIGNER_CANDIDATE_POLICY_VERSION})
+_candidate_fingerprint: ContextVar[str | None] = ContextVar("ask_candidate_fingerprint", default=None)
+
+
+@contextmanager
+def ask_candidate_fingerprint(value: str | None) -> Iterator[None]:
+    token = _candidate_fingerprint.set(value)
+    try:
+        yield
+    finally:
+        _candidate_fingerprint.reset(token)
+
+
+def current_ask_candidate_fingerprint() -> str | None:
+    return _candidate_fingerprint.get()
 
 
 @dataclass(frozen=True)

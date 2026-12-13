@@ -36,6 +36,7 @@ jobs:
           tests/durable/test_material_scope.py tests/unit/test_material_scope.py tests/unit/test_ask_tool_loop.py
           tests/unit/test_designer_scheduling.py tests/unit/test_ask_execution_policy.py
           tests/unit/test_designer_task_plan.py
+          tests/unit/test_designer_candidate_search.py tests/durable/test_large_wardrobe_designer.py
           --junitxml=ci-artifacts/durable-recovery.xml
       - name: Service logs
         if: failure()

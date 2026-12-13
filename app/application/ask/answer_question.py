@@ -13,6 +13,7 @@ images, titles, or the raw user_id.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -24,11 +25,12 @@ from typing import Any, cast
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import func, nulls_last, select
+from sqlalchemy import case, func, nulls_last, or_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.ask.butler import AskButler, pick_inspiration_outfit
+from app.application.ask.butler import AskButler, explicit_indoor_design, pick_inspiration_outfit
+from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, color_cues, sample_designer_candidates
 from app.application.ask.design_types import DesignBrief, StylingConstraints
 from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.materials import (
@@ -69,6 +71,11 @@ from app.application.llm_prompts.self_critique import negative_preference_violat
 from app.application.outfits.wear_feedback import wear_feedback_details
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
+from app.application.ports.llm_context import (
+    DESIGNER_CANDIDATE_POLICY_VERSION,
+    ask_candidate_fingerprint,
+    current_ask_execution_policy,
+)
 from app.application.ports.weather import WeatherPort
 from app.application.preferences.memory import (
     SOURCE_EXPLICIT,
@@ -91,6 +98,7 @@ from app.common.exceptions import FriendlyException
 from app.common.item_labels import localized_item_name
 from app.common.local_time import local_datetime
 from app.common.locale import lang_subtag, resolve_locale
+from app.common.season import current_season
 from app.config.settings import get_settings
 from app.infrastructure.llm.sanitizer import hash_user_token, sanitize_for_llm, sanitize_llm_text
 from app.infrastructure.persistence.models.ask_conversation import (
@@ -452,6 +460,7 @@ def _curate_candidates(
     focused_item: WardrobeItem | None,
     *,
     max_items: int,
+    stable: bool = False,
 ) -> list[WardrobeItem]:
     """Pick a stable, explainable candidate set from the priority-ordered `pool`
     (already sorted by wear_count/recency in SQL).
@@ -486,8 +495,9 @@ def _curate_candidates(
     # byte-identical, wear-count-ordered list every time — LLMs favor early
     # items, which made every answer converge on the same few pieces (user
     # report 2026-07-24). Category coverage and the dedupe cap are unaffected.
-    for bucket in buckets.values():
-        random.shuffle(bucket)
+    if not stable:
+        for bucket in buckets.values():
+            random.shuffle(bucket)
     selected: list[WardrobeItem] = []
     cursors = dict.fromkeys(ordered_cats, 0)
     while len(selected) < budget:
@@ -508,13 +518,16 @@ def _curate_candidates(
 
 
 def _candidate_selection_meta(
-    items: list[WardrobeItem], focused_item: WardrobeItem | None
+    items: list[WardrobeItem], focused_item: WardrobeItem | None, *, sampled: bool = False,
 ) -> dict[str, Any]:
     """Snapshot-only metadata describing how the candidate set was chosen, for
     explainability / answer-quality tracking. Never reaches the prompt."""
     by_category = Counter(i.category for i in items if i.category)
     return {
-        "strategy": "wear_recency_priority+color_cat_dedupe+bucket_shuffle+category_roundrobin",
+        "strategy": (
+            "bounded_designer_season_color_style_sample" if sampled
+            else "wear_recency_priority+color_cat_dedupe+bucket_shuffle+category_roundrobin"
+        ),
         "count_by_category": dict(by_category),
         "focused_in_top1": bool(
             focused_item is not None and items and items[0].id == focused_item.id
@@ -1077,6 +1090,17 @@ async def answer_question(
         # Current design exclusions remain separate and are checked by the tools.
         existing_rejected_ids.discard(str(focused_item_id))
 
+    policy = current_ask_execution_policy()
+    pinned_candidate_policy = (
+        designing and tooling and policy is not None
+        and policy.policy_version == DESIGNER_CANDIDATE_POLICY_VERSION
+    )
+    ranked_indoor = (
+        pinned_candidate_policy and not inspiration_only and packing_answer is None
+        and focused_item is None and explicit_indoor_design(question)
+        and design_constraints is not None and design_constraints.target_date in (None, local_today)
+        and design_constraints.scene != "travel"
+    )
     # Priority order: most-worn / most-recent first. NULLs-last keeps never-worn
     # items from sorting to the top under DESC. Reused for the per-category
     # ranking and the final pool order the curator buckets from.
@@ -1096,22 +1120,62 @@ async def answer_question(
     ]
     if tooling or inspiration_id is not None:
         eligible.append(WardrobeItem.fit_status != FitStatus.NO_LONGER_FITS.value)
-    ranked = (
-        select(
-            WardrobeItem.id,
-            func.row_number()
-            .over(partition_by=WardrobeItem.category, order_by=priority_order)
-            .label("rn"),
+    pool_order: list[Any] = list(priority_order)
+    pool_eligible = list(eligible)
+    if ranked_indoor:
+        assert design_constraints is not None
+        omitted_ids = set(design_constraints.excluded_item_ids)
+        for rejected in existing_rejected_ids:
+            try:
+                omitted_ids.add(uuid.UUID(rejected))
+            except ValueError:
+                continue
+        if omitted_ids:
+            pool_eligible.append(WardrobeItem.id.not_in(omitted_ids))
+        season = current_season(local_today)
+        season_match = or_(
+            WardrobeItem.season_tags.is_(None), WardrobeItem.season_tags["tags"].is_(None),
+            WardrobeItem.season_tags["tags"] == [],
+            WardrobeItem.season_tags.contains({"tags": [season]}),
+            WardrobeItem.season_tags.contains({"tags": ["all_season"]}),
         )
-        .where(*eligible)
-        .subquery()
-    )
+        colors = sorted(color_cues(question))
+        pool_order.insert(0, case((season_match, 0), else_=1))
+        if colors:
+            pool_order.insert(1, case((func.lower(WardrobeItem.color_main).in_(colors), 0), else_=1))
+    if ranked_indoor:
+        # Rank within a color stratum before the per-category cap so that
+        # hundreds of high-wear black pieces do not hide the only blue one.
+        color_rank = (
+            select(
+                WardrobeItem.id,
+                func.row_number().over(
+                    partition_by=(WardrobeItem.category, func.lower(WardrobeItem.color_main)),
+                    order_by=pool_order,
+                ).label("color_rank"),
+            ).where(*pool_eligible).subquery()
+        )
+        prefix = len(pool_order) - len(priority_order)
+        diverse_order = [*pool_order[:prefix], color_rank.c.color_rank, *priority_order]
+        ranked = (
+            select(
+                WardrobeItem.id,
+                func.row_number().over(partition_by=WardrobeItem.category, order_by=diverse_order).label("rn"),
+            ).join(color_rank, WardrobeItem.id == color_rank.c.id).subquery()
+        )
+    else:
+        ranked = (
+            select(
+                WardrobeItem.id,
+                func.row_number().over(partition_by=WardrobeItem.category, order_by=pool_order).label("rn"),
+            ).where(*pool_eligible).subquery()
+        )
     pool = list(
         await session.scalars(
             select(WardrobeItem)
             .join(ranked, WardrobeItem.id == ranked.c.id)
             .where(ranked.c.rn <= _PER_CATEGORY_FETCH_CAP)
-            .order_by(*priority_order)
+            .order_by(*pool_order)
         )
     )
     small_complete_pool = len(pool) <= 12 < _PER_CATEGORY_FETCH_CAP
@@ -1121,8 +1185,12 @@ async def answer_question(
     # first even when it's not wearable or fell outside the fetch cap. It is
     # always shown this turn — whether the user rejects it is only known after
     # the call, from the structured signal.
-    items = _curate_candidates(pool, focused_item, max_items=_MAX_ITEMS)
+    items = (
+        _curate_candidates(pool, focused_item, max_items=_MAX_ITEMS, stable=True)
+        if pinned_candidate_policy else _curate_candidates(pool, focused_item, max_items=_MAX_ITEMS)
+    )
     current_outfit_ids: list[uuid.UUID] = []
+    sample_pins: list[WardrobeItem] = []
     if designing and (current_styling is not None or base_outfit is not None):
         current_outfit = (
             await styling_service.owned_outfit(current_styling.outfit_id) if current_styling else base_outfit
@@ -1134,6 +1202,9 @@ async def answer_question(
         current_pieces = list(await session.scalars(select(WardrobeItem).where(
             WardrobeItem.user_id == user_id, WardrobeItem.id.in_(current_outfit_ids), WardrobeItem.deleted_at.is_(None)
         )))
+        if pinned_candidate_policy:
+            current_pieces.sort(key=lambda item: current_outfit_ids.index(item.id))
+        sample_pins.extend(current_pieces)
         pinned = {item.id for item in current_pieces}
         items = current_pieces + [item for item in items if item.id not in pinned]
         items = items[:_MAX_ITEMS]
@@ -1144,8 +1215,19 @@ async def answer_question(
         locked = list(await session.scalars(select(WardrobeItem).where(
             *eligible, WardrobeItem.id.in_(design_constraints.locked_item_ids),
         ).order_by(WardrobeItem.id)))
+        sample_pins = locked + sample_pins
         locked_ids = {item.id for item in locked}
         items = (locked + [item for item in items if item.id not in locked_ids])[:_MAX_ITEMS]
+    sampled_designer = (
+        ranked_indoor and len(pool) > 12 and len({item.id for item in sample_pins}) <= DESIGNER_SAMPLE_LIMIT
+    )
+    if sampled_designer:
+        assert design_constraints is not None
+        excluded = set(design_constraints.excluded_item_ids)
+        items = sample_designer_candidates(
+            pool, sample_pins, question=question, target=local_today,
+            target_style=design_constraints.target_style, excluded=excluded,
+        )
     today = datetime.now(UTC).date()
 
     # Quota — refuses BEFORE any LLM spend (the item fetch above is a cheap DB
@@ -1204,7 +1286,7 @@ async def answer_question(
         focused_item_id=focused_item.id if focused_item is not None else None,
         locale=_resolve_lang(locale, settings_locale),
         today=today,
-        candidate_selection=_candidate_selection_meta(items, focused_item),
+        candidate_selection=_candidate_selection_meta(items, focused_item, sampled=sampled_designer),
         preference_memory=preference_memory,
         # Inject prior conversation state into the prompt ONLY when the feature
         # is on; flag-off keeps the prompt context independent of conversation_id.
@@ -1263,6 +1345,7 @@ async def answer_question(
             candidate_snapshot_complete=(small_complete_pool and {item.id for item in pool}.issubset(
                 item.id for item in items
             )),
+            candidate_snapshot_sampled=sampled_designer,
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -1403,12 +1486,23 @@ async def answer_question(
             has_active_constraints=bool(prompt_state.get("active_constraints")),
             scope="single_piece" if butler.single_piece_only else "standard",
         )
-        with deferred_material_prompt(material_after_setup):
+        initial_candidate_fingerprint = None
+        if pinned_candidate_policy:
+            # Hash actual provider-visible attributes as well as ordered private
+            # IDs, so even an unchanged ID with changed evidence cannot replay.
+            initial_candidate_fingerprint = hashlib.sha256(json.dumps(
+                [[str(item.id), _item_to_sanitized(item, today, butler=True)] for item in items],
+                sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+            ).encode()).hexdigest()
+        with (
+            deferred_material_prompt(material_after_setup),
+            ask_candidate_fingerprint(initial_candidate_fingerprint),
+        ):
             tool_answer = await llm.ask_with_tools(
                 composed_prompt,
                 prompt_question,
                 butler.registry.specs,
-                butler.registry.execute,
+                butler.execute_with_identity if pinned_candidate_policy else butler.registry.execute,
                 json_mode=structured,
                 max_rounds=min(2, settings.ASK_TOOL_MAX_ROUNDS)
                 if butler.direct_material_verification else settings.ASK_TOOL_MAX_ROUNDS,

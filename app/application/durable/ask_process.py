@@ -164,6 +164,15 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
                 and content["formality_relation"] == relation
             ):
                 return
+    elif stage == "candidate_shortlist":
+        count, feasible = content.get("count"), content.get("feasible_count")
+        if (
+            set(content) == {"stage", "count", "feasible_count"}
+            and type(count) is int and 0 <= count <= 18
+            and type(feasible) is int and 0 <= feasible <= 4
+            and (feasible == 0 or count >= 2)
+        ):
+            return
     elif stage == "context_prepared":
         count, preferences, history = (
             content.get("count"), content.get("preference_count"), content.get("has_history"),
