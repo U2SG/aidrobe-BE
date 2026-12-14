@@ -52,6 +52,21 @@ def test_public_design_scope_is_categorical_and_immutable() -> None:
         })
 
 
+def test_outfit_limits_only_accepts_actual_weather_check_flag() -> None:
+    event = {
+        "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/outfit_limits",
+        "activityType": "aidrobe.ask_evidence", "content": {"stage": "outfit_limits", "weather_checked": False},
+    }
+    authorize_public_event(event)
+    for content in (
+        {"stage": "outfit_limits", "weather_checked": True, "insulation": "verified"},
+        {"stage": "outfit_limits", "weather_checked": "true"},
+        {"stage": "outfit_limits", "temperature": 4},
+    ):
+        with pytest.raises(ValueError):
+            authorize_public_event({**event, "content": content})
+
+
 def test_public_ask_evidence_rejects_free_text_and_invalid_claims() -> None:
     event = {
         "type": "ACTIVITY_SNAPSHOT", "messageId": "r/activity/wardrobe_search",

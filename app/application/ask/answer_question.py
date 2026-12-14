@@ -1620,6 +1620,14 @@ async def answer_question(
                 suppressed_reply = verified is None
                 referenced_items = verified or []
                 verified_outfit = verified is not None and data.get("reply_kind") == "outfit"
+                if verified_outfit and butler.selected_description is not None:
+                    # The exact selected wardrobe rows, not the provider's
+                    # free-form performance claims, determine the saved answer.
+                    answer_text = butler.selected_description
+                    parsed_deltas = ConversationDeltas(
+                        reasoning=None, applied_constraints=[],
+                        rejected_focused_item=parsed_deltas.rejected_focused_item,
+                    )
                 if designing:
                     preference_memory = butler.effective_preferences
             else:

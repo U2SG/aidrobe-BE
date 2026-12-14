@@ -203,6 +203,9 @@ def validate_public_evidence(content: dict[str, Any]) -> None:
     elif stage == "weather_read":
         if set(content) == {"stage", "kind"} and content["kind"] in ("current", "forecast", "unavailable"):
             return
+    elif stage == "outfit_limits":
+        if set(content) == {"stage", "weather_checked"} and type(content["weather_checked"]) is bool:
+            return
     elif stage == "candidate_rejected":
         reason = content.get("reason")
         if set(content) == {"stage", "reason"} and isinstance(reason, str) and reason in REJECTION_REASONS:

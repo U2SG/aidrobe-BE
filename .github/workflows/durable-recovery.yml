@@ -30,7 +30,7 @@ jobs:
           uv run pytest -q tests/durable/test_live_recovery.py tests/durable/test_dag_recovery.py
           tests/durable/test_tryon_workflow.py
           tests/durable/test_provider_stream.py tests/durable/test_database_contention.py
-          tests/durable/test_outfit_comparison.py
+          tests/durable/test_outfit_comparison.py tests/durable/test_designer_description.py tests/unit/test_outfit_description.py
           tests/durable/test_ask_text_materials.py tests/unit/test_ask_text_materials.py
           tests/durable/test_ask_image_materials.py tests/unit/test_ask_image_materials.py
           tests/durable/test_material_scope.py tests/unit/test_material_scope.py tests/unit/test_ask_tool_loop.py

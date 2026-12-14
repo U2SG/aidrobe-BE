@@ -19,7 +19,7 @@ from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
-    DESIGNER_CONTEXT_POLICY_VERSION,
+    WEATHER_EVIDENCE_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
@@ -358,7 +358,7 @@ async def run_ask_tool_loop(
         raise ToolReplayUnsafe("Designer candidate identity is missing")
     contextual_design = (
         scheduled_design and execution_policy is not None
-        and execution_policy.policy_version == DESIGNER_CONTEXT_POLICY_VERSION
+        and execution_policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
     )
     weather_required = False
     weather_attempted = False

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, plan_feasible_sets, position_fingerprint
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
 from app.application.ask.outfit_comparison import OutfitEvidence, compare_outfit_evidence, outfit_evidence
+from app.application.ask.outfit_description import climate_description_needed, describe_climate_outfit
 from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
@@ -29,8 +30,9 @@ from app.application.ports.ask_database import current_ask_tool_read_factory
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
-    DESIGNER_CONTEXT_POLICY_VERSION,
+    DESIGNER_DESCRIPTION_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
+    WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
     current_provider_correlation_id,
@@ -463,7 +465,7 @@ class AskButler:
         policy = current_ask_execution_policy()
         self.weather_required = (
             design_constraints is not None and policy is not None
-            and policy.policy_version == DESIGNER_CONTEXT_POLICY_VERSION
+            and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
             and explicit_weather_requirement(question)
         )
         self.preference_memory_enabled = preference_memory_enabled
@@ -475,6 +477,7 @@ class AskButler:
         self.effective_preferences: dict[str, list[dict[str, Any]]] = {}
         self._comparison_preferences = initial_preferences or {}
         self.selected_comparison: dict[str, Any] | None = None
+        self.selected_description: str | None = None
         self.brief_updated = False
         self.excluded_ids: set[uuid.UUID] = set()
         for item_id in excluded_ids:
@@ -604,6 +607,17 @@ class AskButler:
                 " Compare only the recorded dimensions; a higher formality value means more formal, not better."
                 " Choose an exact independently verified set, never mix sets."
                 " Do not invent a second outfit, extra provider calls, body proportions or an overall beauty score."
+            )
+        policy = current_ask_execution_policy()
+        if (
+            self.design_constraints is not None and policy is not None
+            and policy.policy_version == DESIGNER_DESCRIPTION_POLICY_VERSION
+        ):
+            details += (
+                "\nGround item descriptions in recorded attributes. Season tags and materials do not establish "
+                "a temperature rating, insulation, waterproofness or personal comfort. "
+                "Do not guarantee these properties. For weather-sensitive outfits the server will describe "
+                "the final selected pieces and evidence limits from verified wardrobe records."
             )
         if self.weather_required:
             details += (
@@ -1387,6 +1401,7 @@ class AskButler:
     ) -> list[WardrobeItem] | None:
         """Return current approved rows, or None to suppress the entire reply."""
         self.selected_comparison = None
+        self.selected_description = None
         positions = _positions(raw_positions, len(self.item_ids))
         if positions is None:
             return None
@@ -1427,4 +1442,20 @@ class AskButler:
         self.selected_comparison = await self._final_comparison(
             frozenset(positions), approval, items, focus_rejected=focus_rejected,
         )
+        policy = current_ask_execution_policy()
+        if (
+            self.design_constraints is not None and policy is not None
+            and policy.policy_version == DESIGNER_DESCRIPTION_POLICY_VERSION
+            and climate_description_needed(
+                " ".join([self.question, self.design_constraints.goal or "", *self.design_constraints.notes]),
+                weather_checked=weather is not None,
+            )
+        ):
+            self.selected_description = describe_climate_outfit(
+                items, locale=self.lang, weather_checked=weather is not None,
+                occasion=approval.args.occasion, comparison=self.selected_comparison,
+            )
+            await report_ask_process(EVIDENCE_ACTIVITY, {
+                "stage": "outfit_limits", "weather_checked": weather is not None,
+            })
         return items
