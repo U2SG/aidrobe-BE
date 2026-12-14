@@ -174,6 +174,30 @@ def explicit_no_design_mutation(question: str) -> bool:
     )
 
 
+def explicit_conversation_only(question: str) -> bool:
+    """Conservative refinement of explicit no-design scope, not an intent router."""
+    if not explicit_no_design_mutation(question):
+        return False
+    # A mixed request must retain access to evidence. Never infer this scope
+    # merely from emotion, a preference statement, or a saved design.
+    if re.search(
+        r"天气|气温|预报|冷不冷|热不热|查询|查一下|查查|看看|看一下|有没有|多少件|几件|哪一件|"
+        r"库存|顺便|同时|另外|再帮|\b(?:weather|forecast|temperature|check|look up|how many|"
+        r"do i (?:have|own)|also|as well)\b",
+        question, re.I,
+    ):
+        return False
+    chat = re.search(
+        r"(?:不想聊|不聊)(?:穿搭|搭配|衣服)|"
+        r"\b(?:don't|do not)\s+(?:want to\s+)?(?:talk about|discuss)\s+(?:clothes|outfits|fashion)\b",
+        question, re.I,
+    )
+    invitation = re.search(r"(?:陪我|跟我|和我|随便)(?:聊|说|扯)|\b(?:just chat|chat with me)\b", question, re.I)
+    memory_only = re.search(r"(?:记住|记下|记着)(?:就好|就行|即可)|\bjust remember\b", question, re.I)
+    preference = re.search(r"喜欢|偏好|讨厌|更爱|\b(?:like|prefer|dislike|preference)\b", question, re.I)
+    return bool((chat and invitation) or (memory_only and preference))
+
+
 class DesignerPlanBudget(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

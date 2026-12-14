@@ -10,7 +10,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import SCOPED_ASK_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import EFFICIENT_ASK_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -51,9 +51,16 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == SCOPED_ASK_POLICY_VERSION
+            assert policy is not None and policy.policy_version == EFFICIENT_ASK_POLICY_VERSION
             names = {tool.name for tool in tools}
-            if question in (CHAT, LOOKUP, PREFERENCE):
+            if question in (CHAT, PREFERENCE):
+                assert not names
+                assert "Wardrobe evidence is intentionally omitted" in system_prompt
+                assert '"items":[]' in system_prompt
+                assert '"wardrobe_summary"' not in system_prompt
+                denied = await execute("search_wardrobe", {})
+                assert denied.content.get("error")
+            elif question == LOOKUP:
                 assert names == {"search_wardrobe", "get_weather"}
                 assert "explicitly forbids design mutations" in system_prompt
             else:

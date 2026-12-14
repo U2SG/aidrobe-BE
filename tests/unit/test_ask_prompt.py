@@ -368,3 +368,21 @@ def test_parse_structured_returns_none_on_bad_shape() -> None:
     assert _parse_structured('{"referenced_items": [1]}', 3) is None  # no answer
     assert _parse_structured('{"answer": 5, "referenced_items": [1]}', 3) is None
     assert _parse_structured('{"answer": "x", "referenced_items": "1"}', 3) is None
+
+
+def test_conversation_only_prompt_omits_inventory_but_keeps_history():
+    from dataclasses import replace
+
+    items = _items()
+    context = replace(_ctx(items=items), conversation_state={
+        "summary": "The user was tired",
+        "recent_messages": [{"role": "user", "content": "今天有点累"}],
+        "last_outfit_positions": [1, 2],
+    })
+    prompt = _build_system_prompt(
+        uuid.uuid4(), items, context, _TODAY, structured=True, butler=True,
+        compact=True, read_only=True, efficient=True, conversation_only=True,
+    )
+    assert '"items":[]' in prompt and '"wardrobe_summary"' not in prompt
+    assert '"last_outfit_positions"' not in prompt
+    assert "今天有点累" in prompt and "stated_preferences" in prompt

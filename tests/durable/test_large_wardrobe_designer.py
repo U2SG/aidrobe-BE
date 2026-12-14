@@ -15,7 +15,7 @@ from app.application.ask.design_types import StylingConstraints
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec
-from app.application.ports.llm_context import SCOPED_ASK_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import EFFICIENT_ASK_POLICY_VERSION, current_ask_execution_policy
 from app.common.season import current_season
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
@@ -68,7 +68,7 @@ async def test_large_wardrobe_rare_color_and_two_verified_candidates(postgres_ur
             *, json_mode: bool = False, max_rounds: int = 5,
         ) -> ToolAskAnswer:
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == SCOPED_ASK_POLICY_VERSION
+            assert policy is not None and policy.policy_version == EFFICIENT_ASK_POLICY_VERSION
             assert "SAMPLE, not the whole wardrobe" in system_prompt
             brief = await execute("update_design_brief", {})
             assert brief.content["updated"] is True

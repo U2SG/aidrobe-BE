@@ -4,7 +4,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.application.ask.task_plan import build_designer_task_plan, explicit_no_design_mutation
+from app.application.ask.task_plan import (
+    build_designer_task_plan,
+    explicit_conversation_only,
+    explicit_no_design_mutation,
+)
 from app.application.ports.llm_context import DESIGNER_SCHEDULER_POLICY_VERSION, AskExecutionPolicy
 
 
@@ -860,3 +864,17 @@ def test_cross_clause_explicit_conflict_is_still_rejected(outfit) -> None:
 ])
 def test_no_design_mutation_respects_current_turn_scope(question, read_only):
     assert explicit_no_design_mutation(question) is read_only
+
+
+@pytest.mark.parametrize(("question", "conversation_only"), [
+    ("今天有点累，不想聊穿搭，陪我聊两句。", True),
+    ("我以后更喜欢蓝色，记住就好，先不改这套衣服。", True),
+    ("不想聊穿搭，陪我聊聊，顺便查明天天气。", False),
+    ("我以后更喜欢蓝色，记住就好，先不改这套衣服。蓝色上衣还有几件？", False),
+    ("不要改搭配，只告诉我衣橱里有没有蓝色上衣。", False),
+    ("不想聊穿搭，先陪我聊聊，再帮我换鞋。", False),
+    ("只换鞋，其他不变。", False),
+    ('翻译“不想聊穿搭，陪我聊聊”', False),
+])
+def test_conversation_only_keeps_mixed_requests(question, conversation_only):
+    assert explicit_conversation_only(question) is conversation_only

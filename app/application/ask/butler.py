@@ -33,8 +33,9 @@ from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
     DESCRIPTION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
+    EFFICIENT_ASK_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
-    SCOPED_ASK_POLICY_VERSION,
+    SCOPED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
@@ -459,6 +460,7 @@ class AskButler:
         optional_design: bool = False,
         read_only: bool = False,
         compact: bool = False,
+        conversation_only: bool = False,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -471,6 +473,7 @@ class AskButler:
         self.optional_design = optional_design
         self.read_only = read_only
         self.compact = compact
+        self.conversation_only = conversation_only
         self.authoritative_date = authoritative_date
         self.single_piece_only = design_constraints is None and explicit_single_piece_request(question)
         self.direct_material_verification = (
@@ -486,7 +489,8 @@ class AskButler:
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
         policy = current_ask_execution_policy()
-        self.scoped_setup = compact and policy is not None and policy.policy_version == SCOPED_ASK_POLICY_VERSION
+        self.scoped_setup = compact and policy is not None and policy.policy_version in SCOPED_ASK_POLICY_VERSIONS
+        self.efficient = compact and policy is not None and policy.policy_version == EFFICIENT_ASK_POLICY_VERSION
         self.weather_required = (
             design_constraints is not None and not optional_design and policy is not None
             and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
@@ -572,9 +576,16 @@ class AskButler:
                     "validate_outfit",
                     "Only for a complete outfit, not a single piece or partial pairing. "
                     "Check the exact set: top + bottom or a dress, and shoes. "
-                    "Use the target date, requested city and occasion (formal for an interview or meeting). "
-                    "For a meaningful trade-off, pass one real alternative_positions set in the same call; "
-                    "both sets are checked independently.",
+                    + (
+                        "Normally send positions only; the current brief supplies date and occasion. "
+                        "Optional place (singular) must be the city named by the user. "
+                        "Omit when and occasion unless needed for an explicit request. "
+                        "Use alternative_positions only for a meaningful trade-off or requested comparison."
+                        if self.efficient and design_constraints is not None else
+                        "Use the target date, requested city and occasion (formal for an interview or meeting). "
+                        "For a meaningful trade-off, pass one real alternative_positions set in the same call; "
+                        "both sets are checked independently."
+                    ),
                     _OutfitArgs,
                     stage=(
                         "verification" if design_constraints is not None or self.direct_material_verification else None
@@ -631,6 +642,15 @@ class AskButler:
                         "No polarity, operation, scope or evidence_text fields."
                     ),
                 }
+                if self.efficient:
+                    properties["when"] = {
+                        **properties["when"],
+                        "description": "Omit unless the current request changes the date; use today, tomorrow or YYYY-MM-DD.",
+                    }
+                    properties["notes"] = {
+                        **properties["notes"],
+                        "description": "Only actual user constraints, not speculative garment properties.",
+                    }
                 parameters["properties"] = properties
                 brief_spec = replace(
                     brief_spec, parameters=parameters,
@@ -642,6 +662,8 @@ class AskButler:
                         "only explicit temporary exceptions to saved preferences, "
                         "with type and value or preference_id. "
                         "Evidence_text is optional; if included it must quote the current message exactly."
+                        + (" Omit when unless the user changes the date. target_date is accepted only if offered."
+                           if self.efficient else "")
                     ),
                 )
             tools.insert(0, AskTool(
@@ -649,7 +671,7 @@ class AskButler:
                 handler=self.update_design_brief,
             ))
         self.registry = ToolRegistry(
-            tools,
+            [] if self.conversation_only else tools,
             timeout_ms=max(1, int(get_settings().ASK_TOOL_TOTAL_TIMEOUT_SECONDS * 1000)),
         )
 
@@ -790,6 +812,11 @@ class AskButler:
         return details
 
     def _compact_prompt_context(self) -> str:
+        if self.conversation_only:
+            return (
+                "\nConversation or preference acknowledgment only. "
+                "Wardrobe evidence is intentionally omitted. No tools or design writes."
+            )
         details = (
             f"\nLocal date: {self.today.isoformat()}. Candidate items are numbered from 1; they may be a "
             "SAMPLE, not the whole wardrobe. Use supplied attributes before searching. "
@@ -1589,6 +1616,8 @@ class AskButler:
             return None
         if reply_kind == "general":
             return [] if not positions else None
+        if self.conversation_only:
+            return None
         if self.design_constraints is not None and (
             self.task_plan is None or not self.task_plan.verification_required
         ):
