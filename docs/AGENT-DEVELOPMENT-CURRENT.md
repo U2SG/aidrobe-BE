@@ -124,3 +124,7 @@ Runtime/5 真实隔离联测首轮 27853edb-872a-407e-bb17-99587d8277b1 和续�
 ## 分支收口约束
 
 旧堆叠 PR 在汇总 PR 完整 CI 通过并核对所有提交已覆盖前保留；只删除可证明是当前线祖先、没有独立改动、未被 worktree 占用的本地重复引用。不得强制删除脏 worktree、远端未验收分支、无关功能线。归档历史文档，不重复维护开发状态。
+
+## 真实响应质量与过程优化（Runtime/10）
+
+b6aa78f / Runtime/9 与旧 Runtime/8 使用同一 Qwen3.8 Flash 的隔离实测：闲聊由 2 次、7272 tokens、4.412s 降为 1 次、2161 tokens、2.658s，但首次室内通勤设计因模型误填 change_positions 及 preference_overrides 中的 polarity/evidence_text，两次 setup 后 design_setup_rejected（5918 tokens / 4.454s），未提交搭配。Runtime/10 仅调整新 Run 的设计工具暴露：无当前搭配时不提供 change_positions/redesign_all；有当前搭配时将候选旧位置限定为真实 source positions，仍由原域校验判定修改范围。明确普通场合、颜色及目标属于 goal/scene/notes；临时覆盖只用于用户明确要求的已存偏好例外。长期偏好继续通过 stated_preferences，禁止把额外字段静默丢弃或跳过校验。旧 Runtime/9 及更早的执行策略保持原工具契约；不增加模型轮次或预算。新增真实 DB 混合会话回归覆盖工具形状和错误参数拒绝。新 CI、真实完整会话验收待确认。

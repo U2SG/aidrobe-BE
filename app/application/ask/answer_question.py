@@ -86,7 +86,7 @@ from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
-    COMPACT_ASK_POLICY_VERSION,
+    COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
@@ -1255,7 +1255,7 @@ async def answer_question(
     conversation_state = await conversation_repo.get_state(user_id, conversation.id)
     current_styling = await styling_service.current(conversation.id)
     current_brief = styling_service.brief(conversation, current_styling)
-    compact = unified_implicit and policy is not None and policy.policy_version == COMPACT_ASK_POLICY_VERSION
+    compact = unified_implicit and policy is not None and policy.policy_version in COMPACT_ASK_POLICY_VERSIONS
     read_only = compact and explicit_no_design_mutation(question)
     optional_design = unified_implicit and not read_only and not explicit_single_piece_request(question)
     if not unified_implicit:

@@ -10,7 +10,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import COMPACT_ASK_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import SCOPED_ASK_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -51,13 +51,20 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == COMPACT_ASK_POLICY_VERSION
+            assert policy is not None and policy.policy_version == SCOPED_ASK_POLICY_VERSION
             names = {tool.name for tool in tools}
             if question in (CHAT, LOOKUP, PREFERENCE):
                 assert names == {"search_wardrobe", "get_weather"}
                 assert "explicitly forbids design mutations" in system_prompt
             else:
-                assert any(t.name == "update_design_brief" and t.setup_optional for t in tools)
+                brief_tool = next(t for t in tools if t.name == "update_design_brief")
+                assert brief_tool.setup_optional
+                properties = brief_tool.parameters["properties"]
+                assert "No polarity" in properties["preference_overrides"]["description"]
+                if question == DESIGN:
+                    assert "change_positions" not in properties and "redesign_all" not in properties
+                else:
+                    assert question == EDIT and len(properties["change_positions"]["items"]["enum"]) == 3
                 assert "optional context, NOT a mode" in system_prompt
             if question == CHAT:
                 return answer("今天辛苦了，衣服的事先放一放。")
@@ -77,6 +84,11 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             found = await execute("search_wardrobe", {})
             positions = {(i["category"], i["color_main"]): i["position"] for i in found.content["items"]}
             if question == DESIGN:
+                invalid = await execute("update_design_brief", {
+                    "change_positions": [positions["top", "white"]],
+                    "preference_overrides": [{"type": "occasion", "value": "commute", "polarity": "positive"}],
+                })
+                assert invalid.content.get("error")
                 setup = await execute("update_design_brief", {
                     "goal": question, "scene": "commute",
                     "excluded_positions": [positions["top", "gray"]],

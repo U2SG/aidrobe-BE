@@ -34,6 +34,7 @@ from app.application.ports.llm_context import (
     DESCRIPTION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
+    SCOPED_ASK_POLICY_VERSION,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
@@ -485,6 +486,7 @@ class AskButler:
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
         policy = current_ask_execution_policy()
+        self.scoped_setup = compact and policy is not None and policy.policy_version == SCOPED_ASK_POLICY_VERSION
         self.weather_required = (
             design_constraints is not None and not optional_design and policy is not None
             and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
@@ -582,23 +584,67 @@ class AskButler:
                 handler=self.validate_outfit,
             ))
         if design_constraints is not None:
-            tools.insert(0, AskTool(
-                spec=replace(
-                    _spec(
-                        "update_design_brief",
-                        ("Activate design only when the current user asks to create or modify a complete outfit. "
-                         "Do not call for chat, wardrobe questions, preference statements or travel planning. "
-                         if optional_design else "")
-                        + "Apply this turn's explicit goal and temporary exceptions first. "
-                        "When changing only certain pieces, list change_positions; all other current pieces stay. "
-                        "The current user message is the source of truth; evidence_text is optional and, if included, "
-                        "must be an exact quote. This never writes long-term memory.",
-                        _DateBoundBriefArgs if self.authoritative_date is not None else _BriefArgs,
-                        stage="setup",
-                        replay_policy="reexecute",
+            brief_spec = _spec(
+                "update_design_brief",
+                ("Activate design only when the current user asks to create or modify a complete outfit. "
+                 "Do not call for chat, wardrobe questions, preference statements or travel planning. "
+                 if optional_design else "")
+                + "Apply this turn's explicit goal and temporary exceptions first. "
+                "When changing only certain pieces, list change_positions; all other current pieces stay. "
+                "The current user message is the source of truth; evidence_text is optional and, if included, "
+                "must be an exact quote. This never writes long-term memory.",
+                _DateBoundBriefArgs if self.authoritative_date is not None else _BriefArgs,
+                stage="setup",
+                replay_policy="reexecute",
+            )
+            if self.scoped_setup:
+                # Make the offered schema match this turn's actual permissions.
+                # The existing domain validator remains authoritative, even if
+                # a provider ignores the offered schema.
+                parameters = dict(brief_spec.parameters)
+                properties = dict(parameters["properties"])
+                if not self.current_outfit_ids:
+                    properties.pop("change_positions")
+                    properties.pop("redesign_all")
+                    scope = "No current outfit exists. Select the new pieces later with validate_outfit. "
+                else:
+                    change = dict(properties["change_positions"])
+                    change["description"] = (
+                        "Positions of OLD pieces in the current outfit to replace, not the new candidates. "
+                        "Omit when retaining the existing pieces."
+                    )
+                    source_positions = sorted(
+                        self._known_positions[item_id] for item_id in self.current_outfit_ids
+                        if item_id in self._known_positions
+                    )
+                    if source_positions:
+                        change["items"] = {**change["items"], "enum": source_positions}
+                    else:
+                        change["maxItems"] = 0
+                    properties["change_positions"] = change
+                    scope = "For an edit, identify only old source pieces in change_positions. Preserve all others. "
+                properties["preference_overrides"] = {
+                    **properties["preference_overrides"],
+                    "description": (
+                        "Only an explicit temporary exception to a saved preference. Identify it with "
+                        "preference_id or type and value. Omit for normal scene, style, color and memory requests. "
+                        "No polarity, operation, scope or evidence_text fields."
                     ),
-                    max_successful_calls=1, setup_optional=optional_design,
-                ),
+                }
+                parameters["properties"] = properties
+                brief_spec = replace(
+                    brief_spec, parameters=parameters,
+                    description=(
+                        "Create or edit a complete outfit only when requested; never for chat or lookup. "
+                        + scope
+                        + "Use goal, scene, when and notes for ordinary outfit requirements. "
+                        "Omit unrelated optional fields. preference_overrides never records a preference; "
+                        "only explicit temporary exceptions to saved preferences, with type and value or preference_id. "
+                        "Evidence_text is optional; if included it must quote the current message exactly."
+                    ),
+                )
+            tools.insert(0, AskTool(
+                spec=replace(brief_spec, max_successful_calls=1, setup_optional=optional_design),
                 handler=self.update_design_brief,
             ))
         self.registry = ToolRegistry(
@@ -778,6 +824,14 @@ class AskButler:
             "Season/material tags don't establish warmth, waterproofness or comfort. "
             "Do not claim adoption or wear; verified outfits are drafts."
         )
+        if self.scoped_setup:
+            details += (
+                " Use only the necessary brief fields. Normal outfit requirements belong in goal, scene or notes, "
+                "not preference_overrides. "
+                + ("For a new outfit, omit change_positions."
+                   if not self.current_outfit_ids else
+                   "When editing, change_positions are old pieces to replace, never the replacement candidates.")
+            )
         if self.authoritative_date is not None:
             details += (
                 f" The server resolved the user's explicit outfit date to {self.authoritative_date.isoformat()}. "
