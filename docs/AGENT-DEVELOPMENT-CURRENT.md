@@ -128,3 +128,7 @@ Runtime/5 真实隔离联测首轮 27853edb-872a-407e-bb17-99587d8277b1 和续�
 ## 真实响应质量与过程优化（Runtime/10）
 
 b6aa78f / Runtime/9 与旧 Runtime/8 使用同一 Qwen3.8 Flash 的隔离实测：闲聊由 2 次、7272 tokens、4.412s 降为 1 次、2161 tokens、2.658s，但首次室内通勤设计因模型误填 change_positions 及 preference_overrides 中的 polarity/evidence_text，两次 setup 后 design_setup_rejected（5918 tokens / 4.454s），未提交搭配。Runtime/10 仅调整新 Run 的设计工具暴露：无当前搭配时不提供 change_positions/redesign_all；有当前搭配时将候选旧位置限定为真实 source positions，仍由原域校验判定修改范围。明确普通场合、颜色及目标属于 goal/scene/notes；临时覆盖只用于用户明确要求的已存偏好例外。长期偏好继续通过 stated_preferences，禁止把额外字段静默丢弃或跳过校验。旧 Runtime/9 及更早的执行策略保持原工具契约；不增加模型轮次或预算。新增真实 DB 混合会话回归覆盖工具形状和错误参数拒绝。新 CI、真实完整会话验收待确认。
+
+## 搭配图故障收口与 Gemini 候选接入（2026-12-14）
+
+本机真实账号两个 generated outfit_board Run 因 OpenAI images/edits 401，三次尝试分别约 400s / 438s 后 dead；实际每次 HTTP 失败只需约 2–4s，60s/300s 退避和 30s 队列轮询放大等待。修复：已确认 401/403 立即终止当前任务；429/503 保留有限重试；兼容历史 auth failure 的读取状态；逐阶段记录参考图、生成、原照审核、鞋子审核和上传耗时；客户端显示真实排队/生成/失败，不删旧搭配。新增独立 OUTFIT_IMAGE_PROVIDER 默认 openai，Gemini Flash Image/Pro Image 可选，1K 默认，复用同一 prompt、原始参考和既有 Qwen 保真度审核，任务快照固定 provider/model/size，拒绝配置漂移，不自动跨 provider 重试；单品抠图、文字模型、已审核旧图不变。Gemini key 读取与账号权限查询命令被安全检查拦截；未读取密钥、未联测真实 Gemini 生成、未切换本机自用环境，真实耗时与质量尚未知。用模拟 HTTP 和 DB 回归验证契约；不能把 mock 当作真实生图。Runtime/10 f1e7c2f 最新 12/12 CI；真实混合对话 7/7 完成，闲聊 2.418s/2157 token，搭配 6.187s/7573，续聊 2.692s/2481，查询 3.331s/6764，偏好 4.112s/6691，旅行 0.255s/0，局部修改 9.268s/14786。蓝色偏好确实写入，设计版本仅 0→1→2，局部只换上衣；偏好轮有多余搜索，局部修改两次参数修复、语义舒适性仍有未核实表述，仍需质量优化。当前 Gemini 适配和失败修复的最新 CI 待确认，不得称已上线。

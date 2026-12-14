@@ -54,6 +54,36 @@ def _prompt(category: str, title: str | None = None, color: str | None = None) -
     )
 
 
+def outfit_render_prompt(garments: list[str], *, emphasize_shoe_details: bool = False) -> str:
+    pieces = "; ".join(f"image {index}: {garment}" for index, garment in enumerate(garments, 1))
+    footwear = (
+        "Copy the visible toe panels, curved seams, and outsole edges from the shoe photo before "
+        "completing the rear. Keep the photographed toe proportions, stitch paths and surface pattern. "
+        "A smooth visible panel stays smooth. Keep any identifiable pair differences. "
+        if emphasize_shoe_details else ""
+    )
+    return (
+        "Create one photorealistic editorial fashion flat lay of these exact garments. "
+        "Photograph from directly above on a seamless warm ivory matte surface. Use soft natural window "
+        "light from the upper left and subtle contact shadows, with neutral white balance so the garments "
+        "keep their true reference colors. Arrange the pieces with realistic relative scale, natural gravity, "
+        "relaxed sleeves and believable fabric folds. Give the outfit a clear visual hierarchy and generous "
+        "breathing room. Avoid a rigid grid, separate product-photo boxes, cut-and-paste borders and floating "
+        "garments. Use only restrained overlap that leaves every item identifiable and its visible "
+        "construction details and markings unobscured. "
+        f"The numbered references show these garments: {pieces}. Show every listed garment and no extras. "
+        "Match the actual color, fabric, cut, seams, fasteners and markings visible in each reference. "
+        "Preserve which side each detail appears on. Do not mirror the garments. "
+        "Complete portions hidden by fabric, cropping or framing in a simple way consistent with "
+        "the visible design. For shoes keep every photographed feature like toe shape, panel seams, "
+        "perforations or lack of them, laces where visible, and sole edge. Use a plain coherent design "
+        "for the unshown heel and opening. Show complete pairs. "
+        "Treat the visible seam color and routing as construction details, even where the seam is thin. "
+        f"{footwear}Leave background margin around the garments. "
+        "Remove people, phones, hangers and original surroundings. Use no props, mannequins, text or labels."
+    )
+
+
 class OpenAIImageCutout:
     def __init__(self, settings: Settings) -> None:
         if not settings.OPENAI_API_KEY:
@@ -74,34 +104,7 @@ class OpenAIImageCutout:
     async def render_outfit(
         self, images: list[bytes], garments: list[str], *, emphasize_shoe_details: bool = False
     ) -> bytes:
-        pieces = "; ".join(f"image {index}: {garment}" for index, garment in enumerate(garments, 1))
-        footwear = (
-            "Copy the visible toe panels, curved seams, and outsole edges from the shoe photo before "
-            "completing the rear. Keep the photographed toe proportions, stitch paths and surface pattern. "
-            "A smooth visible panel stays smooth. Keep any identifiable pair differences. "
-            if emphasize_shoe_details else ""
-        )
-        return await self._edit(
-            images,
-            "Create one photorealistic editorial fashion flat lay of these exact garments. "
-            "Photograph from directly above on a seamless warm ivory matte surface. Use soft natural window "
-            "light from the upper left and subtle contact shadows, with neutral white balance so the garments "
-            "keep their true reference colors. Arrange the pieces with realistic relative scale, natural gravity, "
-            "relaxed sleeves and believable fabric folds. Give the outfit a clear visual hierarchy and generous "
-            "breathing room. Avoid a rigid grid, separate product-photo boxes, cut-and-paste borders and floating "
-            "garments. Use only restrained overlap that leaves every item identifiable and its visible "
-            "construction details and markings unobscured. "
-            f"The numbered references show these garments: {pieces}. Show every listed garment and no extras. "
-            "Match the actual color, fabric, cut, seams, fasteners and markings visible in each reference. "
-            "Preserve which side each detail appears on. Do not mirror the garments. "
-            "Complete portions hidden by fabric, cropping or framing in a simple way consistent with "
-            "the visible design. For shoes keep every photographed feature like toe shape, panel seams, "
-            "perforations or lack of them, laces where visible, and sole edge. Use a plain coherent design "
-            "for the unshown heel and opening. Show complete pairs. "
-            "Treat the visible seam color and routing as construction details, even where the seam is thin. "
-            f"{footwear}Leave background margin around the garments. "
-            "Remove people, phones, hangers and original surroundings. Use no props, mannequins, text or labels.",
-        )
+        return await self._edit(images, outfit_render_prompt(garments, emphasize_shoe_details=emphasize_shoe_details))
 
     async def _edit(self, images: list[bytes], prompt: str) -> bytes:
         s = self.settings

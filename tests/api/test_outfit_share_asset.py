@@ -547,3 +547,61 @@ async def test_generated_board_survives_recommendation_replacement(
         replacement_slots[-1].role = "outerwear"
         await db_session.flush()
         assert (await client.get(path, headers=headers)).status_code == 404
+
+
+@pytest.mark.parametrize(("job_status", "expected_status", "expected_code"), [
+    ("dead", "failed", "image_provider_auth_failed"),
+    ("queued", "queued", None),
+])
+async def test_generated_board_poll_reports_auth_failure_or_retry_queue(
+    db_session: AsyncSession, job_status: str, expected_status: str, expected_code: str | None,
+) -> None:
+    owner = uuid.uuid4()
+    outfit_id = await _seed_outfit(db_session, owner)
+    asset = OutfitVisualAsset(
+        user_id=owner, outfit_id=outfit_id, visual_type=VisualType.OUTFIT_BOARD.value,
+        generation_status="processing", input_snapshot={"generate": True},
+    )
+    db_session.add(asset)
+    await db_session.flush()
+    db_session.add(AsyncJob(
+        job_type="outfit_board", target_id=asset.id, user_id=owner, status=job_status, attempts=1,
+        idempotency_key=f"outfit_board:{outfit_id}:gpt-reviewed-v9",
+        payload={"layout_version": "gpt-reviewed-v9"},
+        last_error="Client error '401 Unauthorized' for url 'https://api.openai.com/v1/images/edits'"
+        if job_status == "dead" else "temporary provider error",
+    ))
+    await db_session.flush()
+    async with AsyncClient(transport=ASGITransport(app=_app(db_session)), base_url="http://testserver") as client:
+        result = await client.get(f"/v1/outfit-visual-assets/{asset.id}", headers={"X-User-Id": str(owner)})
+    assert result.status_code == 200
+    assert result.json()["generation_status"] == expected_status
+    assert result.json()["error_code"] == expected_code
+    assert result.json()["image_url"] is None
+    if expected_code:
+        assert result.json()["error_message"] == "Image generation service authorization failed"
+
+
+async def test_gemini_outfit_admission_pins_model_without_openai_key(db_session, monkeypatch):
+    monkeypatch.setattr(outfit_visual, "get_settings", lambda: Settings(
+        ENABLE_ITEM_CUTOUT=True, IMAGE_CUTOUT_PROVIDER="fake", OUTFIT_IMAGE_PROVIDER="gemini",
+        GEMINI_API_KEY="fixture", OPENAI_API_KEY=None, QWEN_API_KEY="fixture",
+    ))
+
+    async def allow(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(outfit_visual, "assert_within_quota", allow)
+    owner = uuid.uuid4()
+    outfit = await _seed_outfit(db_session, owner)
+    async with AsyncClient(transport=ASGITransport(app=_app(db_session)), base_url="http://testserver") as client:
+        response = await client.post(
+            f"/v1/outfits/{outfit}/share-asset", params={"generate": "true"}, headers={"X-User-Id": str(owner)},
+        )
+    assert response.status_code == 202, response.text
+    asset = await db_session.get(OutfitVisualAsset, uuid.UUID(response.json()["asset_id"]))
+    assert asset is not None
+    assert asset.input_snapshot["image_provider"] == "gemini"
+    assert asset.input_snapshot["image_model"] == "gemini-3.1-flash-image"
+    assert asset.input_snapshot["image_size"] == "1K"
+    assert "fixture" not in str(asset.input_snapshot)

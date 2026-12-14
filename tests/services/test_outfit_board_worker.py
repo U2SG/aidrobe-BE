@@ -271,6 +271,39 @@ async def test_drain_marks_failed_and_keeps_asset_processing_until_dead(
         assert asset.error_message == "S3 down"
 
 
+@pytest.mark.parametrize(("http_status", "expected_job", "expected_asset", "expected_code"), [
+    (401, JOB_STATUS_DEAD, "failed", "image_provider_auth_failed"),
+    (403, JOB_STATUS_DEAD, "failed", "image_provider_auth_failed"),
+    (429, JOB_STATUS_QUEUED, "processing", None),
+    (503, JOB_STATUS_QUEUED, "processing", None),
+])
+async def test_generated_board_auth_failure_is_terminal_but_transient_errors_retry(
+    patched_session_factory, monkeypatch, http_status, expected_job, expected_asset, expected_code,
+):
+    async def render(snapshot):
+        request = httpx.Request("POST", "https://api.openai.com/v1/images/edits")
+        response = httpx.Response(http_status, request=request)
+        response.raise_for_status()
+
+    monkeypatch.setattr(outfit_board_worker, "_render_and_upload", render)
+    owner, asset_id = await _seed_asset(patched_session_factory, input_snapshot={"item_list": [], "generate": True})
+    async with patched_session_factory() as session:
+        job, _ = await enqueue_outfit_board(session, asset_id=asset_id, user_id=owner, layout_version="v1")
+        job_id = job.id
+        await session.commit()
+
+    assert await drain_outfit_board_jobs(ctx=None) == 1
+    async with patched_session_factory() as session:
+        job = await session.get(AsyncJob, job_id)
+        asset = await session.get(OutfitVisualAsset, asset_id)
+        assert job.status == expected_job and job.attempts == 1 and job.max_attempts == 3
+        assert asset.generation_status == expected_asset and asset.error_code == expected_code
+        assert asset.image_url is None and asset.object_key is None
+        if expected_code:
+            assert job.last_error == asset.error_message == "Image generation service authorization failed"
+            assert job.lease_expires_at is None
+
+
 async def test_drain_skips_when_asset_disappeared(
     patched_session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -491,7 +524,10 @@ async def test_generated_outfit_uses_original_shoe_reference_and_only_uploads_on
     assert storage.put_calls == []
 
 
-async def test_generated_outfit_keeps_review_signals_when_it_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("image_provider", ["openai", "gemini"])
+async def test_generated_outfit_keeps_review_signals_when_it_passes(
+    monkeypatch: pytest.MonkeyPatch, image_provider: str,
+) -> None:
     storage = _RenderStorage()
     _patch_storage(monkeypatch, storage)
     settings = outfit_board_worker.get_settings().model_copy(
@@ -515,13 +551,24 @@ async def test_generated_outfit_keeps_review_signals_when_it_passes(monkeypatch:
         matches_outfit_photo = staticmethod(check_outfit)
         matches_outfit_footwear = staticmethod(check_footwear)
 
-    monkeypatch.setattr(outfit_board_worker, "OpenAIImageCutout", lambda _: FakeProvider())
+    def selected_provider(_):
+        return FakeProvider()
+
+    def unexpected_provider(_):
+        raise AssertionError("renderer must not silently switch providers")
+
+    monkeypatch.setattr(outfit_board_worker, "OpenAIImageCutout",
+                        selected_provider if image_provider == "openai" else unexpected_provider)
+    monkeypatch.setattr(outfit_board_worker, "GeminiOutfitImage",
+                        selected_provider if image_provider == "gemini" else unexpected_provider)
     monkeypatch.setattr(outfit_board_worker, "QwenVision", lambda _: FakeProvider())
     snapshot = _visual_asset_runtime.VisualAssetSnapshot(
         id=uuid.uuid4(),
         user_id=uuid.uuid4(),
         input_snapshot={
             "generate": True,
+            **({"image_provider": "gemini", "image_model": settings.GEMINI_OUTFIT_IMAGE_MODEL,
+                "image_size": settings.GEMINI_OUTFIT_IMAGE_SIZE} if image_provider == "gemini" else {}),
             "item_list": [
                 {
                     "role": "shoes",

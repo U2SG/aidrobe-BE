@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import io
 import uuid
+from time import monotonic
 from typing import Any
 
 import structlog
@@ -32,6 +33,7 @@ from app.config.settings import get_settings
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.storage.object_key import names_internal_storage, trusted_item_image_key
 from app.infrastructure.storage.source_image import download_external_source_image
+from app.infrastructure.vision.gemini_outfit_image import GeminiOutfitImage, OutfitImageUnavailable
 from app.infrastructure.vision.openai_image_cutout import OpenAIImageCutout
 from app.infrastructure.vision.qwen_vision import QwenVision
 from app.infrastructure.workers._visual_asset_runtime import (
@@ -219,13 +221,19 @@ async def _render_and_upload(
     boxes = centered_boxes([LAYOUT.get(role, DEFAULT_BOX) for role in roles])
     generate = snapshot.input_snapshot.get("generate") is True
     settings = get_settings()
-    if generate and (not settings.ENABLE_ITEM_CUTOUT or settings.IMAGE_CUTOUT_PROVIDER != "openai"):
+    image_provider = snapshot.input_snapshot.get("image_provider", "openai")
+    if generate and (
+        not settings.ENABLE_ITEM_CUTOUT
+        or image_provider not in ("openai", "gemini")
+        or (image_provider == "openai" and settings.IMAGE_CUTOUT_PROVIDER != "openai")
+    ):
         raise ValueError("Outfit image generation is disabled")
     generation_images: list[bytes] = []
     review_images: list[bytes] = []
     garments: list[str] = []
     footwear_reference: bytes | None = None
 
+    references_started = monotonic()
     for item, role, box in zip(items, roles, boxes, strict=True):
         img = await _load_snapshot_image(
             storage,
@@ -278,25 +286,57 @@ async def _render_and_upload(
     if generate:
         if not generation_images:
             return None
-        provider = OpenAIImageCutout(settings)
+        logger.info("outfit_board.references_prepared", duration_ms=round((monotonic() - references_started) * 1000),
+                    reference_count=len(generation_images))
+        model = snapshot.input_snapshot.get("image_model")
+        if image_provider == "gemini":
+            # Pin the configured model and output size when the request was
+            # admitted. Do not switch providers on retry or review rejection.
+            if model != settings.GEMINI_OUTFIT_IMAGE_MODEL or (
+                snapshot.input_snapshot.get("image_size") != settings.GEMINI_OUTFIT_IMAGE_SIZE
+            ):
+                raise OutfitImageUnavailable("Gemini image generation configuration changed")
+            provider: OpenAIImageCutout | GeminiOutfitImage = GeminiOutfitImage(settings)
+        else:
+            if model is not None and model != settings.OPENAI_IMAGE_MODEL:
+                raise OutfitImageUnavailable("OpenAI image generation configuration changed")
+            provider = OpenAIImageCutout(settings)
+        logger.info("outfit_board.provider_selected", provider=image_provider, model=model)
         reviewer = QwenVision(settings)
         attempts = (False, True) if footwear_reference is not None else (False,)
         reviews: list[dict[str, Any]] = []
-        for emphasize_visible_details in attempts:
-            generated = await provider.render_outfit(
-                generation_images, garments, emphasize_shoe_details=emphasize_visible_details
-            )
-            outfit_review = await reviewer.matches_outfit_photo(review_images, generated, garments=garments)
+        for index, emphasize_visible_details in enumerate(attempts, start=1):
+            started = monotonic()
+            try:
+                generated = await provider.render_outfit(
+                    generation_images, garments, emphasize_shoe_details=emphasize_visible_details
+                )
+            finally:
+                logger.info("outfit_board.provider_render_finished", render_attempt=index,
+                            duration_ms=round((monotonic() - started) * 1000))
+            started = monotonic()
+            try:
+                outfit_review = await reviewer.matches_outfit_photo(review_images, generated, garments=garments)
+            finally:
+                logger.info("outfit_board.outfit_review_finished", render_attempt=index,
+                            duration_ms=round((monotonic() - started) * 1000))
             reviews.append({"outfit": outfit_review})
             if not outfit_review["accepted"]:
                 continue
             if footwear_reference is not None:
-                footwear_review = await reviewer.matches_outfit_footwear(footwear_reference, generated)
+                started = monotonic()
+                try:
+                    footwear_review = await reviewer.matches_outfit_footwear(footwear_reference, generated)
+                finally:
+                    logger.info("outfit_board.footwear_review_finished", render_attempt=index,
+                                duration_ms=round((monotonic() - started) * 1000))
                 reviews[-1]["footwear"] = footwear_review
                 if not footwear_review["accepted"]:
                     continue
             key = f"users/{snapshot.user_id}/outfit_boards/{snapshot.id}-{snapshot.attempt}.png"
+            started = monotonic()
             url = await storage.put_object(key, generated, "image/png")
+            logger.info("outfit_board.upload_finished", duration_ms=round((monotonic() - started) * 1000))
             return ReviewedRender(url, key, {"garments": garments, "reviews": reviews})
         return QualityRejection({"reason": "review_rejected", "garments": garments, "reviews": reviews})
 

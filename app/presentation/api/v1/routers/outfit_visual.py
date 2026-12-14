@@ -378,6 +378,7 @@ async def create_outfit_share_asset(
         return _response_for_asset(existing)
 
     item_list = await _outfit_board_item_list(db, outfit_id=outfit_id, user_id=current_user.id, generate=generate)
+    provider_snapshot: dict[str, Any] = {}
     if generate:
         if not item_list or len(item_list) > 16 or len(item_list) != len(outfit.items):
             raise FriendlyException(
@@ -397,12 +398,23 @@ async def create_outfit_share_asset(
                 data={"reason": "missing_garment_reference"},
             )
         settings = get_settings()
-        if (
-            not settings.ENABLE_ITEM_CUTOUT
-            or settings.IMAGE_CUTOUT_PROVIDER != "openai"
-            or not settings.OPENAI_API_KEY
-            or not settings.QWEN_API_KEY
-        ):
+        provider = settings.OUTFIT_IMAGE_PROVIDER
+        if provider == "gemini":
+            # Keep the stricter common reference bound across Gemini image models.
+            if len(item_list) > 14:
+                raise FriendlyException(
+                    error_codes.VALIDATION_ERROR, "Too many outfit reference images for Gemini", status_code=422
+                )
+            key = settings.GEMINI_API_KEY
+            available = key is not None and bool(key.get_secret_value().strip())
+            provider_snapshot = {
+                "image_provider": provider, "image_model": settings.GEMINI_OUTFIT_IMAGE_MODEL,
+                "image_size": settings.GEMINI_OUTFIT_IMAGE_SIZE,
+            }
+        else:
+            available = settings.IMAGE_CUTOUT_PROVIDER == "openai" and bool(settings.OPENAI_API_KEY)
+            provider_snapshot = {"image_provider": provider, "image_model": settings.OPENAI_IMAGE_MODEL}
+        if not settings.ENABLE_ITEM_CUTOUT or not available or not settings.QWEN_API_KEY:
             raise FriendlyException(error_codes.FORBIDDEN, "Outfit image generation is not enabled", status_code=503)
     retry_count = int((existing.input_snapshot or {}).get("retry_count", 0)) + 1 if existing is not None else 0
     asset = OutfitVisualAsset(
@@ -414,6 +426,7 @@ async def create_outfit_share_asset(
             "item_list": item_list,
             **({"generate": True, "garment_slots": _outfit_signature(outfit.items)} if generate else {}),
             **({"retry_count": retry_count} if retry_count else {}),
+            **provider_snapshot,
         },
     )
     await SqlAlchemyOutfitVisualRepository(db).add(asset)
@@ -467,6 +480,7 @@ async def get_outfit_visual_asset(
 
     generation_status = asset.generation_status
     error_code = asset.error_code
+    error_message = asset.error_message
 
     # Only explicitly approved review versions may expose a generated image.
     if asset.visual_type == VisualType.OUTFIT_BOARD.value and (asset.input_snapshot or {}).get("generate") is True:
@@ -475,11 +489,25 @@ async def get_outfit_visual_asset(
         )
         if job is None or (job.payload or {}).get("layout_version") not in _READABLE_GENERATED_OUTFIT_LAYOUT_VERSIONS:
             generation_status = "rejected_by_quality_gate"
+        elif job.status == "dead" and generation_status in ("queued", "processing", "quality_check", "failed"):
+            generation_status = "failed"
+            # Older workers persisted httpx errors without a categorical code.
+            # Interpret only the known terminal auth error, not arbitrary text.
+            if error_code is None and (job.last_error or "").startswith(
+                ("Client error '401 Unauthorized'", "Client error '403 Forbidden'")
+            ):
+                error_code = "image_provider_auth_failed"
+            if error_code == "image_provider_auth_failed":
+                error_message = "Image generation service authorization failed"
+        elif job.status == "queued" and generation_status == "processing":
+            # During retry backoff no provider is rendering. Keep the existing
+            # public status vocabulary but accurately show the queued phase.
+            generation_status = "queued"
 
     # `quality_check` is V3-018's §6.2 intermediate state: non-terminal, so a
     # worker that dead-letters mid-gate must surface `failed` here exactly as
     # it does from `processing` — a poller stops only on terminal states.
-    if generation_status in ("queued", "processing", "quality_check"):
+    if generation_status == asset.generation_status and generation_status in ("queued", "processing", "quality_check"):
         generation_status, error_code = await _resolve_pending_status(
             db, asset_id, generation_status, error_code, asset.created_at
         )
@@ -496,7 +524,7 @@ async def get_outfit_visual_asset(
         ),
         visual_type=asset.visual_type,
         error_code=error_code,
-        error_message=asset.error_message,
+        error_message=error_message,
         created_at=asset.created_at,
         expires_at=None,
     )

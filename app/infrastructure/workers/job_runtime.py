@@ -315,10 +315,11 @@ async def mark_failed(
     claimed_attempt: int,
     error: str,
     result: dict[str, Any] | None = None,
+    retryable: bool = True,
 ) -> str | None:
     """Move a running job back to queued with backoff, or to dead if attempts
-    have hit max_attempts. Returns the new status, or None if the row was no
-    longer `running` on the claimed attempt (stale finalizer / re-claimed by
+    have hit max_attempts or the failure is explicitly non-retryable. Returns
+    the new status, or None if the row was no longer `running` on the claimed attempt (stale finalizer / re-claimed by
     another worker after lease recovery — see `claimed_attempt` semantics in
     `mark_succeeded`)."""
     now = datetime.now(UTC)
@@ -337,7 +338,7 @@ async def mark_failed(
         return None
     truncated = (error or "")[:4000]
     result_update = {"result": result} if result is not None else {}
-    if job.attempts >= job.max_attempts:
+    if not retryable or job.attempts >= job.max_attempts:
         res = cast(
             CursorResult[Any],
             await session.execute(
@@ -381,7 +382,7 @@ async def mark_failed(
             max_attempts=job.max_attempts,
             correlation_id=job.correlation_id,
             error=truncated[:500],
-            cause="max_attempts",
+            cause="max_attempts" if retryable else "non_retryable",
         )
         return JOB_STATUS_DEAD
 

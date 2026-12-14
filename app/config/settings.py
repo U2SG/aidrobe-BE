@@ -285,6 +285,14 @@ class Settings(BaseSettings):
     ENABLE_ITEM_CUTOUT: bool = False
     IMAGE_CUTOUT_PROVIDER: str = "fake"
     OPENAI_IMAGE_MODEL: str = "gpt-image-2"
+    # Independent outfit-board renderer; does not change item cutout or review.
+    OUTFIT_IMAGE_PROVIDER: Literal["openai", "gemini"] = "openai"
+    GEMINI_API_KEY: SecretStr | None = None
+    GEMINI_OUTFIT_IMAGE_MODEL: Literal[
+        "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview",
+        "gemini-3-pro-image", "gemini-3-pro-image-preview",
+    ] = "gemini-3.1-flash-image"
+    GEMINI_OUTFIT_IMAGE_SIZE: Literal["1K", "2K"] = "1K"
     # low is the cost/quality sweet spot (~$0.024/img, ~35s) — medium/high add
     # marginal polish at 4x/14x the cost. See docs + the cutout bake-off.
     IMAGE_CUTOUT_QUALITY: str = "low"

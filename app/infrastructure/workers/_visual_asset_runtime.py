@@ -16,10 +16,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import structlog
 
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.session import AsyncSessionLocal
+from app.infrastructure.vision.gemini_outfit_image import OutfitImageUnavailable
 from app.infrastructure.workers.job_runtime import (
     claim_one,
     mark_failed,
@@ -114,18 +116,30 @@ async def process_visual_asset_job(
         try:
             rendered = await render_fn(snapshot)
         except Exception as exc:
-            logger.warning(f"{log_prefix}_render_failed", error=str(exc))
-            # Asset stays in 'processing' so a retry can flip it back; only on
-            # dead does the read model land on 'failed' (via the runtime's
-            # status return below).
+            error_code = None
+            message = str(exc)
+            # Authentication/permission failures will not improve after a
+            # 60s/300s retry. Scope this decision to generated outfit boards;
+            # other visual pipelines retain their existing retry behavior.
+            if (
+                job_type == "outfit_board" and snapshot.input_snapshot.get("generate") is True
+                and isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code in (401, 403)
+            ):
+                error_code = "image_provider_auth_failed"
+                message = "Image generation service authorization failed"
+            elif job_type == "outfit_board" and isinstance(exc, OutfitImageUnavailable):
+                error_code = "image_provider_unavailable"
+                message = str(exc)
+            logger.warning(f"{log_prefix}_render_failed", error=message, error_code=error_code)
             async with AsyncSessionLocal() as fail_session:
-                new_status = await mark_failed(fail_session, job.id, claimed_attempt=job.attempts, error=str(exc))
-                # If the runtime tells us the job is dead, surface that to the
-                # read model so the GET endpoint shows 'failed' rather than an
-                # indefinite 'processing'.
+                new_status = await mark_failed(
+                    fail_session, job.id, claimed_attempt=job.attempts,
+                    error=message, retryable=error_code is None,
+                )
                 if new_status == "dead":
                     repo = SqlAlchemyOutfitVisualRepository(fail_session)
-                    await repo.update_status(asset_id, "failed", error=str(exc))
+                    await repo.update_status(asset_id, "failed", error_code=error_code, error=message)
                 await fail_session.commit()
             return
 
