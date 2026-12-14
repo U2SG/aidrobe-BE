@@ -10,6 +10,8 @@ import uuid
 from datetime import date
 from typing import Any, cast
 
+import pytest
+
 from app.application.packing.generate import GeneratePackingList
 from app.application.packing.planner import build_trip_plan, parse_weather_hint
 from app.application.ports.weather import WeatherInfo
@@ -189,3 +191,52 @@ async def test_destination_forecast_is_fail_soft_per_day() -> None:
     assert await GeneratePackingList(cast(Any, None))._destination_forecast("Tokyo", date(2026, 8, 1), 3) is None
     assert await use_case._destination_forecast(None, date(2026, 8, 1), 3) is None
     assert await use_case._destination_forecast("Tokyo", None, 3) is None
+
+@pytest.mark.parametrize(("hint", "temperature", "rain"), [
+    ("4度、无雨", 4.0, False), ("cold but no rain", 5.0, False),
+    ("41°F, dry", 5.0, False), ("零下4度，不下雨", -4.0, False),
+    ("100°F, rain", 37.7777777778, True), ("冷，有雨", 5.0, True),
+])
+def test_weather_hint_respects_explicit_units_and_negation(hint, temperature, rain):
+    reading = parse_weather_hint(hint)
+    assert reading is not None
+    assert reading.temperature_c == pytest.approx(temperature)
+    assert (reading.rain_probability > 0.5) is rain
+
+
+@pytest.mark.parametrize("hint", ["4到10度", "4°C/20°C", "雨天或无雨", "不冷不热", "not hot", "保暖"])
+def test_ambiguous_or_nonweather_hint_does_not_invent_reading(hint):
+    assert parse_weather_hint(hint) is None
+
+
+async def test_missing_first_day_does_not_erase_later_season_appropriate_day():
+    items = [_item("top", "white"), _item("bottom", "black"), _item("shoes", "black")]
+    for item in items:
+        item.id = uuid.uuid4()
+        item.season_tags = {"tags": ["summer"]} if item.category == "top" else {"tags": ["all_season"]}
+    plan = await build_trip_plan(
+        candidate_items=items, scenes=["casual", "formal"], days=2,
+        departure_date=date(2026, 5, 31), weather=None, engine=RecommendationEngine(),
+    )
+    assert [day.day for day in plan.daily_outfits] == [2]
+    assert any(gap.category == "daily_outfit" and "Day 1:" in gap.reason for gap in plan.missing_items)
+    assert plan.weather_summary and "Weather not verified" in plan.weather_summary
+
+
+async def test_partial_weather_coverage_and_dark_shoes_do_not_imply_waterproofness():
+    items = _full_wardrobe()
+    for item in items:
+        item.id = uuid.uuid4()
+    plan = await build_trip_plan(
+        candidate_items=items, scenes=["casual"], days=3, daily_weather=[_HOT, None, None],
+        weather=parse_weather_hint("4度，有雨"), engine=RecommendationEngine(),
+    )
+    assert plan.weather_summary and "1/3 days" in plan.weather_summary
+    assert "not a verified forecast" in plan.weather_summary
+    assert "cold" in plan.weather_summary and "warm" in plan.weather_summary and "rain" in plan.weather_summary
+    assert any("regardless of color" in gap.reason for gap in plan.missing_items)
+    assert len(plan.daily_outfits) == 3
+    assert any("Destination forecast used" in reason for reason in plan.daily_outfits[0].reasoning)
+    assert any("not a verified forecast" in reason for reason in plan.daily_outfits[1].reasoning)
+    assert any("water resistance is not verified" in reason for reason in plan.daily_outfits[1].reasoning)
+    assert all("handles rain" not in piece.reason for piece in plan.packing_items)

@@ -39,6 +39,9 @@ jobs:
           tests/unit/test_designer_scheduling.py tests/unit/test_ask_execution_policy.py
           tests/unit/test_designer_task_plan.py tests/unit/test_design_date.py
           tests/unit/test_designer_candidate_search.py tests/durable/test_large_wardrobe_designer.py
+          tests/services/test_packing_planner.py tests/services/test_packing_occasion_properties.py
+          tests/api/test_packing_list.py::test_linked_trip_keeps_saved_outfit_on_its_calendar_day
+          tests/api/test_packing_list.py::test_packing_edits_reject_foreign_unwearable_duplicate_or_out_of_range_rows
           --junitxml=ci-artifacts/durable-recovery.xml
       - name: Service logs
         if: failure()

@@ -12,6 +12,7 @@ missing-item — are unit-testable without a database. The use case
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -20,13 +21,14 @@ from app.application.packing.generate import _categories_for_scene, canonical_pa
 from app.application.ports.weather import WeatherInfo
 from app.application.recommendations.context_override import PACKING_SCENE_PREFIX
 from app.application.recommendations.engine import (
-    LIGHT_SHOE_COLORS,
+    COLD_FEELS_LIKE_C,
     EngineItem,
     RecommendationEngine,
     RelationshipEdge,
 )
+from app.application.recommendations.feasibility import missing_first_outfit_slots
 from app.common.enums import Category
-from app.common.season import season_tags_of
+from app.common.season import current_season, in_season, season_tags_of
 from app.common.style_tags import normalize_style_tags
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
@@ -51,15 +53,23 @@ _TEXTS: dict[str, dict[str, str]] = {
         "occasion_bonus": "ranked higher for {occasion}",
         "tagged_for": "includes an item tagged for {occasion}",
         "saved_design": "uses the saved outfit from your design",
-        "layered_cold": "layered for the cold",
-        "light_heat": "light enough for the heat",
-        "holds_rain": "holds up in rain",
-        "reuses": "reuses pieces already packed",
+        "layered_cold": "Consider layers for the cold; actual insulation is not verified",
+        "light_heat": "Consider lighter layers for the heat; breathability is not verified",
+        "holds_rain": "Rain may be relevant; water resistance is not verified",
+        "reuses": "reuses pieces already in the packing plan",
         "no_wearable": "No wearable {category} for {scene}",
-        "rain_shoes": "Rain is likely and current shoes are light-colored",
+        "rain_shoes": "Rain is possible; check footwear water resistance, regardless of color",
+        "day_gap": "Day {day}: no outfit could be planned for this occasion",
+        "day_missing": "Day {day}: check {category}; the selected outfit is missing this piece",
+        "forecast_coverage": "Destination forecast available for {count}/{days} days",
+        "hint_only": "Based on your weather hint, not a verified forecast",
+        "unknown_weather": "Weather not verified; choices use available wardrobe and occasion information",
+        "forecast": "Destination forecast used",
+        "hint": "User-supplied weather hint used; not a verified forecast",
+        "unknown_day_weather": "No weather reading for this day",
         "worn_day": "worn across {count} day",
         "worn_days": "worn across {count} days",
-        "handles_rain": "; handles rain",
+        "handles_rain": "; check water resistance before packing",
     },
     "zh-CN": {
         "cold": "偏冷",
@@ -72,15 +82,23 @@ _TEXTS: dict[str, dict[str, str]] = {
         "occasion_bonus": "按{occasion}场合优先选择了这套搭配",
         "tagged_for": "有单品明确标记适用场合为{occasion}",
         "saved_design": "沿用设计对话里保存的搭配",
-        "layered_cold": "叠穿保暖",
-        "light_heat": "轻薄透气，适合炎热天气",
-        "holds_rain": "雨天也能应对",
-        "reuses": "复用已打包的单品",
+        "layered_cold": "按偏冷条件考虑叠穿，实际保暖性能未验证",
+        "light_heat": "按偏热条件考虑轻薄搭配，实际透气性未验证",
+        "holds_rain": "可能有雨，实际防水性能未验证",
+        "reuses": "复用清单中已有的单品",
         "no_wearable": "{scene}缺少可穿的{category}",
-        "rain_shoes": "可能有雨，现有鞋子颜色偏浅",
+        "rain_shoes": "可能有雨，请确认鞋子的防水性能，颜色不能作为依据",
+        "day_gap": "第{day}天：暂未排出适合该场合的搭配",
+        "day_missing": "第{day}天：已选搭配缺少{category}，请补充确认",
+        "forecast_coverage": "目的地天气预报覆盖 {count}/{days} 天",
+        "hint_only": "依据你提供的天气条件，非已核实预报",
+        "unknown_weather": "未核实天气，按现有衣橱与场合安排",
+        "forecast": "已参考目的地当日预报",
+        "hint": "参考你提供的天气条件，非已核实预报",
+        "unknown_day_weather": "当天未取得天气数据",
         "worn_day": "{count}天都会穿到",
         "worn_days": "{count}天都会穿到",
-        "handles_rain": "；可应对雨天",
+        "handles_rain": "；出发前确认防水性能",
     },
 }
 _SCENE_LABELS_ZH = {
@@ -145,43 +163,58 @@ class TripPlan:
         return asdict(self)
 
 
+# Hints are deliberately coarse internal scoring inputs, never real readings.
+# Prefer one explicit temperature (C or F); do not guess across a range.
+_TEMPERATURE = re.compile(
+    r"(?<![\d.])(零下\s*)?([+−-]?\d{1,3}(?:\.\d+)?)\s*(?:摄氏度|华氏度|℃|℉|°\s*[cf]|度)", re.I,
+)
+_DRY = re.compile(
+    r"无雨|没有雨|不下雨|不会下雨|不会有雨|\b(?:no\s+rain|not\s+rainy|without\s+rain|rain.free|dry)\b", re.I,
+)
+_RAIN = re.compile(r"雨|\b(?:rain(?:y|ing)?|wet|storms?)\b", re.I)
+_COLD = re.compile(r"冷|雪|\b(?:cold|snow(?:y)?|freez\w*|chilly)\b", re.I)
+_HOT = re.compile(r"热|暖|\b(?:hot|warm|heat)\b", re.I)
+_NEGATED_THERMAL = re.compile(
+    r"(?:不太|并不|不|没有那么)(?:冷|热|暖)|\b(?:not|no)\s+(?:very\s+)?(?:cold|hot|warm|chilly)\b", re.I,
+)
+
+
 def parse_weather_hint(hint: str | None) -> WeatherInfo | None:
-    """Coarse-parse the free-text `weather_hint` into a WeatherInfo for engine
-    scoring. No forecast API — keyword heuristics only. Returns None when the
-    hint carries no usable signal (engine then treats weather as neutral)."""
+    """Translate explicit user hints into scoring inputs, not forecast facts."""
     if not hint:
         return None
-    low = hint.lower()
-    cold = any(k in low for k in ("cold", "snow", "freez", "chilly", "冷", "雪"))
-    hot = any(k in low for k in ("hot", "warm", "heat", "热", "暖"))
-    rainy = any(k in low for k in ("rain", "wet", "storm", "雨"))
-    if not (cold or hot or rainy):
+    low = hint.lower().strip()
+    temperatures: set[float] = set()
+    for match in _TEMPERATURE.finditer(low):
+        value = float(match.group(2).replace("−", "-"))
+        if match.group(1):
+            value = -abs(value)
+        unit = match.group().lower()
+        if unit.endswith(("华氏度", "℉", "f")):
+            value = (value - 32) * 5 / 9
+        if not -70 <= value <= 60:
+            return None
+        temperatures.add(value)
+    # Avoid a fabricated midpoint or interpreting a range's last number alone.
+    if len(temperatures) > 1 or re.search(r"\d\s*(?:到|至|~|～|–|-)\s*\d+\s*(?:度|℃|℉|°)", low):
         return None
-    temperature = 5.0 if cold else 30.0 if hot else 18.0
-    rain_probability = 0.8 if rainy else 0.1
-    condition = " ".join(
-        part for part, on in (("cold", cold), ("hot", hot), ("rainy", rainy)) if on
-    )
+    thermal_text = _NEGATED_THERMAL.sub("", low).replace("保暖", "")
+    cold, hot = bool(_COLD.search(thermal_text)), bool(_HOT.search(thermal_text))
+    dry = bool(_DRY.search(low))
+    rainy = bool(_RAIN.search(_DRY.sub("", low)))
+    if rainy and dry:
+        # Conflicting trip-wide rain statements require day-specific evidence.
+        return None
+    if not temperatures and cold and hot:
+        return None
+    if not temperatures and not (cold or hot or rainy or dry):
+        return None
+    temperature = next(iter(temperatures), 5.0 if cold else 30.0 if hot else 18.0)
     return WeatherInfo(
-        temperature_c=temperature,
-        feels_like_c=temperature,
-        rain_probability=rain_probability,
-        condition=condition or "mild",
+        temperature_c=temperature, feels_like_c=temperature,
+        rain_probability=0.8 if rainy else 0.1,
+        condition="user_hint",
     )
-
-
-def _weather_summary(weather: WeatherInfo | None, locale: str) -> str | None:
-    if weather is None:
-        return None
-    t = _TEXTS[locale]
-    parts: list[str] = []
-    if weather.temperature_c <= 10:
-        parts.append(t["cold"])
-    elif weather.temperature_c >= 27:
-        parts.append(t["warm"])
-    if weather.rain_probability > _RAIN_THRESHOLD:
-        parts.append(t["rain_likely"])
-    return t["list_sep"].join(parts) if parts else weather.condition or None
 
 
 def _to_engine_item(item: WardrobeItem) -> EngineItem:
@@ -236,6 +269,8 @@ def _missing_items(
     seen: set[str] = set()
     for scene in scenes:
         for category in _categories_for_scene(scene):
+            if category in ("top", "bottom") and "dress" in owned_categories:
+                continue
             if category not in owned_categories and category not in seen:
                 seen.add(category)
                 missing.append(
@@ -247,16 +282,10 @@ def _missing_items(
                         ),
                     )
                 )
-    # Rain heuristic (issue example): rain likely but every shoe is light-colored.
+    # Color does not prove a shoe is waterproof. This is a check to perform,
+    # not a claim that the user must buy a missing shoe.
     if weather is not None and weather.rain_probability > _RAIN_THRESHOLD:
-        shoes = [i for i in candidate_items if i.category.lower() == Category.SHOES.value]
-        if shoes and all((s.color_main or "").lower() in LIGHT_SHOE_COLORS for s in shoes):
-            missing.append(
-                MissingItem(
-                    category="waterproof shoes",
-                    reason=t["rain_shoes"],
-                )
-            )
+        missing.append(MissingItem(category="waterproof shoes", reason=t["rain_shoes"]))
     return missing
 
 
@@ -295,39 +324,69 @@ async def build_trip_plan(
             return daily_weather[day - 1]
         return weather
 
-    # Trip-wide heuristics (summary, rain warnings) key off the wettest day the
-    # forecast knows about, not just the hint.
-    forecast_days = [w for w in (daily_weather or []) if w is not None]
-    trip_weather = max(forecast_days, key=lambda w: w.rain_probability, default=weather)
+    # Summarize the actual coverage and include hints only for missing days.
+    # The wettest effective day drives rain warnings, including a hint on
+    # a day for which the destination forecast was unavailable.
+    effective = [weather_for(day) for day in range(1, days + 1)]
+    observed = [w for w in effective if w is not None]
+    forecast_count = sum(
+        1 for day in range(min(days, len(daily_weather or [])))
+        if daily_weather is not None and daily_weather[day] is not None
+    )
+    trip_weather = max(observed, key=lambda w: w.rain_probability, default=None)
 
     occasions = scenes or ["casual"]
     engine_items = [_to_engine_item(i) for i in candidate_items]
     t = _TEXTS[locale]
-    weather_summary = _weather_summary(trip_weather, locale)
+    summaries = []
+    if forecast_count:
+        summaries.append(t["forecast_coverage"].format(count=forecast_count, days=days))
+    if forecast_count < days:
+        summaries.append(t["hint_only"] if weather is not None else t["unknown_weather"])
+    if any(w.temperature_c <= 10 for w in observed):
+        summaries.append(t["cold"])
+    if any(w.temperature_c >= 27 for w in observed):
+        summaries.append(t["warm"])
+    if any(w.rain_probability > _RAIN_THRESHOLD for w in observed):
+        summaries.append(t["rain_likely"])
+    weather_summary = t["list_sep"].join(summaries)
     summary = t["summary"].format(
         days=days,
         destination=destination or t["trip"],
         scenes=t["list_sep"].join(_scene_label(o, locale) for o in occasions),
     )
     missing = _missing_items(candidate_items, occasions, trip_weather, locale)
+    globally_missing = {entry.category for entry in missing}
 
     daily_outfits: list[DailyOutfit] = []
     prior_signatures: list[set[str]] = []
     item_use_count: dict[str, int] = {}
     seen_items: set[str] = set()
 
+    by_id = {str(item.id): item for item in candidate_items}
     for day in range(1, days + 1):
         occasion = occasions[(day - 1) % len(occasions)]
+        day_weather = weather_for(day)
         if saved_outfit is not None and day == saved_outfit[0]:
             selected = list(saved_outfit[1])
             reasoning = [t["saved_design"]]
+            # Keep the saved selection exact, and state the condition instead
+            # of implying the new trip's weather was part of its original check.
+            reasoning.extend(_daily_reasoning(
+                occasion, day_weather, occasion_bonus=False, reuses=False, locale=locale,
+            )[1:])
         else:
             constraint = _OCCASION_CONSTRAINTS.get(canonical_packing_scene(occasion))
-            day_weather = weather_for(day)
+            target_date = departure_date + timedelta(days=day - 1) if departure_date is not None else None
+            # Do not recommend out-of-season pieces just to keep the day nonempty.
+            day_items = [
+                item for item in engine_items
+                if target_date is None or in_season(item.season_tags, current_season(target_date))
+            ]
             result = await engine.generate(
-                engine_items,
+                day_items,
                 weather=day_weather,
-                target_date=departure_date + timedelta(days=day - 1) if departure_date is not None else None,
+                target_date=target_date,
                 context_constraints=[constraint] if constraint else [],
                 disliked_colors=disliked_colors or set(),
                 relationship_edges=relationship_edges or [],
@@ -337,11 +396,10 @@ async def build_trip_plan(
                 avoid_exact_repeats=True,
             )
             if result.status != "ready" or not result.outfits:
-                # Keep the saved design in the plan even if the wardrobe cannot
-                # dress an earlier day.
-                if saved_outfit is not None and day < saved_outfit[0]:
-                    continue
-                break
+                # A failed day must not erase all later days. Persist a dated
+                # gap and continue checking the rest of the itinerary.
+                missing.append(MissingItem(category="daily_outfit", reason=t["day_gap"].format(day=day)))
+                continue
             best = result.outfits[0]
             selected = list(best.item_ids)
             reuses = any(item_id in seen_items for item_id in selected)
@@ -349,6 +407,30 @@ async def build_trip_plan(
                 occasion, day_weather, occasion_bonus=best.score_breakdown.get("context_bonus", 0) > 0,
                 reuses=reuses, locale=locale,
             )
+        # A day may be partial even when the engine has a ready combination.
+        # Preserve that selection, but surface concrete gaps using actual rows.
+        if any(item_id not in by_id for item_id in selected) or len(set(selected)) != len(selected):
+            missing.append(MissingItem(category="daily_outfit", reason=t["day_gap"].format(day=day)))
+            continue
+        categories = {by_id[item_id].category for item_id in selected}
+        gaps = list(missing_first_outfit_slots(categories))
+        if (day_weather is not None and day_weather.feels_like_c < COLD_FEELS_LIKE_C
+                and "outerwear" not in categories):
+            gaps.append("outerwear")
+        for category in dict.fromkeys(gaps):
+            # Existing category-wide gaps already explain the missing item.
+            if category not in globally_missing:
+                missing.append(MissingItem(
+                    category=category, reason=t["day_missing"].format(
+                        day=day, category=_category_label(category, locale),
+                    ),
+                ))
+        if daily_weather is not None and day <= len(daily_weather) and daily_weather[day - 1] is not None:
+            reasoning.append(t["forecast"])
+        elif day_weather is not None:
+            reasoning.append(t["hint"])
+        elif daily_weather is not None or weather is not None:
+            reasoning.append(t["unknown_day_weather"])
         daily_outfits.append(
             DailyOutfit(
                 day=day,

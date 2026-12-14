@@ -413,7 +413,7 @@ async def test_planner_returns_persisted_plan_with_daily_outfits_and_missing_ite
         referenced = {iid for d in plan["daily_outfits"] for iid in d["item_ids"]}
         assert referenced and referenced <= owned
         # No user settings → product default zh-CN; copy is rendered in Chinese.
-        assert plan["weather_summary"] == "偏冷，可能有雨"
+        assert plan["weather_summary"] == "依据你提供的天气条件，非已核实预报，偏冷，可能有雨"
         assert plan["summary"] == "2天Tokyo行李清单（商务，休闲）"
         assert all("天" in p["reason"] for p in plan["packing_items"])
         assert plan["daily_outfits"][0]["reasoning"][0] == "当天安排：商务"
@@ -635,7 +635,7 @@ async def test_planner_copy_follows_user_locale_en_us(
         )
     plan = created.json()["plan"]
     assert plan["summary"] == "2-day Tokyo packing plan (casual)"
-    assert plan["weather_summary"] == "cold, rain likely"
+    assert plan["weather_summary"] == "Based on your weather hint, not a verified forecast, cold, rain likely"
     assert plan["packing_items"][0]["reason"].startswith("worn across")
 
 
@@ -839,3 +839,70 @@ async def test_planner_plan_gated_by_flag_on_read(
         )
     assert fetched.status_code == 200
     assert fetched.json()["plan"] is None  # gated off on read
+
+async def test_linked_trip_keeps_saved_outfit_on_its_calendar_day(db_session, monkeypatch):
+    _enable_planner(monkeypatch, designer_sessions=True)
+    owner = uuid.uuid4()
+    await _ensure_user(db_session, owner)
+    pieces = [await _seed_item(db_session, owner, category) for category in ("top", "bottom", "shoes", "outerwear")]
+    styling = StylingService(db_session, owner)
+    conversation = await styling.conversations.create_conversation(user_id=owner)
+    revision = await styling.save_draft(
+        conversation_id=conversation.id, expected_revision=0, item_ids=[item.id for item in pieces],
+        constraints=StylingConstraints(scene="formal", target_date=date(2027, 1, 2)),
+        request_id=uuid.uuid4(), request_fingerprint="trip-date-anchor", title="Formal", reason="Saved outfit",
+    )
+    payload = {
+        "destination": "Fixture City", "days": 3, "scenes": ["formal", "formal", "casual"],
+        "departure_date": "2027-01-01", "weather_hint": "4度、无雨",
+        "conversation_id": str(conversation.id), "expected_revision": revision.revision,
+        "request_id": str(uuid.uuid4()),
+    }
+    async with _client(_build_app(db_session)) as client:
+        headers = {"X-User-Id": str(owner)}
+        wrong = await client.post("/v1/packing-lists", headers=headers, json={
+            **payload, "scenes": ["formal", "casual", "formal"], "request_id": str(uuid.uuid4()),
+        })
+        assert wrong.status_code == 422 and wrong.json()["data"]["reason"] == "packing_date_scene_mismatch"
+        created = await client.post("/v1/packing-lists", headers=headers, json=payload)
+        assert created.status_code == 200, created.text
+        data = created.json()
+        second = next(day for day in data["plan"]["daily_outfits"] if day["day"] == 2)
+        assert second["item_ids"] == [str(item.id) for item in pieces]
+        assert "沿用设计对话里保存的搭配" in second["reasoning"]
+        assert all("沿用设计对话里保存的搭配" not in day["reasoning"]
+                   for day in data["plan"]["daily_outfits"] if day["day"] != 2)
+        assert "可能有雨" not in data["plan"]["weather_summary"]
+        assert data["plan"]["weather_summary"].startswith("依据你提供的天气条件")
+        retry = await client.post("/v1/packing-lists", headers=headers, json=payload)
+        assert retry.json() == data
+
+
+async def test_packing_edits_reject_foreign_unwearable_duplicate_or_out_of_range_rows(db_session, monkeypatch):
+    _enable_planner(monkeypatch)
+    owner, other = uuid.uuid4(), uuid.uuid4()
+    await _ensure_user(db_session, owner)
+    await _ensure_user(db_session, other)
+    pieces = [await _seed_item(db_session, owner, category) for category in ("top", "bottom", "shoes")]
+    foreign = await _seed_item(db_session, other, "top")
+    dirty = await _seed_item(db_session, owner, "top", status="dirty")
+    no_fit = await _seed_item(db_session, owner, "top", fit_status="no_longer_fits")
+    async with _client(_build_app(db_session)) as client:
+        headers = {"X-User-Id": str(owner)}
+        created = await client.post("/v1/packing-lists", headers=headers, json={
+            "days": 2, "scenes": ["casual", "formal"], "weather_hint": "4度、无雨",
+        })
+        assert created.status_code == 200, created.text
+        saved = created.json()
+        assert {row["item_id"] for row in saved["items"]} <= {str(item.id) for item in pieces}
+        path = "/v1/packing-lists/" + saved["packing_list_id"]
+        row = saved["items"][0]
+        for item in (foreign, dirty, no_fit):
+            rejected = await client.patch(path, headers=headers, json={"items": [{**row, "item_id": str(item.id)}]})
+            assert rejected.status_code == 404
+        for invalid in (
+            [{**row, "day": 0}], [{**row, "day": 3}], [{**row, "scene": "beach"}], [row, row],
+        ):
+            rejected = await client.patch(path, headers=headers, json={"items": invalid})
+            assert rejected.status_code == 422
+        assert (await client.get(path, headers=headers)).json() == saved

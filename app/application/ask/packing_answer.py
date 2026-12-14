@@ -1,6 +1,7 @@
 """Read a design conversation's saved packing list without generating a new one."""
 
 import uuid
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,8 +48,20 @@ async def read_saved_packing_answer(
     empty = "No items saved" if english else "尚无已保存的单品"
     for day in range(1, days + 1):
         names = [item["name"] or missing for item in names_by_day.get(day, [])]
+        calendar_day = (
+            (packing.departure_date + timedelta(days=day - 1)).isoformat() if packing.departure_date else None
+        )
+        suffix = f" ({calendar_day})" if calendar_day else ""
         if english:
-            lines.append(f"Day {day}: {', '.join(names) or empty}")
+            lines.append(f"Day {day}{suffix}: {', '.join(names) or empty}")
         else:
-            lines.append(f"第 {day} 天：{'、'.join(names) or empty}")
+            lines.append(f"第 {day} 天{suffix}：{'、'.join(names) or empty}")
+    if any(not names_by_day.get(day) for day in range(1, days + 1)):
+        lines.append(
+            "Days without saved items still need planning." if english else "尚无单品的日期仍需安排。"
+        )
+    lines.append(
+        "This is the saved selection; current weather and garment performance have not been rechecked."
+        if english else "以上是已保存的清单，未重新核实实时天气或衣物实际性能。"
+    )
     return "\n".join(lines)

@@ -8,6 +8,7 @@ JSONB array of {item_id, day, scene, notes}. Marking the list confirmed is a
 plain status flip.
 """
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -86,7 +87,22 @@ class _PackingRequest:
     fingerprint: str
 
 
-def _design_trip_day(scene: str | None, scenes: list[str], days: int) -> int:
+def _design_trip_day(
+    scene: str | None, scenes: list[str], days: int, *,
+    design_date: date | None = None, departure_date: date | None = None,
+) -> int:
+    if design_date is not None and departure_date is not None:
+        day = (design_date - departure_date).days + 1
+        if 1 <= day <= days:
+            # An already scheduled outfit belongs to that calendar day.
+            # Do not move it to the first repetition of its occasion.
+            trip_scene = canonical_packing_scene(scenes[(day - 1) % len(scenes)])
+            if scene is None or trip_scene == canonical_packing_scene(scene):
+                return day
+            raise FriendlyException(
+                error_codes.VALIDATION_ERROR, "The saved outfit's trip day has a different occasion.", 422,
+                data={"reason": "packing_date_scene_mismatch"},
+            )
     if scene is None:
         return 1
     design_scene = canonical_packing_scene(scene)
@@ -122,9 +138,9 @@ class GeneratePackingList:
         expected_revision: int | None = None,
         request_id: uuid.UUID | None = None,
     ) -> PackingList:
-        if days < 1:
+        if not 1 <= days <= 90:
             raise FriendlyException(
-                error_codes.VALIDATION_ERROR, "days must be >= 1", status_code=422
+                error_codes.VALIDATION_ERROR, "days must be between 1 and 90", status_code=422
             )
         if not scenes:
             raise FriendlyException(
@@ -133,6 +149,12 @@ class GeneratePackingList:
                 status_code=422,
             )
 
+        if len(scenes) > 90 or any(not scene.strip() or len(scene) > 32 for scene in scenes):
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "Invalid trip occasions", 422)
+        if destination is not None and len(destination) > 120:
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "Destination is too long", 422)
+        if weather_hint is not None and len(weather_hint) > 600:
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "Weather hint is too long", 422)
         if conversation_id is None and (expected_revision is not None or request_id is not None):
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Provide a design conversation", 422)
 
@@ -247,19 +269,26 @@ class GeneratePackingList:
         provider outage can never block list creation."""
         if self.weather is None or not destination or departure_date is None:
             return None
-        forecast: list[WeatherInfo | None] = []
-        for offset in range(days):
-            target = departure_date + timedelta(days=offset)
-            try:
-                forecast.append(await self.weather.get_forecast(destination, target))
-            except Exception as exc:
-                logger.warning(
-                    "packing_forecast_failed",
-                    destination=destination,
-                    target_date=str(target),
-                    error=str(exc),
-                )
-                forecast.append(None)
+        weather = self.weather
+        forecast: list[WeatherInfo | None] = [None] * days
+        limiter = asyncio.Semaphore(4)
+
+        async def fetch(offset: int) -> None:
+            async with limiter:
+                try:
+                    async with asyncio.timeout(5):
+                        forecast[offset] = await weather.get_forecast(
+                            destination, departure_date + timedelta(days=offset),
+                        )
+                except Exception as exc:
+                    logger.warning("packing_forecast_failed", error_type=type(exc).__name__)
+
+        try:
+            async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+                for offset in range(days):
+                    group.create_task(fetch(offset))
+        except TimeoutError:
+            logger.warning("packing_forecast_deadline")
         return forecast if any(w is not None for w in forecast) else None
 
     async def _generate_with_planner(
@@ -301,7 +330,9 @@ class GeneratePackingList:
             service.require_current_outfit(conversation, revision)
             outfit = await service.owned_outfit(revision.outfit_id)
             constraints = StylingConstraints.model_validate(revision.constraints)
-            design_day = _design_trip_day(constraints.scene, scenes, days)
+            design_day = _design_trip_day(
+                constraints.scene, scenes, days, design_date=constraints.target_date, departure_date=departure_date,
+            )
             design_items = await service.validate_items(
                 [item.item_id for item in sorted(outfit.items, key=lambda row: row.display_order)], constraints,
             )
@@ -497,7 +528,7 @@ class UpdatePackingList:
                 "status must be one of: draft, confirmed",
                 status_code=422,
             )
-        packing_list = await self.repository.get_for_user(packing_list_id, user_id)
+        packing_list = await self.repository.get_for_user(packing_list_id, user_id, lock=True)
         if packing_list is None:
             raise FriendlyException(
                 error_codes.NOT_FOUND, "Packing list not found", status_code=404
@@ -507,7 +538,30 @@ class UpdatePackingList:
             # snapshot, so drop the now-stale rich plan rather than serve an
             # inconsistent items-vs-plan response. Only the planned selection
             # counts: toggling `packed` / editing `notes` keeps the plan.
-            if _selection(items) != _selection(cast(list[dict[str, object]], packing_list.items or [])):
+            selection = _selection(items)
+            if len(items) != len(selection):
+                raise FriendlyException(error_codes.VALIDATION_ERROR, "Duplicate packing entries", 422)
+            allowed_scenes = {canonical_packing_scene(scene) for scene in cast(list[str], packing_list.scenes)}
+            for row in items:
+                day = row["day"]
+                if (
+                    type(day) is not int or not 1 <= day <= packing_list.days
+                    or canonical_packing_scene(str(row["scene"])) not in allowed_scenes
+                ):
+                    raise FriendlyException(error_codes.VALIDATION_ERROR, "Invalid packing day or occasion", 422)
+            previous = _selection(cast(list[dict[str, object]], packing_list.items or []))
+            if selection != previous:
+                added_ids = {uuid.UUID(item_id) for item_id, _, _ in selection - previous}
+                if added_ids:
+                    owned = set(await self.repository.session.scalars(select(WardrobeItem.id).where(
+                        WardrobeItem.user_id == user_id, WardrobeItem.id.in_(added_ids),
+                        WardrobeItem.deleted_at.is_(None), WardrobeItem.status == "wearable",
+                        WardrobeItem.fit_status != "no_longer_fits",
+                    )))
+                    if owned != added_ids:
+                        raise FriendlyException(
+                            error_codes.NOT_FOUND, "One or more wardrobe items are unavailable", 404,
+                        )
                 request_fingerprint = (packing_list.plan_json or {}).get(_REQUEST_FINGERPRINT)
                 packing_list.plan_json = (
                     {_REQUEST_FINGERPRINT: request_fingerprint} if request_fingerprint is not None else None
