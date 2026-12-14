@@ -639,7 +639,8 @@ class AskButler:
                         + scope
                         + "Use goal, scene, when and notes for ordinary outfit requirements. "
                         "Omit unrelated optional fields. preference_overrides never records a preference; "
-                        "only explicit temporary exceptions to saved preferences, with type and value or preference_id. "
+                        "only explicit temporary exceptions to saved preferences, "
+                        "with type and value or preference_id. "
                         "Evidence_text is optional; if included it must quote the current message exactly."
                     ),
                 )
