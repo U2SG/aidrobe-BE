@@ -85,6 +85,12 @@ ENABLE_DURABLE_ASK_MATERIAL_SCOPE 默认关闭；服务端 capability aidrobe.as
 
 0078_ask_material_revocation 为既有 agent_runs 增加 material_revoked_at，保留原 Run、原已生成回答和账本，不复制材料或新建素材库。禁止带撤销记录降级。aidrobe.ask_material_lifecycle/1 随现有素材 scope 能力开启。新 GET /platform/v1/aidrobe/threads/{thread_id}/materials/history 每页最多 20 条，按原始输入 Run 时间及 ID 排序，仅返回输入 ID、时间、图片/文档份数、当前引用标志和撤销/重置状态，不返回原文、原图、文件名、摘要或隐式重用权限。只有当前绑定会话的明确 precondition、已确认 commit 或当前来源指针证明归属；未建立会话关联的失败源不纳入管理。POST .../materials/revoke 使用精确 input_run_id 与 Thread generation，复用 User/Thread 锁，存在非终态 Run 时拒绝，重复撤销幂等，只解除恰好匹配的当前来源，不影响更新的来源，不创建 Ask/Provider 请求。原输入与 revision resume 都必须检查撤销及记忆重置截止时间，最终提交亦复用已有 User reset fence。直接清除记忆/删除会话后不可通过历史入口绕过；重新绑定的 Thread 不泄露旧会话材料。撤销不是原件物理删除，已生成历史回答、用户自行输入的文字和既有设计保留；尚无独立历史原件预览/下载或归档物理删除。新 CI 与真实隔离验收待确认。
 
+## 整体体验验收：缺失关键天气依据（Runtime/4）
+
+前置版本 ae407db：全量 2851 passed / 16 skipped、恢复专项 299 passed、12/12 CI；iOS 3744290 全绿。真实隔离环境（weather_provider=none）复杂请求 Run 50491f65-0f75-441f-92c7-d4a9947d2ff4：明天北京户外正式商务，明确根据实际天气。旧 v3 setup 后天气不可用仍反复检索/验证，4 轮 15385 tokens，业务仅保存条件，无搭配；回复未说明缺失天气。
+
+新 v4 继承 v3 候选身份与恢复围栏。对当前用户明确要求实际天气/预报且无条件式退让的 Designer 请求，成功 setup 返回 server-owned weather_required；下一轮只提供 get_weather，最多一次实际读取，要求与已确定目标日期一致。无法取得证据或模型不执行读取时结束本轮，保存已确认条件但不提交搭配，使用可操作的本地化天气缺失说明。真实天气获取成功时才允许天气相关验证；按已有输入成本估计为校验/回答保留预算。不放宽衣物、场合、天气、局部修改或素材权限，不增 Token 上限，不引入天气供应商或虚构天气。既有 v1-v3 仍按其固定策略恢复。当前采用保守的明确天气请求识别，不保证识别所有自然语言隐含需求；用户提供/假设条件和明确允许无天气的请求保留原咨询路径。新增失败、成功、模型跳过、同轮多次请求、恢复与实际天气验证回归。新 CI、真实复验待确认。
+
 ## 分支收口记录
 
 2026-12-13：Backend 63d2591 全量 2726 passed / 16 skipped，12/12 CI。以精确远端 head 祖先核对为依据，已关闭被 #249 完整吸收的 #234、#236–245、#248（12 个旧 PR），原始远端分支/提交仍保留；不再在这些 PR 开发。#233、#235、#246、#247 独立保留。iOS 仍由 #53 汇总，待其全量 CI。

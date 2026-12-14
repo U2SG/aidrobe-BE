@@ -6,8 +6,13 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from app.application.ask.butler import AskButler
+from app.application.ask.butler import AskButler, explicit_weather_requirement
 from app.application.ask.design_types import StylingConstraints
+from app.application.ports.llm_context import (
+    DESIGNER_CONTEXT_POLICY_VERSION,
+    AskExecutionPolicy,
+    ask_execution_policy,
+)
 from app.application.ports.weather import WeatherInfo
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -212,6 +217,52 @@ async def test_no_available_weather_preserves_honest_degradation(
     assert result.content["valid"] is True and result.content["weather_checked"] is False
     if weather is not None:
         assert weather.current_calls == []
+
+
+@pytest.mark.parametrize(("question", "required"), [
+    ("明天我要在北京参加商务活动，帮我根据明天的实际天气搭配。", True),
+    ("先查询北京明天的天气，再给我正式搭配。", True),
+    ("Plan an outfit based on tomorrow's forecast.", True),
+    ("明天气温4度，根据我提供的天气设计。", False),
+    ("根据室外寒冷的天气做个假设搭配。", False),
+    ("结合明天的天气，如果天气不可用也可以给条件式方案。", False),
+    ("不需要查询天气，给我室内搭配。", False),
+])
+def test_weather_requirement_is_explicit_not_ordinary_context(question, required):
+    assert explicit_weather_requirement(question) is required
+
+
+@pytest.mark.parametrize("available", [False, True])
+async def test_required_designer_weather_cannot_be_bypassed_by_season_only_validation(
+    db_session: AsyncSession, available: bool,
+) -> None:
+    tomorrow = TODAY + timedelta(days=1)
+    weather = Weather()
+    if available:
+        weather.forecasts["City A", tomorrow] = reading("City A", 4)
+    policy = AskExecutionPolicy(
+        provider="qwen", model="test", route_mode="static", route_reason="static_provider",
+        complexity_score=3, max_rounds=5, max_total_tokens=16000,
+        max_output_tokens_per_round=2048, timeout_seconds=30, policy_version=DESIGNER_CONTEXT_POLICY_VERSION,
+    )
+    with ask_execution_policy(policy):
+        butler = await build_butler(
+            db_session, weather, requested_date=tomorrow,
+            question="根据明天的实际天气给我一套搭配。",
+            design_constraints=StylingConstraints(target_date=tomorrow),
+        )
+        setup = await butler.update_design_brief({})
+        assert setup.content["weather_required"] is True
+        assert (await butler.validate_outfit({"positions": [1, 2, 3, 4]})).content["valid"] is False
+        observed = await butler.get_weather({"place": "City A", "when": "tomorrow"})
+        assert ("error" not in observed.content) is available
+        result = await butler.validate_outfit({"positions": [1, 2, 3, 4]})
+        assert result.content["valid"] is available
+        if available:
+            assert result.content["weather_checked"] is True
+            assert (await butler.validate_outfit({"positions": [1, 2, 3]})).content == {
+                "valid": False, "missing_categories": ["outerwear"],
+            }
 
 
 async def test_single_piece_scope_preserves_weather_and_wearability_validation(db_session: AsyncSession) -> None:

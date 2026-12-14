@@ -72,7 +72,7 @@ from app.application.outfits.wear_feedback import wear_feedback_details
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
-    DESIGNER_CANDIDATE_POLICY_VERSION,
+    CANDIDATE_IDENTITY_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
 )
@@ -191,7 +191,23 @@ _BARE_ORDINAL_RE = re.compile(
 )
 
 
-def _butler_failure_copy(locale: str, *, conditions_saved: bool) -> str:
+def _butler_failure_copy(
+    locale: str, *, conditions_saved: bool, failure_reason: str | None = None,
+) -> str:
+    if failure_reason == "weather_context_unavailable":
+        if locale == "en":
+            return (
+                "I couldn't verify the weather for your requested date and place, so I haven't confirmed a "
+                "weather-dependent outfit. "
+                + ("Your design conditions are saved. " if conditions_saved else "")
+                + "Tell me the expected temperature and conditions, "
+                "or ask for an outfit without live weather verification."
+            )
+        return (
+            "暂时无法核实你指定日期和地点的天气，因此没有确认一套符合实际天气的搭配。"
+            + ("本次设计条件已保留。" if conditions_saved else "")
+            + "你可以告诉我预计气温、是否下雨，或者改为不依赖实时天气的搭配。"
+        )
     if conditions_saved:
         return (
             "I couldn't finish a new outfit this time, but your updated design conditions are saved. "
@@ -1093,7 +1109,7 @@ async def answer_question(
     policy = current_ask_execution_policy()
     pinned_candidate_policy = (
         designing and tooling and policy is not None
-        and policy.policy_version == DESIGNER_CANDIDATE_POLICY_VERSION
+        and policy.policy_version in CANDIDATE_IDENTITY_POLICY_VERSIONS
     )
     ranked_indoor = (
         pinned_candidate_policy and not inspiration_only and packing_answer is None
@@ -1527,10 +1543,12 @@ async def answer_question(
             failure_reason = failure_reason or "empty_response"
             loop_tokens = tool_answer.tokens_used
             if material_after_setup or tool_trace or failure_reason in {
-                "deadline_exceeded", "provider_timeout", "budget_exhausted",
+                "deadline_exceeded", "provider_timeout", "budget_exhausted", "weather_context_unavailable",
             }:
                 answer = LlmAnswer(json.dumps({
-                    "answer": _butler_failure_copy(ctx.locale, conditions_saved=butler.brief_updated),
+                    "answer": _butler_failure_copy(
+                        ctx.locale, conditions_saved=butler.brief_updated, failure_reason=failure_reason,
+                    ),
                     "reply_kind": "general", "referenced_items": [],
                 }, ensure_ascii=False), 0)
             else:
@@ -1637,13 +1655,17 @@ async def answer_question(
     if suppressed_reply:
         failure_reason = failure_reason or "unverified_outfit"
         answer_text = _butler_failure_copy(
-            ctx.locale, conditions_saved=butler is not None and butler.brief_updated,
+            ctx.locale, conditions_saved=butler is not None and butler.brief_updated, failure_reason=failure_reason,
         )
         item_refs = []
         parsed_deltas = ConversationDeltas(
             reasoning=None, applied_constraints=[], rejected_focused_item=focus_is_rejection
         )
         logger.info("ask.butler.reply_suppressed")
+    if failure_reason == "weather_context_unavailable":
+        stated_preferences = []
+        parsed_deltas = ConversationDeltas(reasoning=None, applied_constraints=[])
+        trip_intent = None
     if materials:
         # Do not promote a document's claims into persistent preference or
         # conversation instructions. Preserve the canonical answer itself.

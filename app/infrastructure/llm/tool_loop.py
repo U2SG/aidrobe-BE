@@ -18,7 +18,8 @@ import httpx
 from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
-    DESIGNER_CANDIDATE_POLICY_VERSION,
+    CANDIDATE_IDENTITY_POLICY_VERSIONS,
+    DESIGNER_CONTEXT_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
@@ -348,13 +349,20 @@ async def run_ask_tool_loop(
     )
     strict_candidate_replay = (
         scheduled_design and execution_policy is not None
-        and execution_policy.policy_version == DESIGNER_CANDIDATE_POLICY_VERSION
+        and execution_policy.policy_version in CANDIDATE_IDENTITY_POLICY_VERSIONS
     )
     initial_fingerprint = current_ask_candidate_fingerprint()
     if strict_candidate_replay and (
         not isinstance(initial_fingerprint, str) or len(initial_fingerprint) != 64
     ):
         raise ToolReplayUnsafe("Designer candidate identity is missing")
+    contextual_design = (
+        scheduled_design and execution_policy is not None
+        and execution_policy.policy_version == DESIGNER_CONTEXT_POLICY_VERSION
+    )
+    weather_required = False
+    weather_attempted = False
+    weather_satisfied = False
     input_budget = _ObservedInputBudget()
     candidate_probe_ready = False
     candidate_probe_sampled = False
@@ -453,9 +461,18 @@ async def run_ask_tool_loop(
                             raise ToolReplayUnsafe("budget checkpoint is not terminal")
                         return ToolAskAnswer(
                             text="", tokens_used=tokens, used=used, rounds=row_index + 1,
-                            tool_trace=trace, failure_reason="budget_exhausted",
+                            tool_trace=trace,
+                            failure_reason="weather_context_unavailable" if weather_required and not weather_satisfied
+                            else "budget_exhausted",
                         )
                     if status == "final":
+                        if weather_required and not weather_satisfied:
+                            if row_index != len(checkpoint_rounds) - 1 or stored_calls:
+                                raise ToolReplayUnsafe("required weather failure must terminate the design")
+                            return ToolAskAnswer(
+                                text="", tokens_used=tokens, used=used, rounds=row_index + 1,
+                                tool_trace=trace, failure_reason="weather_context_unavailable",
+                            )
                         if scheduled_design and not setup_done:
                             if row_index != len(checkpoint_rounds) - 1 or stored_calls:
                                 raise ToolReplayUnsafe("setup rejection must terminate scheduled design")
@@ -563,7 +580,9 @@ async def run_ask_tool_loop(
                     for call_id, name, arguments, replay_error, spec in replay_calls:
                         started = monotonic()
                         limit = max_successful_calls.get(name)
-                        limit_reached = limit is not None and successful_calls.get(name, 0) >= limit
+                        limit_reached = (limit is not None and successful_calls.get(name, 0) >= limit) or (
+                            weather_required and name == "get_weather" and weather_attempted
+                        )
                         if limit_reached:
                             result = ToolResult({
                                 "error": "tool_call_limit_reached",
@@ -580,6 +599,8 @@ async def run_ask_tool_loop(
                             raise ToolReplayUnsafe("checkpointed tool is not safe to replay")
                         else:
                             phase = "tool"
+                            if weather_required and name == "get_weather":
+                                weather_attempted = True
                             result = await execute(name, arguments or {})
                         previous_receipt = receipts.get(call_id)
                         if strict_candidate_replay and previous_receipt is not None:
@@ -602,6 +623,9 @@ async def run_ask_tool_loop(
                         if not failed and isinstance(result.content, dict):
                             if name == setup_tool and result.content.get("updated") is True:
                                 setup_done = True
+                                weather_required = contextual_design and result.content.get("weather_required") is True
+                                weather_attempted = False
+                                weather_satisfied = False
                                 verified = False
                                 comparison_ready = False
                                 evidence_seen.clear()
@@ -615,6 +639,8 @@ async def run_ask_tool_loop(
                                     max_successful_calls.setdefault("search_wardrobe", 1)
                                 sampled_exploration_offered = False
                                 probe_check_offered = False
+                            elif weather_required and name == "get_weather":
+                                weather_satisfied = True
                             elif name == outfit_check and _has_verified_comparison(result.content):
                                 comparison_ready = True
                                 verified = True
@@ -649,6 +675,13 @@ async def run_ask_tool_loop(
                     await complete_provider_tool_round(checkpoint["request_attempt_id"])
                     rounds = row_index + 1
                     last_row = checkpoint
+                    if weather_required and offered_names == {"get_weather"} and not weather_satisfied:
+                        if row_index != len(checkpoint_rounds) - 1:
+                            raise ToolReplayUnsafe("required weather failure must terminate the design")
+                        return ToolAskAnswer(
+                            text="", tokens_used=tokens, used=used, rounds=rounds,
+                            tool_trace=trace, failure_reason="weather_context_unavailable",
+                        )
                     if scheduled_design and not setup_done:
                         setup_failed_rounds += 1
                         if setup_failed_rounds >= 2:
@@ -706,6 +739,16 @@ async def run_ask_tool_loop(
                         < max_successful_calls[tool["function"]["name"]])
                 ]
                 final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
+                if weather_required:
+                    # Required weather gets one focused read after setup. No
+                    # duplicate weather lookups, even after a successful read.
+                    if weather_satisfied:
+                        available_defs = [tool for tool in available_defs if tool["function"]["name"] != "get_weather"]
+                    elif final or not any(tool["function"]["name"] == "get_weather" for tool in available_defs):
+                        return ToolAskAnswer(
+                            text="", tokens_used=tokens, used=used, rounds=rounds - 1,
+                            tool_trace=trace, failure_reason="weather_context_unavailable",
+                        )
                 if comparison_ready and final and json_mode and not final_repair_attempted:
                     messages[0] = {"role": "system", "content": effective_prompt() + _COMPARISON_FINAL}
                 if verified and not final_repair_attempted:
@@ -724,6 +767,8 @@ async def run_ask_tool_loop(
                 if not final:
                     if not setup_done:
                         required_tool = setup_tool
+                    elif weather_required and not weather_satisfied:
+                        required_tool = "get_weather"
                     elif scheduled_design and candidate_probe_ready and not probe_check_offered:
                         # A sampled closet is not exhaustive. Permit one
                         # focused evidence round ONLY if both check and final
@@ -739,7 +784,7 @@ async def run_ask_tool_loop(
                             scheduled_checks += 1
                     elif rounds == round_limit - 1:
                         required_tool = verification_tool or (outfit_check if last_check_only else None)
-                    elif scheduled_design and candidate_probe_ready:
+                    elif scheduled_design and (candidate_probe_ready or (weather_required and weather_satisfied)):
                         estimated = input_budget.estimate(input_budget.size(messages, available_defs))
                         if (candidate_probe_sampled and sampled_exploration_offered) or (
                             estimated and remaining_tokens < 3 * (estimated + 256)
@@ -771,7 +816,9 @@ async def run_ask_tool_loop(
                     # a fabricated answer or an unverified outfit.
                     return ToolAskAnswer(
                         text="", tokens_used=tokens, used=used, rounds=rounds - int(scheduled_design),
-                        tool_trace=trace, failure_reason="budget_exhausted",
+                        tool_trace=trace,
+                        failure_reason="weather_context_unavailable" if weather_required and not weather_satisfied
+                        else "budget_exhausted",
                     )
                 payload: dict[str, Any] = {
                     "model": model,
@@ -785,7 +832,8 @@ async def run_ask_tool_loop(
                     if final:
                         payload["tool_choice"] = "none"
                     elif required_tool is not None and (
-                        required_tool == verification_tool or (
+                        required_tool == verification_tool
+                        or (weather_required and required_tool == "get_weather") or (
                             required_tool == setup_tool and (deferred_reference or scheduled_design)
                         )
                     ):
@@ -865,9 +913,16 @@ async def run_ask_tool_loop(
                     )
                     return ToolAskAnswer(
                         text="", tokens_used=tokens, used=used, rounds=rounds,
-                        tool_trace=trace, failure_reason="budget_exhausted",
+                        tool_trace=trace,
+                        failure_reason="weather_context_unavailable" if weather_required and not weather_satisfied
+                        else "budget_exhausted",
                     )
                 if final or not calls:
+                    if weather_required and not weather_satisfied:
+                        return ToolAskAnswer(
+                            text="", tokens_used=tokens, used=used, rounds=rounds,
+                            tool_trace=trace, failure_reason="weather_context_unavailable",
+                        )
                     if scheduled_design and not setup_done:
                         return ToolAskAnswer(
                             text="", tokens_used=tokens, used=used, rounds=rounds,
@@ -916,7 +971,9 @@ async def run_ask_tool_loop(
                     function = call.get("function") or {}
                     name = str(function.get("name") or "")
                     limit = max_successful_calls.get(name)
-                    limit_reached = limit is not None and successful_calls.get(name, 0) >= limit
+                    limit_reached = (limit is not None and successful_calls.get(name, 0) >= limit) or (
+                        weather_required and name == "get_weather" and weather_attempted
+                    )
                     unavailable = name not in offered_names or limit_reached
                     only_unavailable &= unavailable
                     unavailable_calls += int(unavailable)
@@ -943,6 +1000,8 @@ async def run_ask_tool_loop(
                             result = ToolResult({"error": "tool_not_available"}, "")
                         else:
                             phase = "tool"
+                            if weather_required and name == "get_weather":
+                                weather_attempted = True
                             result = await execute(name, arguments)
                     finally:
                         content = _trace_payload(result.content)
@@ -959,6 +1018,9 @@ async def run_ask_tool_loop(
                     if not failed and isinstance(result.content, dict):
                         if name == setup_tool and result.content.get("updated") is True:
                             setup_done = True
+                            weather_required = contextual_design and result.content.get("weather_required") is True
+                            weather_attempted = False
+                            weather_satisfied = False
                             verified = False
                             comparison_ready = False
                             evidence_seen.clear()
@@ -972,6 +1034,8 @@ async def run_ask_tool_loop(
                                 max_successful_calls.setdefault("search_wardrobe", 1)
                             sampled_exploration_offered = False
                             probe_check_offered = False
+                        elif weather_required and name == "get_weather":
+                            weather_satisfied = True
                         elif name == outfit_check and _has_verified_comparison(result.content):
                             comparison_ready = True
                             verified = True
@@ -1015,6 +1079,11 @@ async def run_ask_tool_loop(
                     )
                     phase = "provider"
                 await complete_provider_tool_round(identity.request_attempt_id)
+                if weather_required and offered_names == {"get_weather"} and not weather_satisfied:
+                    return ToolAskAnswer(
+                        text="", tokens_used=tokens, used=used, rounds=rounds,
+                        tool_trace=trace, failure_reason="weather_context_unavailable",
+                    )
                 if scheduled_design and not setup_done:
                     setup_failed_rounds += 1
                     if setup_failed_rounds >= 2:
@@ -1060,10 +1129,14 @@ async def run_ask_tool_loop(
             reason = "deadline_exceeded"
         elif isinstance(exc, httpx.TimeoutException):
             reason = "provider_timeout" if phase == "provider" else "tool_timeout"
+        if weather_required and not weather_satisfied:
+            reason = "weather_context_unavailable"
         return ToolAskAnswer(
             # A native Responses failure may follow a billable dispatch or
             # refusal. Do not escape into a fresh plain Ask generation.
-            text="{}" if final_repair_attempted or (codec is not None and json_mode) else "",
+            text="{}" if reason != "weather_context_unavailable" and (
+                final_repair_attempted or (codec is not None and json_mode)
+            ) else "",
             tokens_used=tokens, used=used,
             rounds=rounds, tool_trace=trace, failure_reason=reason,
         )

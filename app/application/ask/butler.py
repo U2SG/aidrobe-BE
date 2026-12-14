@@ -29,6 +29,7 @@ from app.application.ports.ask_database import current_ask_tool_read_factory
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
+    DESIGNER_CONTEXT_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
@@ -145,6 +146,38 @@ def explicit_indoor_design(question: str) -> bool:
     if re.search(r"\b(?:not|never|no)\s+(?:indoors?|inside)\b", question, re.IGNORECASE):
         return False
     return re.search(r"室内|办公室内|办公室里|\bindoors?\b", question, re.IGNORECASE) is not None
+
+
+def explicit_weather_requirement(question: str) -> bool:
+    """Only treat explicit actual-weather dependencies as hard evidence needs.
+
+    Ordinary context mentions, negation and conditional fallback remain on
+    the existing advisory path. This is not an inferred dress-code constraint.
+    """
+    if re.search(r"[「」『』“”\"\n]|翻译|假设|示例|translate|suppose", question, re.I):
+        return False
+    if re.search(
+        r"(?:我提供|我告诉|我给的|我说的|用户提供)[^，。；;]{0,16}(?:天气|气温|温度)"
+        r"|\b(?:weather|temperature)\b[^.;]{0,30}\b(?:I provided|I supplied)\b",
+        question, re.I,
+    ):
+        return False
+    if re.search(
+        r"(?:不需要|不必|无需|不用|不要|不依赖|不考虑|不查)[^，。；;]{0,12}(?:天气|气温|预报)"
+        r"|(?:如果|若|即使|万一)[^，。；;]{0,24}(?:天气|气温|预报)"
+        r"|(?:天气|气温|预报)[^，。；;]{0,12}(?:查不到|不可用|无法获取|无法核实)"
+        r"|\b(?:without|ignore|don't check|no need to check)\b[^.;]{0,30}\b(?:weather|forecast)\b"
+        r"|\bif\b[^.;]{0,45}\b(?:weather|forecast)\b",
+        question, re.I,
+    ):
+        return False
+    return re.search(
+        r"(?:根据|结合|依据|按照|参考)[^，。；;]{0,24}"
+        r"(?:(?:实际|实时|当地|当天|明天|今日)[^，。；;]{0,8}(?:天气|气温)|天气预报)"
+        r"|(?:查询|查一下|核实|获取|查查)[^，。；;]{0,20}(?:天气|气温|预报)"
+        r"|\b(?:based on|according to|check|verify|look up)\b[^.;]{0,40}\b(?:weather|forecast)\b",
+        question, re.I,
+    ) is not None
 
 
 def _style_terms(raw: str | None) -> set[str]:
@@ -427,6 +460,12 @@ class AskButler:
         self.current_outfit_ids = set(current_outfit_ids or [])
         self.preserved_ids = set(self.current_outfit_ids)
         self.question = question
+        policy = current_ask_execution_policy()
+        self.weather_required = (
+            design_constraints is not None and policy is not None
+            and policy.policy_version == DESIGNER_CONTEXT_POLICY_VERSION
+            and explicit_weather_requirement(question)
+        )
         self.preference_memory_enabled = preference_memory_enabled
         self.modified_category_tendencies = [
             (category, count) for category, count in (modified_category_tendencies or ())
@@ -565,6 +604,13 @@ class AskButler:
                 " Compare only the recorded dimensions; a higher formality value means more formal, not better."
                 " Choose an exact independently verified set, never mix sets."
                 " Do not invent a second outfit, extra provider calls, body proportions or an overall beauty score."
+            )
+        if self.weather_required:
+            details += (
+                "\nThe user explicitly requested actual weather evidence. After confirming the design brief, "
+                "look up the requested date and city before proposing or validating an outfit. "
+                "If the weather cannot be verified, do not claim a weather-adapted recommendation. "
+                "Never substitute another date or city."
             )
         if self.direct_material_verification:
             details += (
@@ -791,6 +837,8 @@ class AskButler:
                 "verification_required": plan.verification_required,
             },
         }
+        if self.weather_required:
+            result["weather_required"] = True
         candidate_sets = self._preflight_design_candidates()
         if self._candidate_snapshot_sampled:
             await report_ask_process(EVIDENCE_ACTIVITY, {
@@ -1021,8 +1069,10 @@ class AskButler:
         return reading[0] if reading is not None else None
 
     def _matches_weather(self, args: _WeatherArgs, day: date) -> bool:
-        # Keep recommendations aligned with the retrieved weather when available.
-        return self._weather.get(self._weather_key(args, day)) is not None or not any(self._weather.values())
+        # Explicit actual-weather requests cannot silently degrade to a
+        # season-only check. Other requests retain advisory weather semantics.
+        matched = self._weather.get(self._weather_key(args, day)) is not None
+        return matched or (not self.weather_required and not any(self._weather.values()))
 
     async def _load_weather(self, args: _WeatherArgs, day: date) -> tuple[WeatherInfo, bool] | None:
         key = self._weather_key(args, day)
@@ -1049,11 +1099,22 @@ class AskButler:
         self._weather_context.append(key)
         place = key[2]
         if not place:
+            if self.weather_required:
+                await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "weather_read", "kind": "unavailable"})
             return ToolResult({"error": "no saved location; ask which city"}, "")
+        if self.weather_required and self.requested_date is not None and day != self.requested_date:
+            await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "weather_read", "kind": "unavailable"})
+            return ToolResult({"error": "use the requested date"}, "")
         # Preserve context/alias ordering even when the provider read is
         # reused: A -> B -> A must leave A as the latest validation context.
         was_cached = self._weather.get(key) is not None
-        result = await self._load_weather(args, day)
+        try:
+            result = await self._load_weather(args, day)
+        except Exception:
+            if not self.weather_required:
+                raise
+            self._weather[key] = None
+            result = None
         if result is None:
             await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "weather_read", "kind": "unavailable"})
             return ToolResult(

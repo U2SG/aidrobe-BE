@@ -13,6 +13,7 @@ from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
     DESIGNER_CANDIDATE_POLICY_VERSION,
+    DESIGNER_CONTEXT_POLICY_VERSION,
     DESIGNER_SCHEDULER_POLICY_VERSION,
     AskExecutionPolicy,
     ProviderRequestLedgerError,
@@ -297,6 +298,80 @@ async def test_sampled_designer_allows_at_most_one_evidence_round_then_verifies(
     )
     assert _offered_names(seen[-2]) == {"validate_outfit"}
     assert not _offered_names(seen[-1])
+
+
+@pytest.mark.parametrize("provider_ignores_weather", [False, True])
+async def test_required_weather_stops_without_extra_paid_round_or_unverified_outfit(
+    monkeypatch, provider_ignores_weather,
+) -> None:
+    seen: list[dict[str, Any]] = []
+    replies = [_usage_reply(name="update_design_brief", call_id="setup", prompt=2800)]
+    if provider_ignores_weather:
+        replies.append(_usage_reply(
+            content='{"answer":"Made up forecast","reply_kind":"outfit","referenced_items":[1]}',
+        ))
+    else:
+        replies.append(_reply(calls=[
+            _call("get_weather", {"day": "tomorrow"}, "weather1"),
+            _call("get_weather", {"day": "today"}, "weather2"),
+            _call("search_wardrobe", {}, "unoffered"),
+        ], tokens=3100))
+    _route(monkeypatch, replies, seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "weather_required": True}, name)
+        assert name == "get_weather"
+        return ToolResult({"error": "weather unavailable"}, "")
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=DESIGNER_CONTEXT_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        result = await _llm().ask_with_tools("User design " * 100, "Actual tomorrow forecast", DESIGN_TOOLS,
+                                             execute, json_mode=True)
+    assert result.rounds == 2 and result.failure_reason == "weather_context_unavailable"
+    assert not result.text
+    assert len(seen) == 2
+    assert _offered_names(seen[1]) == {"get_weather"}
+    assert seen[1]["tool_choice"] == {"type": "function", "function": {"name": "get_weather"}}
+    assert executed == (
+        ["update_design_brief"] if provider_ignores_weather else ["update_design_brief", "get_weather"]
+    )
+
+
+async def test_required_weather_success_reserves_validation_and_final(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3, 4]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=3200),
+        _usage_reply(name="get_weather", args={"day": "tomorrow"}, call_id="weather", prompt=3200),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3, 4]}, call_id="check", prompt=3300),
+        _usage_reply(content=final, prompt=3300),
+    ], seen)
+    executed: list[str] = []
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "weather_required": True}, name)
+        if name == "get_weather":
+            return ToolResult({"temperature_c": 4, "kind": "daily_forecast"}, "Forecast")
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=DESIGNER_CONTEXT_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        result = await _llm().ask_with_tools("User design " * 300, "Actual tomorrow forecast", DESIGN_TOOLS,
+                                             execute, json_mode=True)
+    assert result.text == final and result.failure_reason is None
+    assert executed == ["update_design_brief", "get_weather", "validate_outfit"]
+    assert _offered_names(seen[1]) == {"get_weather"}
+    assert _offered_names(seen[2]) == {"validate_outfit"}
+    assert not _offered_names(seen[3])
 
 
 async def test_scheduled_designer_bounds_setup_rejection_to_one_repair(monkeypatch) -> None:
@@ -1045,6 +1120,34 @@ async def test_v3_designer_recovery_refuses_changed_position_or_tool_evidence(mo
                 answer = await _llm().ask_with_tools("sys " * 100, "Indoor outfit", tools, execute, json_mode=True)
                 assert answer.text == final and answer.tokens_used == 3600
                 assert len(seen) == 3
+
+
+async def test_required_weather_failure_recovery_does_not_dispatch_again(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1000),
+        _usage_reply(name="get_weather", args={"day": "tomorrow"}, call_id="weather", prompt=1200),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_after_response_round=2)
+    tools = [replace(tool, replay_policy="reexecute") for tool in DESIGN_TOOLS]
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "weather_required": True}, name)
+        assert name == "get_weather"
+        return ToolResult({"error": "weather unavailable"}, "")
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=DESIGNER_CONTEXT_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys " * 100, "Actual forecast", tools, execute, json_mode=True)
+        recorder.crash_after_response_round = None
+        result = await _llm().ask_with_tools("sys " * 100, "Actual forecast", tools, execute, json_mode=True)
+    assert len(seen) == 2 and result.rounds == 2 and result.tokens_used == 2400
+    assert result.failure_reason == "weather_context_unavailable" and not result.text
 
 
 async def test_tool_round_recovery_reconstructs_brief_evidence_without_persisting_quote(
