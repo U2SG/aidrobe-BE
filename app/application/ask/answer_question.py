@@ -213,7 +213,9 @@ def _butler_failure_copy(
         return (
             "I can help with the clothes, but I couldn't get the weather for the date you asked about. "
             "I'd rather leave that part open than guess."
-            if locale == "en" else "衣服我可以帮你挑，但你指定那天的天气我还没查到。我不想拿别的日期来糊弄你，先把天气这项留待确认。"
+            if locale == "en" else
+            "衣服我可以帮你挑，但你指定那天的天气我还没查到。"
+            "我不想拿别的日期来糊弄你，先把天气这项留待确认。"
         )
     if failure_reason == "weather_context_unavailable":
         if locale == "en":

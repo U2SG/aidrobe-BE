@@ -137,9 +137,8 @@ def companion_trip_voice(
         if weather_summary:
             lines.append(weather_summary + ".")
         return " ".join(lines)
-    lines = [
-        (f"去{place}{'出差' if trip.scene == 'business' else '玩'}{trip.days}天，我先帮你搭一份能互相配着穿的行李草稿。")
-    ]
+    purpose = "出差" if trip.scene == "business" else "玩"
+    lines = [f"去{place}{purpose}{trip.days}天，我先帮你搭一份能互相配着穿的行李草稿。"]
     if trip.date_assumed and trip.departure:
         lines.append(f"你说下周，我暂按{trip.departure.month}月{trip.departure.day}日出发，等你确定日期再调整。")
     if pieces:

@@ -138,7 +138,7 @@ async def test_ask_feedback_happy_path_writes_event(
     app = _build_app(
         db_session,
         Settings(APP_ENV="dev", ENABLE_ASK_AIDROBE=True),
-        llm=_FakeLlm(),
+        llm=_FakeLlm(text='{"answer":"这件上衣很实用。","referenced_items":[1]}'),
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         # Create a focused-item session so focused_item_id lands in context.
