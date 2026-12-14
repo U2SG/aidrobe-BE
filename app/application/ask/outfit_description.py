@@ -8,6 +8,7 @@ than trust a free-text temperature guarantee or a list of unselected pieces.
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import date
 from typing import Any
 
 from app.common.enums import FitScene
@@ -68,7 +69,7 @@ def _piece(item: WardrobeItem, *, english: bool) -> str:
 
 def describe_climate_outfit(
     items: Sequence[WardrobeItem], *, locale: str, weather_checked: bool,
-    occasion: FitScene | None, comparison: Mapping[str, Any] | None,
+    occasion: FitScene | None, comparison: Mapping[str, Any] | None, target_date: date | None = None,
 ) -> str:
     if not items:
         raise ValueError("A selected outfit is required")
@@ -85,7 +86,8 @@ def describe_climate_outfit(
             if isinstance(value, dict) and value.get("axis") == "formality"
         ), None)
     if english:
-        result = "I'd choose " + ", ".join(labels[:-1]) + (" and " if len(labels) > 1 else "") + labels[-1] + "."
+        prefix = f"For {target_date.isoformat()}, I'd choose " if target_date is not None else "I'd choose "
+        result = prefix + ", ".join(labels[:-1]) + (" and " if len(labels) > 1 else "") + labels[-1] + "."
         if occasion_checked:
             result += " The available formality scores passed the occasion check."
         if formality == "first":
@@ -100,7 +102,8 @@ def describe_climate_outfit(
             " The wardrobe records do not establish insulation, wind or water resistance, or personal comfort. "
             "Before going out, check garment thickness, layering and the actual conditions."
         )
-    result = "我会选" + "、".join(labels) + "这套搭配。"
+    prefix = f"{target_date.month}月{target_date.day}日，我会选" if target_date is not None else "我会选"
+    result = prefix + "、".join(labels) + "这套搭配。"
     if occasion_checked:
         result += "已有正式度记录符合本次场合的检查规则。"
     if formality == "first":

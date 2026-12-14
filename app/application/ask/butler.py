@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, plan_feasible_sets, position_fingerprint
+from app.application.ask.design_date import contains_conflicting_iso_date
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
 from app.application.ask.outfit_comparison import OutfitEvidence, compare_outfit_evidence, outfit_evidence
 from app.application.ask.outfit_description import climate_description_needed, describe_climate_outfit
@@ -30,7 +31,8 @@ from app.application.ports.ask_database import current_ask_tool_read_factory
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
-    DESIGNER_DESCRIPTION_POLICY_VERSION,
+    DESCRIPTION_POLICY_VERSIONS,
+    DESIGNER_DATE_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
@@ -440,6 +442,7 @@ class AskButler:
         image_reference: bool = False,
         candidate_snapshot_complete: bool = False,
         candidate_snapshot_sampled: bool = False,
+        authoritative_date: date | None = None,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -449,6 +452,7 @@ class AskButler:
         self.lang = lang
         self.focused_item_id = focused_item_id
         self.design_constraints = design_constraints
+        self.authoritative_date = authoritative_date
         self.single_piece_only = design_constraints is None and explicit_single_piece_request(question)
         self.direct_material_verification = (
             image_reference and design_constraints is None and not self.single_piece_only
@@ -611,7 +615,7 @@ class AskButler:
         policy = current_ask_execution_policy()
         if (
             self.design_constraints is not None and policy is not None
-            and policy.policy_version == DESIGNER_DESCRIPTION_POLICY_VERSION
+            and policy.policy_version in DESCRIPTION_POLICY_VERSIONS
         ):
             details += (
                 "\nGround item descriptions in recorded attributes. Season tags and materials do not establish "
@@ -633,6 +637,12 @@ class AskButler:
                 "Call validate_outfit on the exact proposed set before answering. "
                 "Copy the approved positions exactly; explain any differences from the reference. "
                 "If a complete set cannot be checked, return general with no positions."
+            )
+        if self.authoritative_date is not None:
+            details += (
+                f" The server resolved the user's explicit outfit date to {self.authoritative_date.isoformat()}. "
+                "This date is authoritative; do not recalculate it from today, replace it, or put another date "
+                "in the new goal or notes. You can omit when from update_design_brief."
             )
         if self.requested_date is not None:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
@@ -727,6 +737,16 @@ class AskButler:
                 if target is None or target < self.today:
                     return ToolResult({"error": "use today or a future date"}, "")
                 values["target_date"] = target
+            if self.authoritative_date is not None:
+                if (args.when is not None and values["target_date"] != self.authoritative_date) or any(
+                    contains_conflicting_iso_date(value, self.authoritative_date)
+                    for value in [args.goal or "", *(args.notes or [])]
+                ):
+                    return ToolResult({
+                        "error": "use the resolved requested date",
+                        "target_date": self.authoritative_date.isoformat(),
+                    }, "")
+                values["target_date"] = self.authoritative_date
             values["target_date"] = values.get("target_date") or self.today
             if args.preference_overrides is None and (
                 values["target_date"] != self.design_constraints.target_date
@@ -853,6 +873,8 @@ class AskButler:
         }
         if self.weather_required:
             result["weather_required"] = True
+        if self.authoritative_date is not None:
+            result["target_date"] = self.authoritative_date.isoformat()
         candidate_sets = self._preflight_design_candidates()
         if self._candidate_snapshot_sampled:
             await report_ask_process(EVIDENCE_ACTIVITY, {
@@ -1445,7 +1467,7 @@ class AskButler:
         policy = current_ask_execution_policy()
         if (
             self.design_constraints is not None and policy is not None
-            and policy.policy_version == DESIGNER_DESCRIPTION_POLICY_VERSION
+            and policy.policy_version in DESCRIPTION_POLICY_VERSIONS
             and climate_description_needed(
                 " ".join([self.question, self.design_constraints.goal or "", *self.design_constraints.notes]),
                 weather_checked=weather is not None,
@@ -1454,6 +1476,7 @@ class AskButler:
             self.selected_description = describe_climate_outfit(
                 items, locale=self.lang, weather_checked=weather is not None,
                 occasion=approval.args.occasion, comparison=self.selected_comparison,
+                target_date=approval.target if policy.policy_version == DESIGNER_DATE_POLICY_VERSION else None,
             )
             await report_ask_process(EVIDENCE_ACTIVITY, {
                 "stage": "outfit_limits", "weather_checked": weather is not None,

@@ -277,6 +277,7 @@ class AidrobePlugin:
                     conversation_id=conversation, request_id=execution_id, expected_revision=expected,
                     materials=materials, durable_commit=True,
                     material_reused=retained is not None, material_source_created_at=source_created_at,
+                    request_created_at=scope.input_created_at,
                 )
             except StylingRevisionConflict as exc:
                 raise RevisionConflict(str(exc.conversation_id), exc.revision) from exc

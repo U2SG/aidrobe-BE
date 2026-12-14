@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.butler import AskButler, explicit_indoor_design, pick_inspiration_outfit
 from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, color_cues, sample_designer_candidates
+from app.application.ask.design_date import explicit_design_date
 from app.application.ask.design_types import DesignBrief, StylingConstraints
 from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.materials import (
@@ -73,6 +74,7 @@ from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
+    DESIGNER_DATE_POLICY_VERSION,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
 )
@@ -893,6 +895,7 @@ async def answer_question(
     durable_commit: bool = False,
     material_reused: bool = False,
     material_source_created_at: datetime | None = None,
+    request_created_at: datetime | None = None,
 ) -> AskResult:
     turn_started_at = datetime.now(UTC)
     settings = get_settings()
@@ -1015,10 +1018,25 @@ async def answer_question(
     local_today = local_datetime(
         turn_started_at, user_settings.timezone if user_settings is not None else None, settings.DEFAULT_TIMEZONE
     ).date()
+    policy = current_ask_execution_policy()
     packing_answer = (
         await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
         if designing and conversation_id is not None and settings.ENABLE_PACKING_LIST else None
     )
+    date_policy = (
+        designing and packing_answer is None and not inspiration_only
+        and policy is not None and policy.policy_version == DESIGNER_DATE_POLICY_VERSION
+    )
+    authoritative_date = None
+    if date_policy:
+        admission_day = local_datetime(
+            request_created_at or turn_started_at,
+            user_settings.timezone if user_settings is not None else None,
+            settings.DEFAULT_TIMEZONE,
+        ).date()
+        authoritative_date = explicit_design_date(question, admission_day)
+        if authoritative_date is not None and authoritative_date < local_today:
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "The requested design date has passed", 422)
     if materials and (packing_answer is not None or inspiration_only):
         raise FriendlyException(error_codes.VALIDATION_ERROR, "References unavailable for this action", 422)
     if designing and packing_answer is None and not inspiration_only and not tooling:
@@ -1079,6 +1097,8 @@ async def answer_question(
                 raw_constraints["target_date"] = date.fromisoformat(context["date"])
             except ValueError as exc:
                 raise FriendlyException(error_codes.VALIDATION_ERROR, "Invalid design date", 422) from exc
+        if authoritative_date is not None:
+            raw_constraints["target_date"] = authoritative_date
         raw_constraints["target_date"] = raw_constraints.get("target_date") or local_today
         if constraints is None and current_brief is not None and (
             raw_constraints["target_date"] != design_constraints.target_date
@@ -1106,7 +1126,6 @@ async def answer_question(
         # Current design exclusions remain separate and are checked by the tools.
         existing_rejected_ids.discard(str(focused_item_id))
 
-    policy = current_ask_execution_policy()
     pinned_candidate_policy = (
         designing and tooling and policy is not None
         and policy.policy_version in CANDIDATE_IDENTITY_POLICY_VERSIONS
@@ -1244,7 +1263,7 @@ async def answer_question(
             pool, sample_pins, question=question, target=local_today,
             target_style=design_constraints.target_style, excluded=excluded,
         )
-    today = datetime.now(UTC).date()
+    today = local_today if date_policy else datetime.now(UTC).date()
 
     # Quota — refuses BEFORE any LLM spend (the item fetch above is a cheap DB
     # read, not spend). Projecting from the assembled candidate count keeps the
@@ -1362,6 +1381,7 @@ async def answer_question(
                 item.id for item in items
             )),
             candidate_snapshot_sampled=sampled_designer,
+            authoritative_date=authoritative_date,
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -1506,9 +1526,17 @@ async def answer_question(
         if pinned_candidate_policy:
             # Hash actual provider-visible attributes as well as ordered private
             # IDs, so even an unchanged ID with changed evidence cannot replay.
+            candidates = [[str(item.id), _item_to_sanitized(item, today, butler=True)] for item in items]
+            identity_payload: Any = candidates
+            if date_policy:
+                # A changed local day or explicit date must never reinterpret
+                # checkpointed relative-date or position arguments.
+                identity_payload = {
+                    "candidates": candidates, "local_day": local_today.isoformat(),
+                    "authoritative_date": authoritative_date.isoformat() if authoritative_date else None,
+                }
             initial_candidate_fingerprint = hashlib.sha256(json.dumps(
-                [[str(item.id), _item_to_sanitized(item, today, butler=True)] for item in items],
-                sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+                identity_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
             ).encode()).hexdigest()
         with (
             deferred_material_prompt(material_after_setup),

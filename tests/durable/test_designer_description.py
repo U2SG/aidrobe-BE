@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
@@ -14,7 +14,7 @@ from app.application.ask.design_types import StylingConstraints
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec
-from app.application.ports.llm_context import DESIGNER_DESCRIPTION_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import DESIGNER_DATE_POLICY_VERSION, current_ask_execution_policy
 from app.application.ports.weather import WeatherInfo
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
@@ -52,7 +52,7 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
         monkeypatch.setattr(settings, key, value)
     owner, conv, thread, run = uuid4(), uuid4(), str(uuid4()), str(uuid4())
     questions = {
-        "conditional": "预计气温4度，这是我提供的条件，不需要查询天气。帮我搭配正式商务服装，包含外套。",
+        "conditional": "预计明天气温4度，这是我提供的条件，不需要查询天气。帮我搭配正式商务服装，包含外套。",
         "forecast": "请查询今天的实际天气，选一套正式商务搭配。",
         "ordinary": "室内正式商务搭配，白色上衣、黑色裤子和黑鞋。",
     }
@@ -60,6 +60,7 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
     ordinary = "白色上衣与黑色下装简洁利落，适合正式场合。"
     item_ids: dict[tuple[str, str], str] = {}
     calls = 0
+    target: date | None = None
 
     class Designer:
         async def ask(self, *args, **kwargs):
@@ -72,9 +73,21 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
             nonlocal calls
             calls += 1
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == DESIGNER_DESCRIPTION_POLICY_VERSION
+            assert policy is not None and policy.policy_version == DESIGNER_DATE_POLICY_VERSION
+            if scenario == "conditional":
+                assert target is not None
+                assert f"resolved the user's explicit outfit date to {target.isoformat()}" in system_prompt
+                wrong_date = target - timedelta(days=1)
+                rejected = await execute("update_design_brief", {"when": wrong_date.isoformat()})
+                assert rejected.content == {
+                    "error": "use the resolved requested date", "target_date": target.isoformat(),
+                }
+                wrong_goal = await execute("update_design_brief", {"goal": f"Formal outfit {wrong_date.isoformat()}"})
+                assert wrong_goal.content["error"] == "use the resolved requested date"
             brief = await execute("update_design_brief", {})
             assert brief.content["updated"] is True
+            if target is not None:
+                assert brief.content["target_date"] == target.isoformat()
             assert (brief.content.get("weather_required") is True) == (scenario == "forecast")
             if scenario == "forecast":
                 reading = await execute("get_weather", {"when": "today", "place": "Test city"})
@@ -126,9 +139,12 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
                 "messages": [{"id": "q", "role": "user", "content": question}],
             }, [{"aggregate_type": "ask_conversation", "aggregate_id": str(conv), "expected_revision": 1}],
                 run, register_thread=True)
-            workflow = await db.scalar(text("""
-                SELECT workflow_id FROM agent_runs WHERE tenant_id=:owner AND run_id=:run
-            """), {"owner": owner, "run": run})
+            admission = (await db.execute(text("""
+                SELECT workflow_id,created_at FROM agent_runs WHERE tenant_id=:owner AND run_id=:run
+            """), {"owner": owner, "run": run})).one()
+            workflow = admission.workflow_id
+            if scenario in {"conditional", "forecast"}:
+                target = admission.created_at.date() + timedelta(days=int(scenario == "conditional"))
         ref = RunRef(str(owner), thread, run, workflow, 0)
         assert await env.run(runtime.prepare, ref) == "ready"
         assert await env.run(runtime.decide, ref) == "committed"
@@ -145,12 +161,15 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
                 expected.add(item_ids["outerwear", "navy"])
             assert set(saved["item_refs"]) == expected and saved["tokens_used"] == 25
             assert not saved["context"]["failure_reason"]
+            if target is not None:
+                assert saved["context"]["design_brief"]["constraints"]["target_date"] == target.isoformat()
             answer = saved["answer"]
             if scenario == "ordinary":
                 assert answer == ordinary
             else:
                 assert "白色棉质上衣" in answer and "藏蓝色羊毛外套" in answer
                 assert "不足以确认实际保暖" in answer
+                assert target is not None and f"{target.month}月{target.day}日" in answer
                 assert "全为羊毛" not in answer and "保证4度" not in answer and "红色羽绒服" not in answer
                 assert ("未核实实际天气" in answer) == (scenario == "conditional")
                 assert ("搭配检查已参考天气读数" in answer) == (scenario == "forecast")
