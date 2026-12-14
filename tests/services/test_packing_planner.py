@@ -22,6 +22,7 @@ from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
 def _item(category: str, color: str) -> WardrobeItem:
     return WardrobeItem(
+        id=uuid.uuid4(),
         user_id=uuid.uuid4(),
         title=f"{color} {category}",
         category=category,
@@ -92,7 +93,7 @@ async def test_cold_rainy_trip_flags_waterproof_shoes_and_reasons() -> None:
     assert plan.weather_summary is not None and "rain" in plan.weather_summary
     assert any(m.category == "waterproof shoes" for m in plan.missing_items)
     assert plan.daily_outfits
-    assert any("rain" in r for r in plan.daily_outfits[0].reasoning)
+    assert any("rain" in r.casefold() for r in plan.daily_outfits[0].reasoning)
 
 
 # ── multi-occasion trip ──────────────────────────────────────────────
@@ -150,7 +151,7 @@ async def test_daily_forecast_drives_per_day_reasoning_and_trip_heuristics() -> 
     )
     assert len(plan.daily_outfits) == 2
     assert any("heat" in r for r in plan.daily_outfits[0].reasoning)
-    assert any("rain" in r for r in plan.daily_outfits[1].reasoning)
+    assert any("rain" in r.casefold() for r in plan.daily_outfits[1].reasoning)
     # Trip-wide heuristics key off the wettest forecast day, not day 1.
     assert plan.weather_summary is not None and "rain" in plan.weather_summary
     assert any(m.category == "waterproof shoes" for m in plan.missing_items)
