@@ -29,7 +29,12 @@ from sqlalchemy import case, func, nulls_last, or_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.ask.butler import AskButler, explicit_indoor_design, pick_inspiration_outfit
+from app.application.ask.butler import (
+    AskButler,
+    explicit_indoor_design,
+    explicit_single_piece_request,
+    pick_inspiration_outfit,
+)
 from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, color_cues, sample_designer_candidates
 from app.application.ask.design_date import explicit_design_date
 from app.application.ask.design_types import DesignBrief, StylingConstraints
@@ -75,9 +80,10 @@ from app.application.packing.generate import GeneratePackingList, load_conversat
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
-    ASK_TRIP_POLICY_VERSION,
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
+    COMPANION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
+    UNIFIED_ASK_POLICY_VERSION,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
 )
@@ -1201,7 +1207,13 @@ async def answer_question(
     if durable_commit and expected_revision is not None and observed_revision != expected_revision:
         raise StylingRevisionConflict(conversation.id, observed_revision)
     policy = current_ask_execution_policy()
-    companion = policy is not None and policy.policy_version == ASK_TRIP_POLICY_VERSION
+    companion = policy is not None and policy.policy_version in COMPANION_POLICY_VERSIONS
+    unified_implicit = (
+        policy is not None and policy.policy_version == UNIFIED_ASK_POLICY_VERSION
+        and durable_commit and tooling and request_id is not None
+        and settings.ENABLE_ASK_CONVERSATIONS and settings.ENABLE_DESIGNER_SESSIONS
+        and not design_requested and not materials and not inspiration_only and focused_item_id is None
+    )
     if (
         companion and settings.ENABLE_DESIGNER_SESSIONS and settings.ENABLE_ASK_CONVERSATIONS
         and settings.ENABLE_PACKING_LIST and settings.ENABLE_PACKING_PLANNER
@@ -1217,10 +1229,16 @@ async def answer_question(
     conversation_state = await conversation_repo.get_state(user_id, conversation.id)
     current_styling = await styling_service.current(conversation.id)
     current_brief = styling_service.brief(conversation, current_styling)
-    design_requested = design_requested or current_brief is not None
+    optional_design = unified_implicit and not explicit_single_piece_request(question)
+    if not unified_implicit:
+        design_requested = design_requested or current_brief is not None
     if current_brief is not None and not settings.ENABLE_DESIGNER_SESSIONS:
         raise FriendlyException(error_codes.FORBIDDEN, "Designer sessions are not enabled", 503)
-    designing = settings.ENABLE_DESIGNER_SESSIONS and design_requested
+    # Prepare a capability, not a persistent chat mode. An implicit turn
+    # commits design state only if the capability was actually activated.
+    designing = settings.ENABLE_DESIGNER_SESSIONS and (design_requested or optional_design)
+    if optional_design and expected_revision is None:
+        expected_revision = observed_revision
     if designing:
         if request_id is None:
             raise FriendlyException(error_codes.VALIDATION_ERROR, "request_id is required for design requests", 422)
@@ -1236,7 +1254,7 @@ async def answer_question(
             raise conflict("An inspiration can only start a new design")
         conversations_enabled = True
     design_constraints = constraints or (
-        current_brief.constraints if current_brief is not None else StylingConstraints()
+        current_brief.constraints if current_brief is not None and designing else StylingConstraints()
     )
     user_settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
     settings_locale = user_settings.locale if user_settings is not None else None
@@ -1260,7 +1278,7 @@ async def answer_question(
             settings.DEFAULT_TIMEZONE,
         ).date()
         authoritative_date = explicit_design_date(question, admission_day)
-        if authoritative_date is not None and authoritative_date < local_today:
+        if authoritative_date is not None and authoritative_date < local_today and not optional_design:
             raise FriendlyException(error_codes.VALIDATION_ERROR, "The requested design date has passed", 422)
     if materials and (packing_answer is not None or inspiration_only):
         raise FriendlyException(error_codes.VALIDATION_ERROR, "References unavailable for this action", 422)
@@ -1269,7 +1287,9 @@ async def answer_question(
     palette: set[str] = set()
     inspiration_styles: list[str] = []
     new_analysis: dict[str, Any] | None = None
-    reference_id = inspiration_id or (current_brief.constraints.inspiration_id if current_brief is not None else None)
+    reference_id = inspiration_id or (
+        current_brief.constraints.inspiration_id if current_brief is not None and designing else None
+    )
     if reference_id is not None:
         source = await SqlAlchemyStyleRepository(session).get_by_id(reference_id, user_id)
         if source is None or source.source_type != "inspiration_image":
@@ -1292,7 +1312,10 @@ async def answer_question(
     base_id = base_outfit_id or (conversation.design_base_outfit_id if current_styling is None else None)
     base_outfit = await styling_service.owned_outfit(base_id) if designing and base_id is not None else None
     if designing:
-        context = {**({"scene": design_constraints.scene} if design_constraints.scene else {}), **(context or {})}
+        if optional_design:
+            context = dict(context or {})
+        else:
+            context = {**({"scene": design_constraints.scene} if design_constraints.scene else {}), **(context or {})}
         raw_constraints = design_constraints.model_dump()
         raw_constraints["inspiration_id"] = inspiration_id or (
             current_brief.constraints.inspiration_id if current_brief is not None else None
@@ -1334,9 +1357,13 @@ async def answer_question(
             design_constraints = StylingConstraints.model_validate(raw_constraints)
         except ValidationError as exc:
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Invalid design context", 422) from exc
-        if design_constraints.target_date is not None and design_constraints.target_date < local_today:
+        if (
+            design_constraints.target_date is not None and design_constraints.target_date < local_today
+            and not optional_design
+        ):
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Design date must be today or in the future", 422)
-        context["date"] = (design_constraints.target_date or local_today).isoformat()
+        if not optional_design:
+            context["date"] = (design_constraints.target_date or local_today).isoformat()
     # Rejection is derived from the STRUCTURED model output post-call, never from
     # substring-sniffing free text (that misfired on phrases like "不要太正式").
     # The DURABLE rejected_item_ids (persisted from a prior turn's structured
@@ -1390,7 +1417,7 @@ async def answer_question(
                 omitted_ids.add(uuid.UUID(rejected))
             except ValueError:
                 continue
-        if omitted_ids:
+        if omitted_ids and not optional_design:
             pool_eligible.append(WardrobeItem.id.not_in(omitted_ids))
         season = current_season(local_today)
         season_match = or_(
@@ -1439,7 +1466,7 @@ async def answer_question(
         )
     )
     small_complete_pool = len(pool) <= 12 < _PER_CATEGORY_FETCH_CAP
-    if conversations_enabled and existing_rejected_ids:
+    if conversations_enabled and existing_rejected_ids and not unified_implicit:
         pool = [item for item in pool if str(item.id) not in existing_rejected_ids]
     # Curate to a stable, explainable set; the focused item (if any) is pinned
     # first even when it's not wearable or fell outside the fetch cap. It is
@@ -1483,10 +1510,10 @@ async def answer_question(
     )
     if sampled_designer:
         assert design_constraints is not None
-        excluded = set(design_constraints.excluded_item_ids)
+        excluded = set() if optional_design else set(design_constraints.excluded_item_ids)
         items = sample_designer_candidates(
             pool, sample_pins, question=question, target=local_today,
-            target_style=design_constraints.target_style, excluded=excluded,
+            target_style=None if optional_design else design_constraints.target_style, excluded=excluded,
         )
     today = local_today if date_policy else datetime.now(UTC).date()
 
@@ -1513,10 +1540,12 @@ async def answer_question(
     if settings.ENABLE_PREFERENCE_MEMORY:
         preference_memory = await read_preference_memory(
             SqlAlchemyPreferenceMemoryRepository(session), user_id,
-            scene=design_constraints.scene if designing else (context or {}).get("scene"),
-            target_date=design_constraints.target_date if designing else local_today,
-            overrides=[entry.model_dump(mode="json", exclude_none=True)
-                       for entry in design_constraints.preference_overrides] if designing else (),
+            scene=design_constraints.scene if designing and not optional_design else (context or {}).get("scene"),
+            target_date=design_constraints.target_date if designing and not optional_design else local_today,
+            overrides=(
+                [entry.model_dump(mode="json", exclude_none=True) for entry in design_constraints.preference_overrides]
+                if designing and not optional_design else ()
+            ),
         )
     # BE#30 — when the request omits a locale, fall back to the user's
     # persisted settings locale (then the zh-CN default) so the answer
@@ -1535,6 +1564,9 @@ async def answer_question(
         await load_purchase_continuation(session, user_id, conversation.id, question, after=memory_reset_at)
         if designing and settings.ENABLE_V3_PURCHASE_DECISION else PurchaseContinuation()
     )
+    if unified_implicit:
+        # Prior design conditions are reference data, not active instructions.
+        conversation_context.pop("active_constraints", None)
     if reference_id is not None:
         # Older replies could turn photo observations into unattributed conditions; the saved brief is authoritative.
         conversation_context.pop("active_constraints", None)
@@ -1592,7 +1624,7 @@ async def answer_question(
             weather=weather,
             lang=ctx.locale,
             focused_item_id=focused_item_id,
-            excluded_ids=existing_rejected_ids if conversations_enabled else set(),
+            excluded_ids=existing_rejected_ids if conversations_enabled and not unified_implicit else set(),
             context=context,
             design_constraints=design_constraints if designing else None,
             current_outfit_ids=current_outfit_ids,
@@ -1607,6 +1639,7 @@ async def answer_question(
             )),
             candidate_snapshot_sampled=sampled_designer,
             authoritative_date=authoritative_date,
+            optional_design=optional_design,
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -1621,6 +1654,13 @@ async def answer_question(
     system_prompt += purchase_context.prompt()
     if companion:
         system_prompt += "\n" + ask_companion_voice(ctx.locale)
+    if unified_implicit:
+        system_prompt += (
+            "\nOne conversation supports many capabilities. Previous outfit, wear feedback and inspiration "
+            "are reference data only, relevant if the user asks about them. Do not continue an old design "
+            "just because it exists. When the current turn is not a design request, answer the question "
+            "without modifying or re-saving the previous outfit."
+        )
     wear_feedback_revisions: list[int] = []
     if designing and current_styling is not None and packing_answer is None:
         saved_feedback = await SqlAlchemyRecommendationRepository(session).list_design_wear_feedback(
@@ -1762,6 +1802,14 @@ async def answer_question(
                     "candidates": candidates, "local_day": local_today.isoformat(),
                     "authoritative_date": authoritative_date.isoformat() if authoritative_date else None,
                 }
+            if optional_design:
+                identity_payload = {
+                    "snapshot": identity_payload,
+                    "optional_design": True,
+                    "revision": observed_revision,
+                    "design_constraints": design_constraints.model_dump(mode="json"),
+                    "current_outfit": [str(item_id) for item_id in current_outfit_ids],
+                }
             initial_candidate_fingerprint = hashlib.sha256(json.dumps(
                 identity_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
             ).encode()).hexdigest()
@@ -1787,7 +1835,7 @@ async def answer_question(
         )
         answer = tool_answer
         tools_completed = bool(tool_answer.text)
-        if failure_reason == "design_setup_rejected":
+        if failure_reason == "design_setup_rejected" and not optional_design:
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Design scope could not be confirmed", 422)
         if material_after_setup and not butler.brief_updated:
             # Never claim to use a reference whose contents were withheld from
@@ -1797,7 +1845,7 @@ async def answer_question(
             # Keep the fallback inside the same verification boundary.
             failure_reason = failure_reason or "empty_response"
             loop_tokens = tool_answer.tokens_used
-            if material_after_setup or tool_trace or failure_reason in {
+            if optional_design or material_after_setup or tool_trace or failure_reason in {
                 "deadline_exceeded", "provider_timeout", "budget_exhausted", "weather_context_unavailable",
             }:
                 answer = LlmAnswer(json.dumps({
@@ -1884,7 +1932,7 @@ async def answer_question(
                         reasoning=None, applied_constraints=[],
                         rejected_focused_item=parsed_deltas.rejected_focused_item,
                     )
-                if designing:
+                if designing and (not optional_design or butler.brief_updated):
                     preference_memory = butler.effective_preferences
             else:
                 referenced_items = [items[i] for i in indices]
@@ -1943,6 +1991,15 @@ async def answer_question(
         # remain authoritative; do not duplicate raw traces into history.
         tool_trace = []
         trip_intent = None
+    if optional_design:
+        # Neither general advice nor speculative setup modifies the saved look.
+        # A verified design or explicit weather-evidence failure after setup
+        # uses the established versioned commit path.
+        designing = bool(
+            butler is not None and butler.brief_updated and (
+                verified_outfit or failure_reason == "weather_context_unavailable"
+            )
+        )
     answer_text = sanitize_generated_copy(
         _strip_ordinal_leaks(answer_text),
         fallback=_ASK_FALLBACK_COPY,
@@ -2048,7 +2105,8 @@ async def answer_question(
         "used": [{"tool": entry.tool, "summary": entry.summary} for entry in used_tools],
         "tool_trace": [asdict(entry) for entry in tool_trace],
         "failure_reason": failure_reason,
-        **({"answer_feedback_scope": "response_quality"} if failure_reason or packing_answer is not None else {}),
+        **({"answer_feedback_scope": "response_quality"}
+           if failure_reason or packing_answer is not None or (unified_implicit and not item_refs) else {}),
     }
     if materials:
         persisted_context["material_references"] = material_references(materials)
@@ -2079,7 +2137,7 @@ async def answer_question(
         context=persisted_context,
         tokens_used=tokens_used,
     )
-    if designing:
+    if designing or unified_implicit:
         ask_row.client_request_id = request_id
         ask_row.request_fingerprint = request_hash
     if purchase_context.pending is not None:
@@ -2157,21 +2215,32 @@ async def answer_question(
             user_id, conversation.id, limit=_MAX_MESSAGES_TO_SUMMARIZE, after=memory_reset_at, latest=True,
         )
         summary = _summarize_old_messages(messages[:-_RECENT_MESSAGES_TO_KEEP])
+    preserve_design_state = unified_implicit and not designing
+    last_outfit: dict[str, Any] | None
+    if preserve_design_state:
+        last_outfit = conversation_state.last_outfit if conversation_state is not None else None
+        active_constraints = _sanitize_constraint_list(
+            conversation_state.active_constraints if conversation_state else [],
+        )
+    else:
+        state_answer = (
+            "" if materials or reference_id is not None or purchase_context.decisions
+            else sanitize_llm_text(answer_text, max_len=240)
+        )
+        if current_styling is None:
+            last_outfit = {"item_refs": item_refs, "answer": state_answer}
+        else:
+            last_outfit = {
+                "item_refs": [
+                    str(item.item_id) for item in (await styling_service.owned_outfit(current_styling.outfit_id)).items
+                ],
+                "outfit_id": str(current_styling.outfit_id), "revision": current_styling.revision,
+                "answer": state_answer,
+            }
     await conversation_repo.upsert_state(
         conversation=conversation,
         state=conversation_state,
-        last_outfit={
-            "item_refs": item_refs,
-            "answer": "" if materials or reference_id is not None or purchase_context.decisions
-            else sanitize_llm_text(answer_text, max_len=240),
-        } if current_styling is None else {
-            "item_refs": [
-                str(item.item_id) for item in (await styling_service.owned_outfit(current_styling.outfit_id)).items
-            ],
-            "outfit_id": str(current_styling.outfit_id), "revision": current_styling.revision,
-            "answer": "" if materials or reference_id is not None or purchase_context.decisions
-            else sanitize_llm_text(answer_text, max_len=240),
-        },
+        last_outfit=last_outfit,
         active_constraints=active_constraints,
         rejected_item_ids=rejected_item_ids,
         preferred_item_ids=preferred_item_ids,

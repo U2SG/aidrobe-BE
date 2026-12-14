@@ -18,9 +18,10 @@ import httpx
 from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
-    ASK_TRIP_POLICY_VERSION,
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
+    COMPANION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
+    UNIFIED_ASK_POLICY_VERSION,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
@@ -365,7 +366,7 @@ async def run_ask_tool_loop(
     weather_attempted = False
     weather_satisfied = False
     measured_budget = scheduled_design or (
-        execution_policy is not None and execution_policy.policy_version == ASK_TRIP_POLICY_VERSION
+        execution_policy is not None and execution_policy.policy_version in COMPANION_POLICY_VERSIONS
     )
     input_budget = _ObservedInputBudget()
     candidate_probe_ready = False
@@ -378,7 +379,15 @@ async def run_ask_tool_loop(
     if deferred_reference and setup_tool is None:
         raise ToolReplayUnsafe("material reference requires a Designer setup tool")
     reference_injected = False
+    optional_setup = (
+        execution_policy is not None and execution_policy.policy_version == UNIFIED_ASK_POLICY_VERSION
+        and not deferred_reference and any(tool.stage == "setup" and tool.setup_optional for tool in tools)
+    )
     setup_done = setup_tool is None
+    setup_attempted = False
+
+    def setup_required() -> bool:
+        return not setup_done and (not optional_setup or setup_attempted)
 
     def effective_prompt() -> str:
         return system_prompt + (deferred_reference if setup_done else "")
@@ -477,7 +486,7 @@ async def run_ask_tool_loop(
                                 text="", tokens_used=tokens, used=used, rounds=row_index + 1,
                                 tool_trace=trace, failure_reason="weather_context_unavailable",
                             )
-                        if scheduled_design and not setup_done:
+                        if scheduled_design and setup_required():
                             if row_index != len(checkpoint_rounds) - 1 or stored_calls:
                                 raise ToolReplayUnsafe("setup rejection must terminate scheduled design")
                             return ToolAskAnswer(
@@ -583,6 +592,8 @@ async def run_ask_tool_loop(
                     last_tool_message_count = len(replay_calls)
                     for call_id, name, arguments, replay_error, spec in replay_calls:
                         started = monotonic()
+                        if optional_setup and name == setup_tool and name in offered_names:
+                            setup_attempted = True
                         limit = max_successful_calls.get(name)
                         limit_reached = (limit is not None and successful_calls.get(name, 0) >= limit) or (
                             weather_required and name == "get_weather" and weather_attempted
@@ -686,7 +697,7 @@ async def run_ask_tool_loop(
                             text="", tokens_used=tokens, used=used, rounds=rounds,
                             tool_trace=trace, failure_reason="weather_context_unavailable",
                         )
-                    if scheduled_design and not setup_done:
+                    if scheduled_design and setup_required():
                         setup_failed_rounds += 1
                         if setup_failed_rounds >= 2:
                             if row_index != len(checkpoint_rounds) - 1:
@@ -742,6 +753,13 @@ async def run_ask_tool_loop(
                         or successful_calls.get(tool["function"]["name"], 0)
                         < max_successful_calls[tool["function"]["name"]])
                 ]
+                if optional_setup and not setup_done:
+                    # Chat and factual reads do not activate or validate a design.
+                    available_defs = [
+                        tool for tool in available_defs
+                        if tool["function"]["name"] != verification_tool
+                        and (tool["function"]["name"] != setup_tool or setup_attempted or rounds + 2 <= round_limit)
+                    ]
                 final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
                 if weather_required:
                     # Required weather gets one focused read after setup. No
@@ -769,7 +787,7 @@ async def run_ask_tool_loop(
                 # fails, the ordinary read path remains available while there
                 # is enough budget for a check and a final answer.
                 if not final:
-                    if not setup_done:
+                    if setup_required():
                         required_tool = setup_tool
                     elif weather_required and not weather_satisfied:
                         required_tool = "get_weather"
@@ -786,7 +804,7 @@ async def run_ask_tool_loop(
                         if not can_explore_sample:
                             required_tool = verification_tool
                             scheduled_checks += 1
-                    elif rounds == round_limit - 1:
+                    elif rounds == round_limit - 1 and (setup_done or not optional_setup):
                         required_tool = verification_tool or (outfit_check if last_check_only else None)
                     elif scheduled_design and (candidate_probe_ready or (weather_required and weather_satisfied)):
                         estimated = input_budget.estimate(input_budget.size(messages, available_defs))
@@ -927,7 +945,7 @@ async def run_ask_tool_loop(
                             text="", tokens_used=tokens, used=used, rounds=rounds,
                             tool_trace=trace, failure_reason="weather_context_unavailable",
                         )
-                    if scheduled_design and not setup_done:
+                    if scheduled_design and setup_required():
                         return ToolAskAnswer(
                             text="", tokens_used=tokens, used=used, rounds=rounds,
                             tool_trace=trace, failure_reason="design_setup_rejected",
@@ -948,7 +966,10 @@ async def run_ask_tool_loop(
                         return ToolAskAnswer(text=envelope, tokens_used=tokens, used=used,
                                              rounds=rounds, tool_trace=trace)
                     invalid_final_count += 1
-                    if not over_budget and not final_repair_attempted and setup_done and rounds < round_limit:
+                    if (
+                        not over_budget and not final_repair_attempted and not setup_required()
+                        and rounds < round_limit
+                    ):
                         # Reuse the original question and evidence. This is a single
                         # bounded formatting repair within the same Run/deadline,
                         # never a tool replay or a new business admission.
@@ -974,6 +995,8 @@ async def run_ask_tool_loop(
                 for call in calls:
                     function = call.get("function") or {}
                     name = str(function.get("name") or "")
+                    if optional_setup and name == setup_tool and name in offered_names:
+                        setup_attempted = True
                     limit = max_successful_calls.get(name)
                     limit_reached = (limit is not None and successful_calls.get(name, 0) >= limit) or (
                         weather_required and name == "get_weather" and weather_attempted
@@ -1088,7 +1111,7 @@ async def run_ask_tool_loop(
                         text="", tokens_used=tokens, used=used, rounds=rounds,
                         tool_trace=trace, failure_reason="weather_context_unavailable",
                     )
-                if scheduled_design and not setup_done:
+                if scheduled_design and setup_required():
                     setup_failed_rounds += 1
                     if setup_failed_rounds >= 2:
                         return ToolAskAnswer(
@@ -1107,13 +1130,13 @@ async def run_ask_tool_loop(
                     # one bounded repair opportunity after shortening the read loop.
                     round_limit += 1
                     repair_used = True
-                if only_successful_reads and not new_evidence and setup_done and not verified:
+                if only_successful_reads and not new_evidence and not setup_required() and not verified:
                     # The model got valid replies but learned nothing new. Reserve
                     # one check (mandatory for designs, optional otherwise) if
                     # budget remains, then finish without tools. Domain validation
                     # still suppresses any unverified complete outfit.
                     no_progress_stop = True
-                    if (verification_tool or outfit_check) and rounds + 1 < round_limit:
+                    if (verification_tool or outfit_check) and setup_done and rounds + 1 < round_limit:
                         last_check_only = True
                         round_limit = min(round_limit, rounds + 2)
                     else:

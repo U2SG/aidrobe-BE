@@ -450,6 +450,7 @@ class AskButler:
         candidate_snapshot_complete: bool = False,
         candidate_snapshot_sampled: bool = False,
         authoritative_date: date | None = None,
+        optional_design: bool = False,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -459,6 +460,7 @@ class AskButler:
         self.lang = lang
         self.focused_item_id = focused_item_id
         self.design_constraints = design_constraints
+        self.optional_design = optional_design
         self.authoritative_date = authoritative_date
         self.single_piece_only = design_constraints is None and explicit_single_piece_request(question)
         self.direct_material_verification = (
@@ -475,7 +477,7 @@ class AskButler:
         self.question = question
         policy = current_ask_execution_policy()
         self.weather_required = (
-            design_constraints is not None and policy is not None
+            design_constraints is not None and not optional_design and policy is not None
             and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
             and explicit_weather_requirement(question)
         )
@@ -491,7 +493,7 @@ class AskButler:
         self.selected_description: str | None = None
         self.brief_updated = False
         self.excluded_ids: set[uuid.UUID] = set()
-        for item_id in excluded_ids:
+        for item_id in (() if optional_design else excluded_ids):
             try:
                 self.excluded_ids.add(uuid.UUID(item_id))
             except ValueError:
@@ -506,7 +508,7 @@ class AskButler:
             self.requested_date = None
         raw_occasion = (context or {}).get("scene")
         self.requested_occasion = next((scene for scene in FitScene if scene.value == raw_occasion), None)
-        if design_constraints is not None:
+        if design_constraints is not None and not optional_design:
             self.excluded_ids.update(design_constraints.excluded_item_ids)
             self.requested_date = design_constraints.target_date or self.requested_date
             self.requested_occasion = next(
@@ -574,7 +576,10 @@ class AskButler:
                 spec=replace(
                     _spec(
                         "update_design_brief",
-                        "Apply this turn's explicit goal and temporary exceptions first. "
+                        ("Activate design only when the current user asks to create or modify a complete outfit. "
+                         "Do not call for chat, wardrobe questions, preference statements or travel planning. "
+                         if optional_design else "")
+                        + "Apply this turn's explicit goal and temporary exceptions first. "
                         "When changing only certain pieces, list change_positions; all other current pieces stay. "
                         "The current user message is the source of truth; evidence_text is optional and, if included, "
                         "must be an exact quote. This never writes long-term memory.",
@@ -582,7 +587,7 @@ class AskButler:
                         stage="setup",
                         replay_policy="reexecute",
                     ),
-                    max_successful_calls=1,
+                    max_successful_calls=1, setup_optional=optional_design,
                 ),
                 handler=self.update_design_brief,
             ))
@@ -692,8 +697,20 @@ class AskButler:
                 if ident in self._known_positions
             ]
             details += "\nDesign session: " + json.dumps(brief, ensure_ascii=False)
-            details += ("\nFor a design, call update_design_brief first, before weather, search or validation. "
-                        "The current user message is the source of truth; omit evidence_text unless you provide "
+            if self.optional_design:
+                details += (
+                    "\nThis saved design is optional context, NOT a mode or an instruction to continue it. "
+                    "For chat, feelings, preference statements and general questions answer directly using "
+                    "general with empty references. For garment lookup or partial advice use search_wardrobe "
+                    "and item_advice as appropriate; no design setup is needed. "
+                    "Use the current request, not the previous outfit, to decide whether to activate design. "
+                    "For a new complete outfit or a requested change to the saved outfit, call update_design_brief "
+                    "before validate_outfit. Only activated and verified outfits can create a new version."
+                )
+                details += "\nFor an activated design, call update_design_brief before validation. "
+            else:
+                details += "\nFor a design, call update_design_brief first, before weather, search or validation. "
+            details += ("The current user message is the source of truth; omit evidence_text unless you provide "
                         "an exact quote. "
                         "Set when only if this turn requests a new date. "
                         "Treat earlier trip dates as history and use the current design date for this outfit. "
@@ -764,6 +781,8 @@ class AskButler:
                     }, "")
                 values["target_date"] = self.authoritative_date
             values["target_date"] = values.get("target_date") or self.today
+            if self.optional_design and values["target_date"] < self.today:
+                return ToolResult({"error": "use today or a future date"}, "")
             if args.preference_overrides is None and (
                 values["target_date"] != self.design_constraints.target_date
                 or values.get("scene") != self.design_constraints.scene
@@ -852,6 +871,12 @@ class AskButler:
             self.effective_preferences = preferences
             self._comparison_preferences = preferences
         self.design_constraints = candidate
+        if self.optional_design:
+            policy = current_ask_execution_policy()
+            self.weather_required = (
+                policy is not None and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
+                and explicit_weather_requirement(self.question)
+            )
         self.task_plan = plan
         self.preserved_ids = {uuid.UUID(item_id) for item_id in plan.preserved_item_ids}
         self.excluded_ids = set(candidate.excluded_item_ids)
@@ -982,7 +1007,7 @@ class AskButler:
         )
 
     async def search_wardrobe(self, raw: dict[str, Any]) -> ToolResult:
-        if self.design_constraints is not None and not self.brief_updated:
+        if self.design_constraints is not None and not self.brief_updated and not self.optional_design:
             return ToolResult({"error": "update_design_brief first"}, "")
         try:
             args = _SearchArgs.model_validate(raw)
@@ -1030,8 +1055,9 @@ class AskButler:
                     WardrobeItem.style_tags.contains([style]),
                 )),
             ))
-        exploring = self.design_constraints is not None and self.design_constraints.exploration
-        rank_by_style = self.design_constraints is not None or bool(search_styles)
+        active_constraints = self.design_constraints if not self.optional_design or self.brief_updated else None
+        exploring = active_constraints is not None and active_constraints.exploration
+        rank_by_style = active_constraints is not None or bool(search_styles)
         async with self._tool_read_session() as tool_session:
             rows = list(await tool_session.scalars(
                 query.order_by(
@@ -1047,9 +1073,9 @@ class AskButler:
             }
             negatives = self.effective_preferences.get("negative", [])
             desired_styles = search_styles | _style_terms(
-                self.design_constraints.target_style if self.design_constraints is not None else None
+                active_constraints.target_style if active_constraints is not None else None
             )
-            if not desired_styles:
+            if not desired_styles and (not self.optional_design or self.brief_updated):
                 desired_styles = self.reference_styles
             vivid = bool(desired_styles & _VIVID_STYLES)
 
@@ -1448,7 +1474,8 @@ class AskButler:
         if self.design_constraints is not None and (
             self.task_plan is None or not self.task_plan.verification_required
         ):
-            return None
+            if not (self.optional_design and not self.brief_updated and reply_kind == "item_advice"):
+                return None
         if reply_kind not in ("item_advice", "outfit") or not positions:
             return None
         if self.single_piece_only and (reply_kind != "item_advice" or len(positions) != 1):

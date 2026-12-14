@@ -83,12 +83,16 @@ class ToolSpec:
     # Recovery is opt-in. Only pure reads and deterministic in-memory rebuilds
     # may be re-executed; side-effecting tools fail closed until they expose receipts.
     replay_policy: Literal["reexecute", "fail_closed"] = "fail_closed"
+    # Internal scheduling only; never part of the client-visible tool schema.
+    setup_optional: bool = False
 
     def __post_init__(self) -> None:
         if self.max_successful_calls is not None and (
             type(self.max_successful_calls) is not int or self.max_successful_calls < 1
         ):
             raise ValueError("max_successful_calls must be a positive integer or None")
+        if self.setup_optional and self.stage != "setup":
+            raise ValueError("only a setup tool can be optional")
         if self.replay_policy not in {"reexecute", "fail_closed"}:
             raise ValueError("replay_policy must be reexecute or fail_closed")
 

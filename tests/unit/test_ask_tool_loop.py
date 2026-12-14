@@ -16,6 +16,7 @@ from app.application.ports.llm_context import (
     DESIGNER_CANDIDATE_POLICY_VERSION,
     DESIGNER_CONTEXT_POLICY_VERSION,
     DESIGNER_SCHEDULER_POLICY_VERSION,
+    UNIFIED_ASK_POLICY_VERSION,
     AskExecutionPolicy,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
@@ -246,6 +247,116 @@ def _usage_reply(*, name=None, args=None, call_id="c", content="", prompt=3000, 
     reply = _reply(content, [_call(name, args or {}, call_id)] if name else None, prompt + completion)
     reply["usage"].update(prompt_tokens=prompt, completion_tokens=completion)
     return reply
+
+
+def _unified_tools():
+    return [replace(BRIEF, setup_optional=True, replay_policy="reexecute"),
+            replace(WEATHER, replay_policy="reexecute"), replace(SEARCH, replay_policy="reexecute"),
+            replace(VALIDATION, replay_policy="reexecute")]
+
+
+async def test_unified_chat_can_answer_in_one_round_without_design(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    answer = json.dumps({"answer": "今天就舒服一点。", "reply_kind": "general", "referenced_items": []})
+    _route(monkeypatch, [_usage_reply(content=answer, prompt=1000)], seen)
+
+    async def execute(name, args):
+        raise AssertionError("Chat should not execute any tool")
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=UNIFIED_ASK_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        result = await _llm().ask_with_tools("Unified context", "今天有点累", _unified_tools(), execute, json_mode=True)
+    assert result.text == answer and result.failure_reason is None and result.rounds == 1
+    assert _offered_names(seen[0]) == {"update_design_brief", "search_wardrobe", "get_weather"}
+    assert seen[0]["tool_choice"] == "auto"
+
+
+async def test_unified_read_can_finish_without_setup_or_forced_outfit(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    answer = json.dumps({"answer": "There is a blue top.", "reply_kind": "item_advice", "referenced_items": [1]})
+    _route(monkeypatch, [
+        _usage_reply(name="search_wardrobe", call_id="read", prompt=1000),
+        _usage_reply(content=answer, prompt=1200),
+    ], seen)
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        assert name == "search_wardrobe"
+        return ToolResult({"items": [{"position": 1, "category": "top", "color_main": "blue"}]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=UNIFIED_ASK_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        result = await _llm().ask_with_tools("Unified context", "Do I own a blue top?", _unified_tools(),
+                                             execute, json_mode=True)
+    assert result.text == answer and result.failure_reason is None
+    assert executed == ["search_wardrobe"]
+    assert all("validate_outfit" not in _offered_names(payload) for payload in seen)
+
+
+async def test_unified_activation_enables_existing_verified_design_scheduler(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 3]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1800),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=2000),
+        _usage_reply(content=final, prompt=2100),
+    ], seen)
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, name)
+        assert name == "validate_outfit"
+        return ToolResult({"valid": True, "positions": args["positions"]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=UNIFIED_ASK_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        result = await _llm().ask_with_tools("Unified context", "Design a complete outfit.", _unified_tools(),
+                                             execute, json_mode=True)
+    assert result.text == final and result.failure_reason is None
+    assert executed == ["update_design_brief", "validate_outfit"]
+    assert seen[0]["tool_choice"] == "auto"
+    assert _offered_names(seen[1]) == {"validate_outfit"}
+    assert not _offered_names(seen[2])
+
+
+async def test_unified_read_recovery_does_not_invent_a_design_activation(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "A blue top.", "reply_kind": "item_advice", "referenced_items": [1]})
+    _route(monkeypatch, [
+        _usage_reply(name="search_wardrobe", call_id="read", prompt=1000),
+        _usage_reply(content=final, prompt=1200),
+    ], seen)
+    recorder = _MemoryToolRoundRecorder(crash_after_response_round=1)
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        assert name == "search_wardrobe"
+        return ToolResult({"items": [{"position": 1, "category": "top"}]}, name)
+
+    with (
+        ask_execution_policy(_scheduled_policy(version=UNIFIED_ASK_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("Unified context", "Find a blue top.", _unified_tools(), execute,
+                                         json_mode=True)
+        recorder.crash_after_response_round = None
+        result = await _llm().ask_with_tools("Unified context", "Find a blue top.", _unified_tools(), execute,
+                                             json_mode=True)
+    assert result.text == final and result.failure_reason is None
+    assert len(seen) == 2 and executed == ["search_wardrobe"]
+    assert all("validate_outfit" not in _offered_names(payload) for payload in seen)
 
 
 async def test_scheduled_designer_reserves_verification_before_optional_search(monkeypatch) -> None:

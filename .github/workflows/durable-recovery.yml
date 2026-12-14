@@ -39,7 +39,7 @@ jobs:
           tests/durable/test_runtime_effects.py::test_interrupted_document_cannot_resume_after_revocation_or_reset
           tests/unit/test_designer_scheduling.py tests/unit/test_ask_execution_policy.py
           tests/unit/test_designer_task_plan.py tests/unit/test_design_date.py
-          tests/unit/test_trip_request.py tests/durable/test_ask_trip_route.py
+          tests/unit/test_trip_request.py tests/durable/test_ask_trip_route.py tests/durable/test_unified_ask.py
           tests/api/test_designer_sessions.py::test_failure_rating_does_not_reject_the_previous_verified_outfit
           tests/services/test_feedback_learning.py::test_response_quality_ratings_never_become_wardrobe_preferences
           tests/unit/test_designer_candidate_search.py tests/durable/test_large_wardrobe_designer.py

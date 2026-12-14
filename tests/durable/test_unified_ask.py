@@ -1,0 +1,180 @@
+"""One conversation, several capabilities, with design versions changing only on demand."""
+
+import json
+from uuid import uuid4
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from temporalio.testing import ActivityEnvironment
+
+from app.application.durable.plugin import AidrobePlugin
+from app.application.durable.runtime import RunRef
+from app.application.ports.llm import ToolAskAnswer
+from app.application.ports.llm_context import UNIFIED_ASK_POLICY_VERSION, current_ask_execution_policy
+from app.config.settings import get_settings
+from app.infrastructure.durable.control import admit
+from app.infrastructure.durable.runtime_activities import RuntimeActivities
+from app.infrastructure.persistence.models.ask_conversation import AskConversation
+from app.infrastructure.persistence.models.user import User, UserSettings
+from app.infrastructure.persistence.models.wardrobe import WardrobeItem
+
+DESIGN = "室内通勤，帮我搭一套白色上衣、黑色裤子和黑鞋，不要灰色上衣。"
+CHAT = "今天有点累，不想聊穿搭，陪我聊两句。"
+LOOKUP = "我的衣橱里有灰色上衣吗？"
+PREFERENCE = "我以后更喜欢蓝色。"
+TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
+EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
+
+
+async def test_single_thread_switches_capabilities_without_changing_prior_design(postgres_url, monkeypatch):
+    settings = get_settings()
+    for key, value in {
+        "ENABLE_ASK_AIDROBE": True, "ENABLE_ASK_TOOLS": True, "ENABLE_ASK_CONVERSATIONS": True,
+        "ENABLE_DESIGNER_SESSIONS": True, "ENABLE_ASK_STRUCTURED_OUTPUT": True, "ENABLE_COST_GUARD": False,
+        "ENABLE_PREFERENCE_MEMORY": True, "ENABLE_PACKING_LIST": True, "ENABLE_PACKING_PLANNER": True,
+        "LLM_PROVIDER": "qwen", "QWEN_API_KEY": "fixture", "DURABLE_CANONICAL_ANSWER_STREAM_ENABLED": True,
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+    owner, conv, thread = uuid4(), uuid4(), str(uuid4())
+    calls = []
+    ids = {}
+
+    def answer(message, kind="general", positions=None, **extra):
+        return ToolAskAnswer(json.dumps({
+            "answer": message, "reply_kind": kind, "referenced_items": positions or [], **extra,
+        }, ensure_ascii=False), 21)
+
+    class Companion:
+        async def ask(self, *args, **kwargs):
+            raise AssertionError("No secondary plain Ask")
+
+        async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
+            calls.append(question)
+            policy = current_ask_execution_policy()
+            assert policy is not None and policy.policy_version == UNIFIED_ASK_POLICY_VERSION
+            assert any(t.name == "update_design_brief" and t.setup_optional for t in tools)
+            assert "optional context, NOT a mode" in system_prompt
+            if question == CHAT:
+                return answer("今天辛苦了，衣服的事先放一放。")
+            if question == PREFERENCE:
+                return answer("记下了，以后选衣服会多考虑蓝色。", stated_preferences=[{
+                    "operation": "remember", "type": "color", "value": "blue",
+                    "polarity": "positive", "evidence_text": PREFERENCE, "scope": {},
+                }])
+            if question == LOOKUP:
+                result = await execute("search_wardrobe", {"category": "top", "color": "gray"})
+                positions = [item["position"] for item in result.content["items"]]
+                assert len(positions) == 1
+                return answer("有一件灰色上衣。", "item_advice", positions)
+            assert question in (DESIGN, EDIT), question
+            found = await execute("search_wardrobe", {})
+            positions = {(i["category"], i["color_main"]): i["position"] for i in found.content["items"]}
+            if question == DESIGN:
+                setup = await execute("update_design_brief", {
+                    "goal": question, "scene": "commute",
+                    "excluded_positions": [positions["top", "gray"]],
+                })
+                color = "white"
+            else:
+                setup = await execute("update_design_brief", {
+                    "goal": question, "change_positions": [positions["top", "white"]],
+                })
+                color = "blue"
+            assert setup.content["updated"] is True
+            primary = [positions["top", color], positions["bottom", "black"], positions["shoes", "black"]]
+            checked = await execute("validate_outfit", {"positions": primary})
+            assert checked.content["valid"] is True
+            return answer("这套搭配已核实。", "outfit", primary)
+
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    runtime = RuntimeActivities(factory, AidrobePlugin(Companion, lambda: None))
+    env = ActivityEnvironment()
+    try:
+        async with factory.begin() as db:
+            db.add(User(id=owner))
+            await db.flush()
+            db.add(UserSettings(user_id=owner, locale="zh-CN", timezone="UTC"))
+            db.add(AskConversation(id=conv, user_id=owner, styling_revision=0, message_count=0))
+            for slot, color in (
+                ("top", "white"), ("top", "blue"), ("top", "gray"),
+                ("bottom", "black"), ("shoes", "black"), ("outerwear", "navy"),
+            ):
+                ident = uuid4()
+                ids[slot, color] = str(ident)
+                db.add(WardrobeItem(
+                    id=ident, user_id=owner, title=f"{color} {slot}", category=slot, color_main=color,
+                    status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
+                    formality_score=60,
+                ))
+        revision = 0
+        first_state = None
+        saved_trip = None
+        for question in (DESIGN, CHAT, LOOKUP, PREFERENCE, TRIP, EDIT):
+            run = str(uuid4())
+            async with factory.begin() as db:
+                await admit(db, owner, thread, {
+                    "threadId": thread, "runId": run,
+                    "messages": [{"id": "q", "role": "user", "content": question}],
+                }, [{"aggregate_type": "ask_conversation", "aggregate_id": str(conv),
+                     "expected_revision": revision}], run, register_thread=True)
+                workflow = await db.scalar(text("""
+                    SELECT workflow_id FROM agent_runs WHERE tenant_id=:owner AND run_id=:run
+                """), {"owner": owner, "run": run})
+            ref = RunRef(str(owner), thread, run, workflow, 0)
+            assert await env.run(runtime.prepare, ref) == "ready"
+            assert await env.run(runtime.decide, ref) == "committed"
+            assert await env.run(runtime.decide, ref) == "committed"
+            assert await env.run(runtime.narrate, ref) == "committed"
+            assert await env.run(runtime.settle, ref, "committed") == "completed"
+            revision += int(question in (DESIGN, EDIT))
+            async with runtime.transaction(ref) as db:
+                actual = (await db.execute(text("""
+                    SELECT styling_revision,design_constraints FROM ask_conversations WHERE id=:conv
+                """), {"conv": conv})).mappings().one()
+                assert actual["styling_revision"] == revision
+                state = (await db.execute(text("""
+                    SELECT last_outfit,active_constraints FROM ask_conversation_state WHERE conversation_id=:conv
+                """), {"conv": conv})).mappings().one()
+                saved = (await db.execute(text("""
+                    SELECT answer,item_refs,context,tokens_used FROM ask_sessions
+                    WHERE user_id=:owner ORDER BY created_at DESC LIMIT 1
+                """), {"owner": owner})).mappings().one()
+                if question == DESIGN:
+                    first_state = (actual["design_constraints"], state["last_outfit"], state["active_constraints"])
+                    assert set(saved["item_refs"]) == {ids["top", "white"], ids["bottom", "black"],
+                                                        ids["shoes", "black"]}
+                elif question != EDIT:
+                    assert (
+                        actual["design_constraints"], state["last_outfit"], state["active_constraints"],
+                    ) == first_state
+                    assert "styling_revision_id" not in saved["context"]
+                    if question == CHAT or question == PREFERENCE:
+                        assert saved["item_refs"] == []
+                        assert saved["context"]["answer_feedback_scope"] == "response_quality"
+                    if question == LOOKUP:
+                        assert saved["item_refs"] == [ids["top", "gray"]]
+                    if question == PREFERENCE:
+                        assert await db.scalar(text("""
+                            SELECT count(*) FROM user_preference_memory WHERE user_id=:owner AND deleted_at IS NULL
+                              AND preference_type='color' AND preference_value='blue' AND polarity='positive'
+                        """), {"owner": owner}) == 1
+                    if question == TRIP:
+                        assert saved["tokens_used"] == 0
+                        saved_trip = (await db.execute(text("""
+                            SELECT id,items,plan_json FROM packing_lists
+                            WHERE user_id=:owner AND conversation_id=:conv
+                        """), {"owner": owner, "conv": conv})).mappings().one()
+                        assert len(saved_trip["plan_json"]["daily_outfits"]) == 5
+                else:
+                    assert set(saved["item_refs"]) == {ids["top", "blue"], ids["bottom", "black"],
+                                                        ids["shoes", "black"]}
+                    assert (await db.execute(text("""
+                        SELECT id,items,plan_json FROM packing_lists WHERE user_id=:owner AND conversation_id=:conv
+                    """), {"owner": owner, "conv": conv})).mappings().one() == saved_trip
+                assert await db.scalar(text("""
+                    SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
+                """), {"conv": conv}) == revision
+        assert calls == [DESIGN, CHAT, LOOKUP, PREFERENCE, EDIT]
+    finally:
+        await engine.dispose()
