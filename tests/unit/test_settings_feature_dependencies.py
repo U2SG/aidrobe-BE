@@ -71,3 +71,21 @@ def test_the_avatar_lifecycle_does_not_require_the_preview_surface() -> None:
     )
 
     assert settings.ENABLE_V3_AVATAR is True
+
+@pytest.mark.parametrize("base", [
+    "https://storage.example/wrong-bucket", "https://user:pass@storage.example/aidrobe",
+    "https://storage.example/aidrobe?token=abc", "https://storage.example:0/aidrobe",
+    "http://storage.example/aidrobe",
+])
+def test_production_historical_s3_base_must_name_same_bucket_over_https(base: str) -> None:
+    with pytest.raises(ValidationError, match="Historical S3 public bases"):
+        Settings(APP_ENV="prod", STORAGE_PROVIDER="s3", S3_BUCKET="aidrobe",
+                 S3_LEGACY_PUBLIC_BASE_URLS=base)
+
+
+def test_local_historical_s3_base_can_be_explicitly_configured() -> None:
+    cfg = Settings(
+        APP_ENV="dev", STORAGE_PROVIDER="s3", S3_BUCKET="aidrobe",
+        S3_LEGACY_PUBLIC_BASE_URLS=" http://localhost:19000/aidrobe/, http://localhost:19000/aidrobe ",
+    )
+    assert cfg.s3_legacy_public_bases == ("http://localhost:19000/aidrobe",)

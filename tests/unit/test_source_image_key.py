@@ -7,7 +7,7 @@ from PIL import Image
 
 from app.config.settings import Settings
 from app.infrastructure.importers import external_http
-from app.infrastructure.storage.object_key import trusted_item_image_key
+from app.infrastructure.storage.object_key import active_object_key, trusted_item_image_key
 from app.infrastructure.storage.source_image import (
     InvalidSourceImage,
     download_external_source_image,
@@ -72,6 +72,21 @@ async def test_unsupported_reference_never_reaches_storage_or_http(monkeypatch, 
     monkeypatch.setattr(httpx, "AsyncClient", unexpected_read)
     with pytest.raises(InvalidSourceImage, match="unavailable"):
         await load_source_bytes(url, None, user_id=USER_ID)
+
+
+def test_explicit_historical_s3_bases_resolve_exact_owned_objects() -> None:
+    cfg = _s3().model_copy(update={"S3_LEGACY_PUBLIC_BASE_URLS": "http://localhost:19000/aidrobe"})
+    key = f"users/{USER_ID}/wardrobe/example.jpg"
+    old = f"http://localhost:19000/aidrobe/{key}?Expires=1&Signature=expired"
+    assert active_object_key(old, _s3()) is None
+    assert resolve_import_source_key(old, USER_ID, cfg, expected_key=key) == key
+    assert trusted_item_image_key(old, USER_ID, cfg) == key
+    assert trusted_item_image_key(old, uuid.uuid4(), cfg) is None
+    assert active_object_key(old.replace("19000", "19099"), cfg) is None
+    assert active_object_key(old.replace("/aidrobe/", "/other/"), cfg) is None
+    with pytest.raises(InvalidSourceImage):
+        resolve_import_source_key(old, USER_ID, cfg, expected_key=key + ".other")
+    assert active_object_key(old.replace("/example.jpg", "/%2e%2e/example.jpg"), cfg) is None
 
 
 def test_unsupported_purpose_bucket_is_not_external() -> None:

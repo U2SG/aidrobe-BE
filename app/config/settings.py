@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY_ID: str | None = None
     S3_SECRET_ACCESS_KEY: str | None = None
     S3_PUBLIC_BASE_URL: str | None = None
+    # Exact previous path-style public bases for the SAME migrated bucket.
+    # Parsing only: never contact these historical hosts or sign against them.
+    S3_LEGACY_PUBLIC_BASE_URLS: str = ""
     S3_PRESIGN_EXPIRES_SECONDS: int = 900
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: Literal["json", "console"] = "console"
@@ -481,8 +484,29 @@ class Settings(BaseSettings):
     def validate_default_timezone(cls, value: str) -> str:
         return validate_timezone_name(value)
 
+    @property
+    def s3_legacy_public_bases(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            base.strip().rstrip("/") for base in self.S3_LEGACY_PUBLIC_BASE_URLS.split(",") if base.strip()
+        ))
+
     @model_validator(mode="after")
     def validate_feature_dependencies(self) -> Self:
+        for base in self.s3_legacy_public_bases:
+            try:
+                parsed = urlsplit(base)
+                valid_port = parsed.port != 0
+            except ValueError as exc:
+                raise ValueError("Invalid historical S3 public base") from exc
+            schemes = {"https"} if self.APP_ENV == "prod" else {"http", "https"}
+            if (
+                self.STORAGE_PROVIDER != "s3" or not self.S3_BUCKET or parsed.scheme not in schemes
+                or not parsed.hostname or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment or parsed.path != f"/{self.S3_BUCKET}"
+                or not valid_port or any(ord(char) <= 32 or ord(char) == 127 for char in base)
+                or "\\" in base
+            ):
+                raise ValueError("Historical S3 public bases must name the configured bucket exactly")
         if self.ENABLE_CONTEXT_OVERRIDES and not self.ENABLE_TODAY_REFRESH:
             raise ValueError(
                 "ENABLE_CONTEXT_OVERRIDES requires ENABLE_TODAY_REFRESH"

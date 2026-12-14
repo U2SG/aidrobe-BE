@@ -10,7 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.enums import ImageType
 from app.config.settings import Settings, get_settings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem, WardrobeItemImage
-from app.infrastructure.storage.object_key import is_legacy_garment_crop, names_internal_storage, trusted_item_image_key
+from app.infrastructure.storage.object_key import (
+    is_legacy_garment_crop,
+    is_owned_item_image_key,
+    names_internal_storage,
+    trusted_item_image_key,
+)
 
 ImageSource = tuple[str | None, str | None]
 
@@ -38,7 +43,7 @@ def _checked_source(source: ImageSource, owner_id: uuid.UUID, settings: Settings
             return None, None
         return verified_key, None
     if key:
-        return key, None
+        return (key, None) if is_owned_item_image_key(key, owner_id) else (None, None)
     return None, url
 
 

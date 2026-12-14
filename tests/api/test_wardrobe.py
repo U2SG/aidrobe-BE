@@ -215,6 +215,53 @@ async def test_wardrobe_resigns_private_images_after_the_original_urls_expire(
     assert item.cover_image_url == crop_url
 
 
+async def test_historical_s3_address_resigns_owned_cover_and_original_without_rewriting_rows(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = uuid.uuid4()
+    old = "http://localhost:19000/aidrobe"
+    cfg = Settings(
+        APP_ENV="dev", STORAGE_PROVIDER="s3", S3_BUCKET="aidrobe",
+        S3_PUBLIC_BASE_URL="http://127.0.0.1:19011/aidrobe",
+        S3_LEGACY_PUBLIC_BASE_URLS=old,
+    )
+    monkeypatch.setattr("app.infrastructure.persistence.repositories.wardrobe_repo.get_settings", lambda: cfg)
+
+    class Storage:
+        def sign_render_url(self, key: str) -> str:
+            return f"http://127.0.0.1:19011/aidrobe/{key}?signed=1"
+
+    monkeypatch.setattr("app.bootstrap.container.object_storage", Storage)
+    db_session.add(User(id=owner))
+    await db_session.flush()
+    original = f"users/{owner}/wardrobe/original.jpg"
+    cover = f"users/{owner}/items/render/cover.png"
+    item = WardrobeItem(user_id=owner, title="Coat", category="outerwear", color_main="navy",
+                        original_image_url=f"{old}/{original}", cover_image_url=f"{old}/{cover}")
+    # The wrong-owner key is never signed, including when a stored image row
+    # has an external-looking fallback URL.
+    foreign = WardrobeItem(user_id=owner, title="Foreign reference", category="top", color_main="navy",
+                           cover_image_url="https://external.example/photo.png")
+    db_session.add_all([item, foreign])
+    await db_session.flush()
+    db_session.add_all([
+        WardrobeItemImage(item_id=item.id, image_type=ImageType.STANDARD.value,
+                          image_url=f"{old}/{cover}", object_key=cover, created_at=datetime.now(UTC)),
+        WardrobeItemImage(item_id=foreign.id, image_type=ImageType.STANDARD.value,
+                          image_url=foreign.cover_image_url, object_key=f"users/{uuid.uuid4()}/x.png",
+                          created_at=datetime.now(UTC)),
+    ])
+    await db_session.flush()
+    async with AsyncClient(transport=ASGITransport(app=build_wardrobe_app(db_session)), base_url="http://test") as c:
+        headers = {"X-User-Id": str(owner)}
+        first = (await c.get(f"/v1/wardrobe-items/{item.id}", headers=headers)).json()["data"]
+        second = (await c.get(f"/v1/wardrobe-items/{foreign.id}", headers=headers)).json()["data"]
+    assert first["cover_image_url"] == f"http://127.0.0.1:19011/aidrobe/{cover}?signed=1"
+    assert first["original_image_url"] == f"http://127.0.0.1:19011/aidrobe/{original}?signed=1"
+    assert second["cover_image_url"] is None
+    assert item.cover_image_url == f"{old}/{cover}" and item.original_image_url == f"{old}/{original}"
+
+
 async def test_wardrobe_detail_and_list_include_resolved_display_name(
     db_session: AsyncSession,
 ) -> None:

@@ -155,6 +155,11 @@ def _key_for_provider(image_url: str, settings: Settings, provider: str) -> str 
     if provider == "s3" and settings.S3_BUCKET:
         key = _key_after_base_path(image_url, settings.S3_PUBLIC_BASE_URL)
         if key is None:
+            for legacy in settings.s3_legacy_public_bases:
+                key = _key_after_base_path(image_url, legacy)
+                if key is not None:
+                    break
+        if key is None:
             key = _key_after_endpoint_bucket(image_url, settings.S3_ENDPOINT_URL, settings.S3_BUCKET)
         if key is None:
             for host in ("s3.amazonaws.com", f"s3.{settings.S3_REGION}.amazonaws.com"):
@@ -205,7 +210,9 @@ def names_internal_storage(url: str, settings: Settings) -> bool:
     if local and host == local.hostname and parsed.path.startswith(f"{local.path.rstrip('/')}/files"):
         return True
 
-    for base_url in (settings.S3_PUBLIC_BASE_URL, settings.ALIYUN_OSS_PUBLIC_BASE_URL):
+    for base_url in (
+        settings.S3_PUBLIC_BASE_URL, settings.ALIYUN_OSS_PUBLIC_BASE_URL, *settings.s3_legacy_public_bases,
+    ):
         base = _parsed_url(base_url) if base_url else None
         if base and host == base.hostname:
             return True
@@ -234,10 +241,18 @@ def names_internal_storage(url: str, settings: Settings) -> bool:
     )
 
 
+def is_owned_item_image_key(key: str, user_id: uuid.UUID) -> bool:
+    """Current uploads and the narrowly scoped pre-users-prefix item renders."""
+    legacy_prefix = f"{user_id}/items/"
+    return is_owned_object_key(key, user_id) or (
+        key.startswith(legacy_prefix) and len(key) > len(legacy_prefix) and _valid_key(key)
+    )
+
+
 def trusted_item_image_key(url: str | None, user_id: uuid.UUID, settings: Settings) -> str | None:
     """Resolve a URL carried by a server-owned wardrobe item for this user."""
     key = active_object_key(url, settings)
-    if key and (is_owned_object_key(key, user_id) or key.startswith(f"{user_id}/items/")):
+    if key and is_owned_item_image_key(key, user_id):
         return key
     return None
 
