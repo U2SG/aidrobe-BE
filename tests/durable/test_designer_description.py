@@ -84,7 +84,9 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
                 }
                 wrong_goal = await execute("update_design_brief", {"goal": f"Formal outfit {wrong_date.isoformat()}"})
                 assert wrong_goal.content["error"] == "use the resolved requested date"
-            brief = await execute("update_design_brief", {})
+                wrong_echo = await execute("update_design_brief", {"target_date": wrong_date.isoformat()})
+                assert wrong_echo.content["error"] == "use the resolved requested date"
+            brief = await execute("update_design_brief", {"target_date": target.isoformat()} if target else {})
             assert brief.content["updated"] is True
             if target is not None:
                 assert brief.content["target_date"] == target.isoformat()

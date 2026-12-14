@@ -265,6 +265,13 @@ class _BriefArgs(_ToolArgs):
     scene: str | None = Field(default=None, max_length=32)
 
 
+class _DateBoundBriefArgs(_BriefArgs):
+    target_date: str | None = Field(
+        default=None, min_length=10, max_length=10,
+        description="Optional echo of the exact server-resolved ISO date; never a new date",
+    )
+
+
 @dataclass(frozen=True)
 class _CheckedOutfit:
     args: _OutfitArgs
@@ -571,7 +578,7 @@ class AskButler:
                         "When changing only certain pieces, list change_positions; all other current pieces stay. "
                         "The current user message is the source of truth; evidence_text is optional and, if included, "
                         "must be an exact quote. This never writes long-term memory.",
-                        _BriefArgs,
+                        _DateBoundBriefArgs if self.authoritative_date is not None else _BriefArgs,
                         stage="setup",
                         replay_policy="reexecute",
                     ),
@@ -642,7 +649,8 @@ class AskButler:
             details += (
                 f" The server resolved the user's explicit outfit date to {self.authoritative_date.isoformat()}. "
                 "This date is authoritative; do not recalculate it from today, replace it, or put another date "
-                "in the new goal or notes. You can omit when from update_design_brief."
+                "in the new goal or notes. You can omit when and target_date from update_design_brief; "
+                "if you include target_date, echo the exact resolved ISO date."
             )
         if self.requested_date is not None:
             details += f" Requested outfit date: {self.requested_date.isoformat()}."
@@ -709,7 +717,10 @@ class AskButler:
         if self.design_constraints is None:
             return ToolResult({"error": "no design session"}, "")
         try:
-            args = _BriefArgs.model_validate(raw)
+            args = (
+                _DateBoundBriefArgs.model_validate(raw) if self.authoritative_date is not None
+                else _BriefArgs.model_validate(raw)
+            )
             # The server already holds the exact current user message. Do not make
             # the model echo it just to pass setup validation; if it supplies a
             # shorter evidence quote, keep the exact-substring check.
@@ -738,9 +749,14 @@ class AskButler:
                     return ToolResult({"error": "use today or a future date"}, "")
                 values["target_date"] = target
             if self.authoritative_date is not None:
-                if (args.when is not None and values["target_date"] != self.authoritative_date) or any(
-                    contains_conflicting_iso_date(value, self.authoritative_date)
-                    for value in [args.goal or "", *(args.notes or [])]
+                if (
+                    (args.when is not None and values["target_date"] != self.authoritative_date)
+                    or (isinstance(args, _DateBoundBriefArgs) and args.target_date is not None
+                        and args.target_date != self.authoritative_date.isoformat())
+                    or any(
+                        contains_conflicting_iso_date(value, self.authoritative_date)
+                        for value in [args.goal or "", *(args.notes or [])]
+                    )
                 ):
                     return ToolResult({
                         "error": "use the resolved requested date",
