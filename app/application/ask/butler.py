@@ -33,7 +33,7 @@ from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
     DESCRIPTION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
-    EFFICIENT_ASK_POLICY_VERSION,
+    EFFICIENT_ASK_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -490,7 +490,7 @@ class AskButler:
         self.question = question
         policy = current_ask_execution_policy()
         self.scoped_setup = compact and policy is not None and policy.policy_version in SCOPED_ASK_POLICY_VERSIONS
-        self.efficient = compact and policy is not None and policy.policy_version == EFFICIENT_ASK_POLICY_VERSION
+        self.efficient = compact and policy is not None and policy.policy_version in EFFICIENT_ASK_POLICY_VERSIONS
         self.weather_required = (
             design_constraints is not None and not optional_design and policy is not None
             and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS

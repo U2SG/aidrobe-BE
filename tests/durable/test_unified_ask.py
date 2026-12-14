@@ -1,6 +1,7 @@
 """One conversation, several capabilities, with design versions changing only on demand."""
 
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -10,7 +11,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import EFFICIENT_ASK_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import GROUNDED_LOOKUP_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -21,6 +22,8 @@ from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 DESIGN = "室内通勤，帮我搭一套白色上衣、黑色裤子和黑鞋，不要灰色上衣。"
 CHAT = "今天有点累，不想聊穿搭，陪我聊两句。"
 LOOKUP = "衣橱里有灰色棉质上衣吗？只告诉我有没有，不用改刚才的搭配。"
+LOOKUP_MIXED = "衣橱里有灰色棉质上衣吗？不用改刚才的搭配。"
+LOOKUP_MISS = "我衣橱里有红色羊毛上衣吗？"
 PREFERENCE = "我以后更喜欢蓝色，记住就好，先不改这套衣服。"
 TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
 EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
@@ -51,7 +54,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == EFFICIENT_ASK_POLICY_VERSION
+            assert policy is not None and policy.policy_version == GROUNDED_LOOKUP_POLICY_VERSION
             names = {tool.name for tool in tools}
             if question in (CHAT, PREFERENCE):
                 assert not names
@@ -60,7 +63,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 assert '"wardrobe_summary"' not in system_prompt
                 denied = await execute("search_wardrobe", {})
                 assert denied.content.get("error")
-            elif question == LOOKUP:
+            elif question == LOOKUP_MIXED:
                 assert names == {"search_wardrobe", "get_weather"}
                 assert "explicitly forbids design mutations" in system_prompt
             else:
@@ -80,7 +83,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     "operation": "remember", "type": "color", "value": "blue",
                     "polarity": "positive", "evidence_text": PREFERENCE, "scope": {},
                 }])
-            if question == LOOKUP:
+            if question == LOOKUP_MIXED:
                 result = await execute("search_wardrobe", {
                     "category": "top", "color": "gray", "material": "cotton",
                 })
@@ -124,7 +127,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             db.add(AskConversation(id=conv, user_id=owner, styling_revision=0, message_count=0))
             for slot, color in (
                 ("top", "white"), ("top", "blue"), ("top", "gray"),
-                ("bottom", "black"), ("shoes", "black"), ("outerwear", "navy"),
+                ("bottom", "black"), ("shoes", "black"), ("outerwear", "navy"), ("outerwear", "gray"),
             ):
                 ident = uuid4()
                 ids[slot, color] = str(ident)
@@ -133,10 +136,25 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
                     formality_score=60, material="cotton" if color == "gray" else "wool",
                 ))
+            # A matching foreign item, a deleted owned item, and a wrong
+            # material must not turn a missing recorded match into a positive.
+            foreign = uuid4()
+            db.add(User(id=foreign))
+            await db.flush()
+            for other_owner, material, deleted_at in (
+                (foreign, "wool", None),
+                (owner, "wool", datetime.now(UTC)),
+                (owner, "cotton", None),
+            ):
+                db.add(WardrobeItem(
+                    id=uuid4(), user_id=other_owner, title="red top", category="top",
+                    color_main="red", material=material, status="wearable", fit_status="unknown",
+                    deleted_at=deleted_at, season_tags={"tags": ["all_season"]}, formality_score=60,
+                ))
         revision = 0
         first_state = None
         saved_trip = None
-        for question in (DESIGN, CHAT, LOOKUP, PREFERENCE, TRIP, EDIT):
+        for question in (DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT):
             run = str(uuid4())
             async with factory.begin() as db:
                 await admit(db, owner, thread, {
@@ -180,6 +198,22 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                         assert saved["context"]["answer_feedback_scope"] == "response_quality"
                     if question == LOOKUP:
                         assert saved["item_refs"] == [ids["top", "gray"]]
+                        assert saved["tokens_used"] == 0
+                        assert saved["context"]["answer_kind"] == "wardrobe_lookup"
+                        assert "灰色棉质上衣" in saved["answer"]
+                        assert saved["context"]["answer_feedback_scope"] == "response_quality"
+                        assert await db.scalar(text("""
+                            SELECT count(*) FROM agent_provider_requests WHERE run_id=:run
+                        """), {"run": run}) == 0
+                    if question == LOOKUP_MISS:
+                        assert saved["item_refs"] == [] and saved["tokens_used"] == 0
+                        assert saved["context"]["answer_kind"] == "wardrobe_lookup"
+                        assert "没找到红色羊毛上衣" in saved["answer"]
+                        assert await db.scalar(text("""
+                            SELECT count(*) FROM agent_provider_requests WHERE run_id=:run
+                        """), {"run": run}) == 0
+                    if question == LOOKUP_MIXED:
+                        assert saved["item_refs"] == [ids["top", "gray"]]
                     if question == PREFERENCE:
                         assert await db.scalar(text("""
                             SELECT count(*) FROM user_preference_memory WHERE user_id=:owner AND deleted_at IS NULL
@@ -201,6 +235,6 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 assert await db.scalar(text("""
                     SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
                 """), {"conv": conv}) == revision
-        assert calls == [DESIGN, CHAT, LOOKUP, PREFERENCE, EDIT]
+        assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT]
     finally:
         await engine.dispose()

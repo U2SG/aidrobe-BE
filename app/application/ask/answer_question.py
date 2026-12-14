@@ -38,6 +38,7 @@ from app.application.ask.butler import (
 from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, color_cues, sample_designer_candidates
 from app.application.ask.design_date import explicit_design_date
 from app.application.ask.design_types import DesignBrief, StylingConstraints
+from app.application.ask.exact_lookup import ExactWardrobeLookup, parse_exact_wardrobe_lookup
 from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.materials import (
     REFERENCE_VISION_TOKEN_BUDGET,
@@ -91,7 +92,8 @@ from app.application.ports.llm_context import (
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
-    EFFICIENT_ASK_POLICY_VERSION,
+    EFFICIENT_ASK_POLICY_VERSIONS,
+    GROUNDED_LOOKUP_POLICY_VERSION,
     UNIFIED_ASK_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
@@ -940,6 +942,97 @@ async def _replay_ask(service: StylingService, saved: AskSession) -> AskResult:
     )
 
 
+async def _answer_exact_wardrobe_turn(
+    session: AsyncSession, user_id: uuid.UUID, conversation: AskConversation, *,
+    lookup: ExactWardrobeLookup, question: str, locale: str | None,
+    request_id: uuid.UUID, request_hash: str, observed_revision: int, turn_started_at: datetime,
+) -> AskResult:
+    """Read exact recorded attributes and publish matching IDs, without a provider.
+
+    Use the same User -> Conversation commit fence as other Durable Ask
+    answers. Do not re-save an old outfit or treat a factual query as a
+    preference signal. No capped model candidate list is involved.
+    """
+    repo = SqlAlchemyAskConversationRepository(session)
+    message_count = conversation.message_count
+    try:
+        user = await SqlAlchemyPreferenceMemoryRepository(session).lock_user(user_id, nowait=True)
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "55P03":
+            raise conflict("Account data is being updated. Please try again.") from exc
+        raise
+    if user.memory_context_reset_at is not None and user.memory_context_reset_at > turn_started_at:
+        raise conflict("Account context changed. Please try again.")
+    conversation = await StylingService(session, user_id).lock_conversation(conversation.id, observed_revision)
+    if conversation.message_count != message_count:
+        raise conflict("The conversation changed. Please try again.")
+    user_settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
+    effective_locale = resolve_locale(locale, user_settings.locale if user_settings is not None else None)
+    english = lang_subtag(effective_locale) == "en"
+    colors = ("gray", "grey") if lookup.color == "gray" else (lookup.color,)
+    matches = select(WardrobeItem).where(
+        WardrobeItem.user_id == user_id, WardrobeItem.deleted_at.is_(None),
+        func.lower(WardrobeItem.category) == lookup.category,
+        func.lower(WardrobeItem.color_main).in_(colors),
+        func.lower(WardrobeItem.material) == lookup.material,
+    )
+    wearable = list(await session.scalars(matches.where(
+        WardrobeItem.status == "wearable", WardrobeItem.fit_status != "no_longer_fits",
+    ).order_by(WardrobeItem.id).limit(12).with_for_update(read=True).execution_options(populate_existing=True)))
+    label = lookup.label(english=english)
+    if wearable:
+        answer_text = (
+            f"Yes, I found wearable pieces recorded as {label}. Here are the matching items."
+            if english else f"有，衣橱里找到了标记为{label}的可穿单品，下面是匹配结果。"
+        )
+    elif await session.scalar(matches.with_only_columns(WardrobeItem.id).limit(1)) is not None:
+        answer_text = (
+            f"There are records matching {label}, but none are currently marked as wearable and not outgrown."
+            if english else f"衣橱里有符合{label}的记录，不过当前没有符合可穿状态的匹配单品。"
+        )
+    else:
+        answer_text = (
+            f"I didn't find a record matching {label}. An unlabelled piece could still match."
+            if english else f"目前衣橱记录里没找到{label}，也可能有衣物还没标好颜色或材质。"
+        )
+    item_refs = [str(item.id) for item in wearable]
+    has_wardrobe = bool(item_refs) or bool(await session.scalar(select(WardrobeItem.id).where(
+        WardrobeItem.user_id == user_id, WardrobeItem.deleted_at.is_(None),
+    ).limit(1)))
+    await report_ask_process("aidrobe.ask_evidence", {
+        "stage": "wardrobe_search", "count": len(item_refs),
+        "filters": ["category", "color", "fit"], "category": lookup.category,
+    })
+    context: dict[str, Any] = {
+        "conversation": {
+            "conversation_id": str(conversation.id), "deltas": {"reasoning": None, "applied_constraints": []},
+        },
+        "response_locale": effective_locale, "has_wardrobe_context": has_wardrobe,
+        "failure_reason": None, "answer_feedback_scope": "response_quality",
+        "answer_kind": "wardrobe_lookup", "lookup_filters": asdict(lookup),
+    }
+    ask_row = await SqlAlchemyAskRepository(session).create(
+        user_id=user_id, question=question, answer=answer_text, item_refs=item_refs, context=context, tokens_used=0,
+    )
+    ask_row.client_request_id = request_id
+    ask_row.request_fingerprint = request_hash
+    session.add(AsyncJob(
+        job_type=_JOB_TYPE, idempotency_key=f"{_JOB_TYPE}:{ask_row.id}",
+        user_id=user_id, target_id=ask_row.id, status="succeeded", attempts=1, cost_tokens=0,
+    ))
+    for role, content in (("user", question), ("assistant", answer_text)):
+        await repo.append_message(
+            conversation=conversation, role=role, content=content, ask_session_id=ask_row.id,
+            created_at=turn_started_at, message_metadata={"item_refs": item_refs} if role == "assistant" else None,
+        )
+    await session.flush()
+    return AskResult(
+        ask_session_id=ask_row.id, conversation_id=conversation.id, answer=answer_text,
+        item_refs=item_refs, has_wardrobe_context=has_wardrobe, tokens_used=0,
+        deltas=ConversationDeltas(reasoning=None, applied_constraints=[]), effective_locale=effective_locale,
+    )
+
+
 async def _answer_trip_turn(
     session: AsyncSession, user_id: uuid.UUID, conversation: AskConversation, *,
     question: str, locale: str | None, weather: WeatherPort | None,
@@ -1254,6 +1347,15 @@ async def answer_question(
         and settings.ENABLE_ASK_CONVERSATIONS and settings.ENABLE_DESIGNER_SESSIONS
         and not design_requested and not materials and not inspiration_only and focused_item_id is None
     )
+    if unified_implicit and policy is not None and policy.policy_version == GROUNDED_LOOKUP_POLICY_VERSION:
+        lookup = parse_exact_wardrobe_lookup(question)
+        if lookup is not None:
+            assert request_id is not None
+            return await _answer_exact_wardrobe_turn(
+                session, user_id, conversation, lookup=lookup, question=question, locale=locale,
+                request_id=request_id, request_hash=request_hash, observed_revision=observed_revision,
+                turn_started_at=turn_started_at,
+            )
     if (
         companion and settings.ENABLE_DESIGNER_SESSIONS and settings.ENABLE_ASK_CONVERSATIONS
         and settings.ENABLE_PACKING_LIST and settings.ENABLE_PACKING_PLANNER
@@ -1271,7 +1373,7 @@ async def answer_question(
     current_brief = styling_service.brief(conversation, current_styling)
     compact = unified_implicit and policy is not None and policy.policy_version in COMPACT_ASK_POLICY_VERSIONS
     read_only = compact and explicit_no_design_mutation(question)
-    efficient = compact and policy is not None and policy.policy_version == EFFICIENT_ASK_POLICY_VERSION
+    efficient = compact and policy is not None and policy.policy_version in EFFICIENT_ASK_POLICY_VERSIONS
     conversation_only = efficient and read_only and explicit_conversation_only(question)
     optional_design = unified_implicit and not read_only and not explicit_single_piece_request(question)
     if not unified_implicit:
