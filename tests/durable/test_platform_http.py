@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -29,6 +29,8 @@ from app.infrastructure.durable.ledger import (
 from app.infrastructure.durable.observations import ObservationActivities
 from app.infrastructure.durable.region import transfer_quiescent_thread
 from app.infrastructure.durable.run_reconciliation import Execution, reconcile
+from app.infrastructure.persistence.repositories.user_repo import SqlAlchemyUserRepository
+from app.infrastructure.security.jwt.tokens import JwtTokenService
 from app.main import create_app
 from app.presentation.api import durable
 
@@ -122,6 +124,69 @@ async def test_admission_replay_and_owner_isolation(platform):
         assert count == 2
         await erase_durable_data(db, owner)
     assert (await client.get(base)).status_code == 404
+
+
+async def test_production_runtime_opt_in_preserves_existing_admissions_and_reads(platform, monkeypatch):
+    client, owner, factory = platform
+    settings = get_settings()
+    thread = "production-rollout"
+    base = f"/platform/v1/threads/{thread}"
+    caps = "/platform/v1/products/aidrobe/capabilities"
+    assert (await client.post("/platform/v1/threads", json={"thread_id": thread})).status_code == 201
+    tokens = JwtTokenService(settings)
+    async with factory.begin() as db:
+        session = await SqlAlchemyUserRepository(db).create_session(
+            owner, tokens.hash_token(str(uuid4())), datetime.now(UTC) + timedelta(days=1),
+        )
+        access = tokens.create_access_token(owner, session.id)
+    monkeypatch.setattr(settings, "APP_ENV", "prod")
+    monkeypatch.setattr(settings, "LLM_ROUTING_MODE", "static")
+    monkeypatch.setattr(settings, "QWEN_API_KEY", None)
+    monkeypatch.setattr(settings, "ENABLE_DURABLE_RUNTIME", False)
+    assert (await client.get(caps)).status_code == 401  # Development shortcut must not work.
+    auth = {"Authorization": f"Bearer {access}"}
+    assert (await client.get(caps, headers=auth)).json()["capabilities"] == []
+    assert (await client.get("/platform/v1/tools", headers=auth)).json()["tools"] == []
+    payload = request_for(thread, "first")
+    headers = {**auth, "Idempotency-Key": "first"}
+    denied = await client.post(base + "/runs", json=payload, headers=headers)
+    assert denied.status_code == 503 and denied.json()["code"] == "adapter_disabled"
+    observed = {"input": {"threadId": thread, "runId": "observe", "messages": []},
+                "execution": {"observe": {"kind": "import", "resource_id": str(uuid4())}}}
+    assert (await client.post(base + "/runs", json=observed,
+                              headers={**auth, "Idempotency-Key": "observe"})).status_code == 503
+    standard = await client.post("/agui/v1/agent", json=payload["input"], headers=auth)
+    assert standard.status_code == 503
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        assert await db.scalar(text("SELECT count(*) FROM agent_runs WHERE tenant_id=:o"), {"o": owner}) == 0
+        assert await db.scalar(text("SELECT count(*) FROM agent_command_outbox WHERE tenant_id=:o"),
+                               {"o": owner}) == 0
+
+    monkeypatch.setattr(settings, "ENABLE_DURABLE_RUNTIME", True)
+    assert "aidrobe.ask" not in (await client.get(caps, headers=auth)).json()["capabilities"]
+    assert (await client.post(base + "/runs", json=payload, headers=headers)).status_code == 503
+    monkeypatch.setattr(settings, "QWEN_API_KEY", "test-provider-key")
+    assert "aidrobe.ask" in (await client.get(caps, headers=auth)).json()["capabilities"]
+    assert "observe.import" in (await client.get(caps, headers=auth)).json()["capabilities"]
+    accepted = await client.post(base + "/runs", json=payload, headers=headers)
+    assert accepted.status_code == 202
+
+    monkeypatch.setattr(settings, "ENABLE_DURABLE_RUNTIME", False)
+    assert (await client.get(caps, headers=auth)).json()["capabilities"] == []
+    retry = await client.post(base + "/runs", json=payload, headers=headers)
+    assert retry.status_code == 202 and retry.json() == accepted.json()
+    assert (await client.post(base + "/runs", json=request_for(thread, "second"),
+                              headers={**auth, "Idempotency-Key": "second"})).status_code == 503
+    assert (await client.get("/platform/v1/runs/first", headers=auth)).status_code == 200
+    assert (await client.get(base + "/snapshot", headers=auth)).status_code == 200
+    assert (await client.post(base + "/replay", json={"after_seq": "0"}, headers=auth)).status_code == 200
+    assert (await client.post("/platform/v1/runs/first/cancel", headers=auth)).status_code == 202
+    async with factory.begin() as db:
+        await set_tenant(db, owner)
+        assert await db.scalar(text("SELECT count(*) FROM agent_runs WHERE tenant_id=:o"), {"o": owner}) == 1
+        assert await db.scalar(text("SELECT count(*) FROM agent_command_outbox WHERE tenant_id=:o"),
+                               {"o": owner}) == 2
 
 
 async def test_material_history_and_revocation_are_owner_scoped_and_do_not_start_runs(platform, monkeypatch):

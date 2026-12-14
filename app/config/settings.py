@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     DATABASE_URL: str = "postgresql+asyncpg://aidrobe:aidrobe@localhost:5432/aidrobe"
+    # Legacy Ask enablement must not silently activate the new execution
+    # stack in production. Explicitly opt in after the workers are ready.
+    ENABLE_DURABLE_RUNTIME: bool = False
     DURABLE_REGION: str = "local"
     DURABLE_NARRATIVE_MAX_STREAMS: int = Field(default=8, ge=1)
     DURABLE_NARRATIVE_WINDOW_MS: int = Field(default=50, ge=50, le=100)

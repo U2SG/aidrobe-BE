@@ -271,6 +271,7 @@ async def admit(
     db: AsyncSession, owner: UUID, thread: str, run_input: dict[str, Any], conditions: list[dict[str, Any]],
     key: str, *, register_thread: bool = False, enabled: bool = True, watch: dict[str, Any] | None = None,
     thread_generation: str | None = None, if_match_revision: int | None = None,
+    runtime_enabled: bool = True,
 ) -> dict[str, Any]:
     run = str(run_input["runId"])
     if thread != run_input["threadId"]:
@@ -316,6 +317,10 @@ async def admit(
         if old["request_fingerprint"] != digest:
             raise Refusal(409, "idempotency_conflict", "This key identifies a different request")
         return acceptance(thread, old["run_id"], old["start_seq_id"])
+    # The rollout switch is evaluated only for new admissions. A lost 202
+    # response must still be recoverable after the operator closes admission.
+    if not runtime_enabled:
+        raise Refusal(503, "adapter_disabled", "Durable execution is not enabled")
     if not enabled and watch is None:
         raise Refusal(503, "adapter_disabled", "Aidrobe Ask is unavailable")
     props = run_input.get("forwardedProps")

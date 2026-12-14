@@ -36,6 +36,7 @@ from app.application.durable.control import (
     run_request,
     validate_body,
 )
+from app.application.durable.execution_policy import choose_ask_execution_policy
 from app.application.durable.protocol import (
     DURABLE_PROTO,
     SCHEMA_DIGEST,
@@ -161,6 +162,7 @@ async def create_run(thread_id: str, request: Request, owner: Owner) -> dict[str
                 request.headers.get("idempotency-key", ""), enabled=ask_available(),
                 watch=payload.get("execution", {}).get("observe"), if_match_revision=revision,
                 thread_generation=request.headers.get("x-durable-thread-generation"),
+                runtime_enabled=runtime_admission_enabled(),
             )
 
 
@@ -307,7 +309,8 @@ async def standard_agent(request: Request, owner: Owner) -> StreamingResponse:
     media = negotiate_standard(request.headers.get("accept"))
     async with AsyncSessionLocal.begin() as db:
         accepted = await control.admit(db, owner, thread, run_input, conditions,
-                                       new_id(), register_thread=True, enabled=ask_available())
+                                       new_id(), register_thread=True, enabled=ask_available(),
+                                       runtime_enabled=runtime_admission_enabled())
         row = await control.thread_record(db, owner, thread)
     return response(request, owner, thread, int(accepted["accepted_seq_id"]) - 1, media, row["thread_generation"], run)
 
@@ -428,9 +431,18 @@ async def get_interrupt(interrupt_id: str, owner: Owner) -> dict[str, Any]:
         return dict(row)
 
 
+def runtime_admission_enabled() -> bool:
+    settings = get_settings()
+    return settings.APP_ENV != "prod" or settings.ENABLE_DURABLE_RUNTIME
+
+
 def ask_available() -> bool:
     settings = get_settings()
-    return settings.ENABLE_ASK_AIDROBE and settings.LLM_PROVIDER != "none"
+    if not runtime_admission_enabled() or not settings.ENABLE_ASK_AIDROBE or settings.LLM_PROVIDER == "none":
+        return False
+    # Production capability discovery must also have a configured usable
+    # provider route. This is configuration validation, not a health probe.
+    return settings.APP_ENV != "prod" or choose_ask_execution_policy("", [], settings) is not None
 
 
 @router.get("/platform/v1/tools")
@@ -536,10 +548,10 @@ async def capabilities(code: str, owner: Owner) -> dict[str, Any]:
         raise Refusal(404, "product_unavailable", "Product unavailable")
     return {"product_code": code, "protocol_version": "1.0", "delivery_profile": "durable/1",
             "schema_digest": SCHEMA_DIGEST, "bindings": [SSE, STANDARD_PROTO, DURABLE_PROTO],
-            "capabilities": ["observe.import", "observe.tryon"] + (
-                # Reader support is independent from the new-write rollout.
-                # The stream capability is advertised only when new runs write
-                # canonical spans; the reader capability remains for history.
+            "capabilities": (["observe.import", "observe.tryon"] if runtime_admission_enabled() else []) + (
+                # With admission open, the reader is independent of the
+                # canonical stream-write flag. Closing production admission
+                # withdraws client-facing Ask capabilities, not read routes.
                 ["aidrobe.ask", "ui.focus_garment_slot", READER_CAPABILITY, ASK_HISTORY_BINDING_CAPABILITY] + (
                     [CAPABILITY] if get_settings().DURABLE_CANONICAL_ANSWER_STREAM_ENABLED else []
                 ) + (
