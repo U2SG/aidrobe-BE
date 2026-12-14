@@ -12,6 +12,7 @@ from app.application.ask.material_scope import deferred_material_prompt
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
+    ASK_TRIP_POLICY_VERSION,
     DESIGNER_CANDIDATE_POLICY_VERSION,
     DESIGNER_CONTEXT_POLICY_VERSION,
     DESIGNER_SCHEDULER_POLICY_VERSION,
@@ -182,6 +183,28 @@ async def test_default_budget_reserves_a_round_for_design_validation(monkeypatch
     assert _offered_names(seen[1]) == {tool.name for tool in DESIGN_TOOLS}
     assert _offered_names(seen[3]) == {"validate_outfit"}
     assert len(answer.tool_trace) == 4 and answer.failure_reason is None
+
+
+async def test_new_ordinary_ask_accounts_for_repeated_prompt_cost(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+    first = _reply(calls=[_call("search_wardrobe", {})], tokens=8000)
+    first["usage"].update(prompt_tokens=7900, completion_tokens=100)
+    _route(monkeypatch, [first], seen)
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
+        # The next full input costs more than the remaining budget. Do not pay
+        # another round merely because the tool loop still has rounds left.
+        return ToolResult({"items": ["candidate evidence " * 400]}, name)
+
+    policy = AskExecutionPolicy(
+        provider="qwen", model="qwen3.8-flash", route_mode="static", route_reason="static_provider",
+        complexity_score=0, max_rounds=5, max_total_tokens=16000,
+        max_output_tokens_per_round=2048, timeout_seconds=30, policy_version=ASK_TRIP_POLICY_VERSION,
+    )
+    with ask_execution_policy(policy):
+        result = await _llm().ask_with_tools("wardrobe facts " * 100, "What should I wear?", [SEARCH], execute)
+    assert len(seen) == 1
+    assert result.failure_reason == "budget_exhausted" and result.tokens_used == 8000
 
 
 async def test_reference_contents_only_reach_provider_after_designer_setup(monkeypatch) -> None:

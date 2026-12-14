@@ -18,6 +18,7 @@ import httpx
 from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
+    ASK_TRIP_POLICY_VERSION,
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -363,6 +364,9 @@ async def run_ask_tool_loop(
     weather_required = False
     weather_attempted = False
     weather_satisfied = False
+    measured_budget = scheduled_design or (
+        execution_policy is not None and execution_policy.policy_version == ASK_TRIP_POLICY_VERSION
+    )
     input_budget = _ObservedInputBudget()
     candidate_probe_ready = False
     candidate_probe_sampled = False
@@ -480,7 +484,7 @@ async def run_ask_tool_loop(
                                 text="", tokens_used=tokens, used=used, rounds=row_index + 1,
                                 tool_trace=trace, failure_reason="design_setup_rejected",
                             )
-                        if scheduled_design:
+                        if measured_budget:
                             messages[0] = {"role": "system", "content": effective_prompt()}
                             input_budget.observe(
                                 max(0, int(checkpoint.get("prompt_tokens") or 0)),
@@ -506,7 +510,7 @@ async def run_ask_tool_loop(
                             or any(not isinstance(name, str) for name in offered_tools)):
                         raise ToolReplayUnsafe("checkpointed offered-tool set is invalid")
                     offered_names = set(offered_tools)
-                    if scheduled_design:
+                    if measured_budget:
                         messages[0] = {"role": "system", "content": effective_prompt()}
                         input_budget.observe(
                             max(0, int(checkpoint.get("prompt_tokens") or 0)),
@@ -805,17 +809,17 @@ async def run_ask_tool_loop(
                     probe_check_offered = True
                 if candidate_probe_sampled and not final and "search_wardrobe" in offered_names:
                     sampled_exploration_offered = True
-                logical_input_size = input_budget.size(messages, offered) if scheduled_design else 0
-                estimated_input = input_budget.estimate(logical_input_size) if scheduled_design else 0
+                logical_input_size = input_budget.size(messages, offered) if measured_budget else 0
+                estimated_input = input_budget.estimate(logical_input_size) if measured_budget else 0
                 output_allowance = min(max_output_tokens, remaining_tokens - estimated_input)
                 if scheduled_design and not final and required_tool is not None:
                     output_allowance = min(output_allowance, 512 if required_tool == verification_tool else 1024)
-                if remaining_tokens <= 0 or (scheduled_design and output_allowance < 128):
+                if remaining_tokens <= 0 or (measured_budget and output_allowance < 128):
                     # Do not issue an obviously unaffordable paid request.
                     # A forecast is approximate; report budget exhaustion, not
                     # a fabricated answer or an unverified outfit.
                     return ToolAskAnswer(
-                        text="", tokens_used=tokens, used=used, rounds=rounds - int(scheduled_design),
+                        text="", tokens_used=tokens, used=used, rounds=rounds - int(measured_budget),
                         tool_trace=trace,
                         failure_reason="weather_context_unavailable" if weather_required and not weather_satisfied
                         else "budget_exhausted",
@@ -857,7 +861,7 @@ async def run_ask_tool_loop(
                 response.raise_for_status()
                 raw_data = response.json()
                 usage_total, usage_prompt, usage_completion = _extract_usage(raw_data)
-                if scheduled_design:
+                if measured_budget:
                     input_budget.observe(usage_prompt, logical_input_size)
                 response_id = raw_data.get("id")
                 response_model = raw_data.get("model")

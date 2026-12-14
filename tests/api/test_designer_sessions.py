@@ -1179,3 +1179,37 @@ async def test_designer_memory_deletion_removes_stale_outcomes_and_requires_fres
                 assert current[0].evidence_count == 3
                 assert current[0].evidence_at is not None
                 assert current[0].evidence_at > cleared_user.memory_cleared_at
+
+async def test_failure_rating_does_not_reject_the_previous_verified_outfit(db_session, monkeypatch):
+    from app.infrastructure.persistence.models.ask_session import AskSession
+
+    app, owner, _, _, settings = await _setup(db_session, monkeypatch)
+    settings.ENABLE_FEEDBACK_LEARNING = True
+    monkeypatch.setattr(feedback_learning_service, "get_settings", lambda: settings)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers={"X-User-Id": str(owner)},
+    ) as client:
+        design = await client.post("/v1/ask", json={
+            "question": "设计一套通勤搭配", "design_mode": True, "request_id": str(uuid.uuid4()),
+        })
+        assert design.status_code == 200, design.text
+        answer = design.json()
+        assert answer["styling"] is not None
+        saved = await db_session.get(AskSession, uuid.UUID(answer["ask_session_id"]))
+        assert saved is not None
+        # A later unsuccessful response can still reference the last saved
+        # styling revision; that must not turn a service failure into dislike.
+        saved.context = {**(saved.context or {}), "failure_reason": "budget_exhausted"}
+        await db_session.flush()
+        feedback = await client.post(f"/v1/ask/{saved.id}/feedback", json={
+            "feedback_type": "dislike", "reason_tags": ["too_formal"],
+        })
+        assert feedback.status_code == 200
+    event = await db_session.scalar(select(RecommendationEvent).where(
+        RecommendationEvent.user_id == owner, RecommendationEvent.source == "ask_feedback",
+    ))
+    assert event is not None and event.outfit_id is None
+    assert event.event_metadata["feedback_scope"] == "response_quality"
+    assert event.event_metadata["item_ids"] == []
+    assert "designer_outcome" not in event.event_metadata
+    assert await SqlAlchemyPreferenceMemoryRepository(db_session).list_live(owner) == []

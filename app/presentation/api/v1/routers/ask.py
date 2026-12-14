@@ -559,6 +559,13 @@ async def ask_feedback(
                     AskStylingRevision.user_id == current_user.id,
                     AskStylingRevision.conversation_id == assistant_message.conversation_id,
                 ))
+    response_quality = (
+        bool(ctx.get("failure_reason")) or ctx.get("answer_feedback_scope") == "response_quality"
+    )
+    if response_quality:
+        styling_revision = None
+        item_refs = []
+        focused_item_id = None
     designer_item_ids: list[uuid.UUID] = []
     item_traits: list[dict[str, Any]] = []
     if styling_revision is not None:
@@ -581,6 +588,7 @@ async def ask_feedback(
         "focused_item_id": focused_item_id,
         "reason_tags": payload.reason_tags,
         "conversation_id": conversation_id,
+        **({"feedback_scope": "response_quality"} if response_quality else {}),
     }
     if styling_revision is not None:
         designer_outcome = {

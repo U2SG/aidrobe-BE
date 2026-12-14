@@ -365,7 +365,11 @@ def derive_learning_signals(
     Its evidence count and last observation are retained for bounded confidence/expiry;
     modified categories are flexibility cues, not negative preferences.
     """
-    event_list = list(events)
+    event_list = [
+        event for event in events
+        if not (isinstance(event.event_metadata, Mapping)
+                and event.event_metadata.get("feedback_scope") == "response_quality")
+    ]
     cutoff = now - timedelta(days=suppression_days)
     signal_counts: Counter[str] = Counter()
     evidence_times: dict[str, datetime] = {}

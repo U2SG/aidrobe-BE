@@ -475,3 +475,14 @@ def test_designer_learning_tracks_distinct_evidence_and_confidence() -> None:
         row for row in decayed.weak_preferences
         if row.preference_type == "style" and row.preference_value == "minimal"
     ).confidence == 0.3
+
+
+def test_response_quality_ratings_never_become_wardrobe_preferences():
+    events = [
+        _Event("disliked", {"feedback_scope": "response_quality",
+                            "item_ids": ["a", "b"], "reason_tags": ["too_formal", "too_cold"]}, _NOW)
+        for _ in range(4)
+    ]
+    signals = derive_learning_signals(events, now=_NOW)
+    assert signals.suppressed_signatures == [] and signals.weak_preferences == []
+    assert signals.formality_bias == 0 and signals.thermal_offset_c == 0

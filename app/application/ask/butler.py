@@ -32,7 +32,7 @@ from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import ToolResult, ToolSpec
 from app.application.ports.llm_context import (
     DESCRIPTION_POLICY_VERSIONS,
-    DESIGNER_DATE_POLICY_VERSION,
+    DESIGNER_DATE_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
@@ -1492,7 +1492,7 @@ class AskButler:
             self.selected_description = describe_climate_outfit(
                 items, locale=self.lang, weather_checked=weather is not None,
                 occasion=approval.args.occasion, comparison=self.selected_comparison,
-                target_date=approval.target if policy.policy_version == DESIGNER_DATE_POLICY_VERSION else None,
+                target_date=approval.target if policy.policy_version in DESIGNER_DATE_POLICY_VERSIONS else None,
             )
             await report_ask_process(EVIDENCE_ACTIVITY, {
                 "stage": "outfit_limits", "weather_checked": weather is not None,

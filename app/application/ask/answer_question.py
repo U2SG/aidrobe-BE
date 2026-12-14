@@ -56,6 +56,7 @@ from app.application.ask.purchase_context import (
     validate_purchase_continuation,
 )
 from app.application.ask.styling import StylingRevisionConflict, StylingService, conflict, fingerprint, lock_request
+from app.application.ask.trip_request import companion_trip_voice, is_trip_continuation, parse_trip_request
 from app.application.ask.wardrobe_context import (
     WardrobeContext,
     build_wardrobe_context,
@@ -64,17 +65,19 @@ from app.application.ask.wardrobe_context import (
 )
 from app.application.cost_guard import assert_within_quota
 from app.application.llm_prompts.assemble import assemble_system_prompt
-from app.application.llm_prompts.persona import stylist_persona
+from app.application.llm_prompts.persona import ask_companion_voice, stylist_persona
 from app.application.llm_prompts.preference_memory import render_preferences
 from app.application.llm_prompts.reasoning_policy import reasoning_policy
 from app.application.llm_prompts.response_contracts import ask_butler_contract, ask_structured_contract
 from app.application.llm_prompts.self_critique import negative_preference_violations
 from app.application.outfits.wear_feedback import wear_feedback_details
+from app.application.packing.generate import GeneratePackingList, load_conversation_packing_list
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
+    ASK_TRIP_POLICY_VERSION,
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
-    DESIGNER_DATE_POLICY_VERSION,
+    DESIGNER_DATE_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
 )
@@ -100,16 +103,18 @@ from app.common.exceptions import FriendlyException
 from app.common.item_labels import localized_item_name
 from app.common.local_time import local_datetime
 from app.common.locale import lang_subtag, resolve_locale
-from app.common.season import current_season
+from app.common.season import current_season, in_season, season_tags_of
 from app.config.settings import get_settings
 from app.infrastructure.llm.sanitizer import hash_user_token, sanitize_for_llm, sanitize_llm_text
 from app.infrastructure.persistence.models.ask_conversation import (
+    AskConversation,
     AskConversationState,
     AskMessage,
     AskStylingRevision,
 )
 from app.infrastructure.persistence.models.ask_session import AskSession
 from app.infrastructure.persistence.models.async_job import AsyncJob
+from app.infrastructure.persistence.models.packing_list import PackingList
 from app.infrastructure.persistence.models.purchase_decision import WardrobeDecision
 from app.infrastructure.persistence.models.recommendation import DailyRecommendation
 from app.infrastructure.persistence.models.user import User, UserSettings
@@ -118,6 +123,7 @@ from app.infrastructure.persistence.repositories.ask_conversation_repo import (
     SqlAlchemyAskConversationRepository,
 )
 from app.infrastructure.persistence.repositories.ask_repo import SqlAlchemyAskRepository
+from app.infrastructure.persistence.repositories.packing_list_repo import SqlAlchemyPackingListRepository
 from app.infrastructure.persistence.repositories.preference_memory_repo import (
     SqlAlchemyPreferenceMemoryRepository,
 )
@@ -194,8 +200,21 @@ _BARE_ORDINAL_RE = re.compile(
 
 
 def _butler_failure_copy(
-    locale: str, *, conditions_saved: bool, failure_reason: str | None = None,
+    locale: str, *, conditions_saved: bool, failure_reason: str | None = None, companion: bool = False,
 ) -> str:
+    if companion and failure_reason != "weather_context_unavailable":
+        if locale == "en":
+            return (
+                "I didn't finish checking the pieces this time. I understand what you asked for, "
+                "so you don't need to explain the occasion again. I'd rather not give you an unchecked outfit."
+            )
+        return "我刚才没把这套衣服搭完整，先不拿没检查好的衣服来凑数。你说过的要求我会接着用，不用再讲一遍。"
+    if companion and failure_reason == "weather_context_unavailable":
+        return (
+            "I can help with the clothes, but I couldn't get the weather for the date you asked about. "
+            "I'd rather leave that part open than guess."
+            if locale == "en" else "衣服我可以帮你挑，但你指定那天的天气我还没查到。我不想拿别的日期来糊弄你，先把天气这项留待确认。"
+        )
     if failure_reason == "weather_context_unavailable":
         if locale == "en":
             return (
@@ -873,6 +892,197 @@ async def _replay_ask(service: StylingService, saved: AskSession) -> AskResult:
     )
 
 
+async def _answer_trip_turn(
+    session: AsyncSession, user_id: uuid.UUID, conversation: AskConversation, *,
+    question: str, locale: str | None, weather: WeatherPort | None,
+    request_id: uuid.UUID | None, request_hash: str, observed_revision: int,
+    turn_started_at: datetime, request_created_at: datetime | None,
+    durable_commit: bool,
+) -> AskResult | None:
+    """Answer explicit multi-day packing before any provider dispatch.
+
+    The prepared draft is attached under the usual User -> conversation
+    fence. Never attach a historical single outfit to a new travel request.
+    """
+    settings = get_settings()
+    repo = SqlAlchemyAskConversationRepository(session)
+    user_settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
+    effective_locale = resolve_locale(locale, user_settings.locale if user_settings else None)
+    timezone = user_settings.timezone if user_settings else None
+    today = local_datetime(turn_started_at, timezone, settings.DEFAULT_TIMEZONE).date()
+    admission_day = local_datetime(request_created_at or turn_started_at, timezone, settings.DEFAULT_TIMEZONE).date()
+    reset_at = await session.scalar(select(User.memory_context_reset_at).where(User.id == user_id))
+    previous = None
+    previous_day = None
+    if settings.ENABLE_ASK_CONVERSATIONS and is_trip_continuation(question):
+        messages = await repo.list_messages(user_id, conversation.id, limit=6, after=reset_at, latest=True)
+        # Walk only consecutive completed turns and skip short continuations.
+        # An intervening substantive topic or incomplete pair stops inheritance.
+        for index in range(len(messages) - 1, 0, -2):
+            user_message, assistant_message = messages[index - 1:index + 1]
+            if (
+                user_message.role != "user" or assistant_message.role != "assistant"
+                or user_message.ask_session_id is None
+                or user_message.ask_session_id != assistant_message.ask_session_id
+            ):
+                break
+            if not is_trip_continuation(user_message.content):
+                previous = user_message.content
+                previous_day = local_datetime(user_message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
+                break
+    trip = parse_trip_request(question, admission_day, previous, previous_day)
+    message_count = conversation.message_count
+    # A new explicit itinerary wins over a generic "what to pack" read.
+    saved_answer = (
+        await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
+        if trip is None else None
+    )
+    if trip is None and saved_answer is None:
+        return None
+    packing_repo = SqlAlchemyPackingListRepository(session)
+    draft: PackingList | None = None
+    intent: TripIntent | None = None
+    has_wardrobe = bool(await session.scalar(select(WardrobeItem.id).where(
+        WardrobeItem.user_id == user_id, WardrobeItem.deleted_at.is_(None),
+    ).limit(1)))
+    english = lang_subtag(effective_locale) == "en"
+    if saved_answer is not None:
+        answer_text = saved_answer
+    elif trip is not None:
+        existing = await load_conversation_packing_list(session, user_id, conversation.id)
+        if (
+            not trip.needs_clarification and existing is not None
+            and existing.destination == trip.destination and existing.days == trip.days
+            and existing.departure_date == trip.departure and existing.scenes == [trip.scene]
+            and (trip.departure is None or trip.departure >= today)
+        ):
+            answer_text = await read_saved_packing_answer(
+                session, user_id, conversation.id, "read saved packing list", effective_locale,
+            ) or ("Your existing packing list is below." if english else "原来的行李清单就在下面。")
+        elif trip.needs_clarification or trip.days is None or trip.destination is None or (
+            trip.departure is None or trip.departure < today
+        ):
+            # Ask just for genuinely missing/conflicting fields; retain known duration.
+            intent = TripIntent(is_trip=True, duration_days=trip.days)
+            if trip.needs_clarification or (trip.departure is not None and trip.departure < today):
+                answer_text = (
+                    "I've got the trip in mind. Let's confirm the itinerary and special requirements "
+                    "in the packing form."
+                    if english else "旅行的事我记着呢，有些行程或穿衣要求还需要确认，先在清单里核对一下就好。"
+                )
+            elif trip.days is None:
+                answer_text = (
+                    "Sounds like a trip worth packing for! How many days should I plan?"
+                    if english else "好呀，咱们先把行李安排好。你大概去几天？"
+                )
+            elif trip.destination is None:
+                answer_text = (
+                    f"I'll plan for {trip.days} days. Where are you heading?"
+                    if english else f"{trip.days}天的行李我来安排，你这趟是去哪里？"
+                )
+            else:
+                answer_text = (
+                    f"I've got {trip.destination} and {trip.days} days. When are you leaving?"
+                    if english else f"{trip.destination}、{trip.days}天，我记下了。你打算什么时候出发？"
+                )
+        else:
+            # The old planner is not a model tool. No provider tokens, no
+            # single-outfit verification loop, no invented substitute forecast.
+            draft = await GeneratePackingList(packing_repo, weather).execute(
+                user_id, trip.destination, trip.days, [trip.scene], None, trip.departure,
+                effective_locale, prepare_only=True,
+            )
+            plan = draft.plan_json or {}
+            selected = plan.get("packing_items") or []
+            daily = plan.get("daily_outfits") or []
+            missing = plan.get("missing_items") or []
+            categories = {item.get("category") for item in missing if isinstance(item, dict)}
+            answer_text = companion_trip_voice(
+                effective_locale, trip, pieces=len(selected), planned_days=len(daily),
+                missing_shoes="shoes" in categories,
+                missing_outerwear="outerwear" in categories,
+                weather_summary=plan.get("weather_summary"),
+            )
+    else:
+        raise AssertionError("Trip routing has no request or saved answer")
+
+    try:
+        locked_user = await SqlAlchemyPreferenceMemoryRepository(session).lock_user(user_id, nowait=durable_commit)
+    except DBAPIError as exc:
+        if durable_commit and getattr(exc.orig, "sqlstate", None) == "55P03":
+            raise conflict("Account data is being updated. Please try again.") from exc
+        raise
+    if locked_user.memory_context_reset_at != reset_at or (
+        locked_user.memory_context_reset_at is not None and locked_user.memory_context_reset_at > turn_started_at
+    ):
+        raise conflict("The trip context changed while preparing the list. Please try again.")
+    conversation = await StylingService(session, user_id).lock_conversation(conversation.id, observed_revision)
+    if conversation.message_count != message_count:
+        raise conflict("The conversation changed while preparing the trip. Please try again.")
+    if draft is not None:
+        # Recheck selected IDs and relevant season facts after forecast I/O.
+        rows = cast(list[dict[str, Any]], draft.items or [])
+        item_ids = {uuid.UUID(str(row["item_id"])) for row in rows}
+        if item_ids:
+            owned = list(await session.scalars(select(WardrobeItem).where(
+                WardrobeItem.user_id == user_id, WardrobeItem.id.in_(item_ids),
+                WardrobeItem.deleted_at.is_(None), WardrobeItem.status == "wearable",
+                or_(WardrobeItem.fit_status.is_(None), WardrobeItem.fit_status != "no_longer_fits"),
+            ).with_for_update(read=True).execution_options(populate_existing=True)))
+            by_id = {item.id: item for item in owned}
+            if set(by_id) != item_ids or any(
+                draft.departure_date is not None and not in_season(
+                    season_tags_of(by_id[uuid.UUID(str(row["item_id"]))].season_tags),
+                    current_season(draft.departure_date + timedelta(days=int(row["day"]) - 1)),
+                )
+                for row in rows
+            ):
+                raise conflict("The wardrobe changed while packing. Please try again.")
+        draft.conversation_id = conversation.id
+        await packing_repo.add(draft)
+    context: dict[str, Any] = {
+        "conversation": {
+            "conversation_id": str(conversation.id), "deltas": {"reasoning": None, "applied_constraints": []},
+        },
+        "response_locale": effective_locale, "has_wardrobe_context": has_wardrobe,
+        "failure_reason": None, "answer_feedback_scope": "response_quality", "answer_kind": "packing",
+    }
+    if intent is not None:
+        context["trip_intent"] = {"is_trip": True, "duration_days": intent.duration_days}
+    if draft is not None:
+        context["packing_list_id"] = str(draft.id)
+        context["trip_date_assumed"] = bool(trip is not None and trip.date_assumed)
+    # Packing feedback is about the response; it must not reject a previous
+    # saved single outfit or turn an unfinished plan into a style preference.
+    answer_text = sanitize_generated_copy(
+        answer_text,
+        fallback=("Your packing draft is below. Check the missing pieces and dates."
+                  if english else "行李草稿在下面，出发日期和缺少的衣物还请确认。"),
+    )
+    ask_row = await SqlAlchemyAskRepository(session).create(
+        user_id=user_id, question=question, answer=answer_text, item_refs=[], context=context, tokens_used=0,
+    )
+    if request_id is not None:
+        ask_row.client_request_id = request_id
+        ask_row.request_fingerprint = request_hash
+    session.add(AsyncJob(
+        job_type=_JOB_TYPE, idempotency_key=f"{_JOB_TYPE}:{ask_row.id}",
+        user_id=user_id, target_id=ask_row.id, status="succeeded", attempts=1, cost_tokens=0,
+    ))
+    for role, content in (("user", question), ("assistant", answer_text)):
+        await repo.append_message(
+            conversation=conversation, role=role, content=content, ask_session_id=ask_row.id,
+            created_at=turn_started_at, message_metadata={"item_refs": []} if role == "assistant" else None,
+        )
+    await session.flush()
+    return AskResult(
+        ask_session_id=ask_row.id, conversation_id=conversation.id, answer=answer_text,
+        item_refs=[], has_wardrobe_context=has_wardrobe, tokens_used=0,
+        deltas=ConversationDeltas(reasoning=None, applied_constraints=[]),
+        effective_locale=effective_locale, trip_intent=intent,
+    )
+
+
 async def answer_question(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -988,6 +1198,20 @@ async def answer_question(
     observed_revision = conversation.styling_revision
     if durable_commit and expected_revision is not None and observed_revision != expected_revision:
         raise StylingRevisionConflict(conversation.id, observed_revision)
+    policy = current_ask_execution_policy()
+    companion = policy is not None and policy.policy_version == ASK_TRIP_POLICY_VERSION
+    if (
+        companion and settings.ENABLE_DESIGNER_SESSIONS and settings.ENABLE_ASK_CONVERSATIONS
+        and settings.ENABLE_PACKING_LIST and settings.ENABLE_PACKING_PLANNER
+        and not materials and not inspiration_only and not design_requested and focused_item_id is None
+    ):
+        packed = await _answer_trip_turn(
+            session, user_id, conversation, question=question, locale=locale, weather=weather,
+            request_id=request_id, request_hash=request_hash, observed_revision=observed_revision,
+            turn_started_at=turn_started_at, request_created_at=request_created_at, durable_commit=durable_commit,
+        )
+        if packed is not None:
+            return packed
     conversation_state = await conversation_repo.get_state(user_id, conversation.id)
     current_styling = await styling_service.current(conversation.id)
     current_brief = styling_service.brief(conversation, current_styling)
@@ -1018,14 +1242,13 @@ async def answer_question(
     local_today = local_datetime(
         turn_started_at, user_settings.timezone if user_settings is not None else None, settings.DEFAULT_TIMEZONE
     ).date()
-    policy = current_ask_execution_policy()
     packing_answer = (
         await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
         if designing and conversation_id is not None and settings.ENABLE_PACKING_LIST else None
     )
     date_policy = (
         designing and packing_answer is None and not inspiration_only
-        and policy is not None and policy.policy_version == DESIGNER_DATE_POLICY_VERSION
+        and policy is not None and policy.policy_version in DESIGNER_DATE_POLICY_VERSIONS
     )
     authoritative_date = None
     if date_policy:
@@ -1394,6 +1617,8 @@ async def answer_question(
         single_piece_only=butler is not None and butler.single_piece_only,
     )
     system_prompt += purchase_context.prompt()
+    if companion:
+        system_prompt += "\n" + ask_companion_voice(ctx.locale)
     wear_feedback_revisions: list[int] = []
     if designing and current_styling is not None and packing_answer is None:
         saved_feedback = await SqlAlchemyRecommendationRepository(session).list_design_wear_feedback(
@@ -1576,6 +1801,7 @@ async def answer_question(
                 answer = LlmAnswer(json.dumps({
                     "answer": _butler_failure_copy(
                         ctx.locale, conditions_saved=butler.brief_updated, failure_reason=failure_reason,
+                        companion=companion,
                     ),
                     "reply_kind": "general", "referenced_items": [],
                 }, ensure_ascii=False), 0)
@@ -1692,13 +1918,16 @@ async def answer_question(
         failure_reason = failure_reason or "unverified_outfit"
         answer_text = _butler_failure_copy(
             ctx.locale, conditions_saved=butler is not None and butler.brief_updated, failure_reason=failure_reason,
+            companion=companion,
         )
         item_refs = []
         parsed_deltas = ConversationDeltas(
             reasoning=None, applied_constraints=[], rejected_focused_item=focus_is_rejection
         )
         logger.info("ask.butler.reply_suppressed")
-    if failure_reason == "weather_context_unavailable":
+    if failure_reason == "weather_context_unavailable" or (companion and failure_reason is not None):
+        if companion:
+            focus_is_rejection = False
         stated_preferences = []
         parsed_deltas = ConversationDeltas(reasoning=None, applied_constraints=[])
         trip_intent = None
@@ -1817,6 +2046,7 @@ async def answer_question(
         "used": [{"tool": entry.tool, "summary": entry.summary} for entry in used_tools],
         "tool_trace": [asdict(entry) for entry in tool_trace],
         "failure_reason": failure_reason,
+        **({"answer_feedback_scope": "response_quality"} if failure_reason or packing_answer is not None else {}),
     }
     if materials:
         persisted_context["material_references"] = material_references(materials)

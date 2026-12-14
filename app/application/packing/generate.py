@@ -137,6 +137,7 @@ class GeneratePackingList:
         conversation_id: uuid.UUID | None = None,
         expected_revision: int | None = None,
         request_id: uuid.UUID | None = None,
+        prepare_only: bool = False,
     ) -> PackingList:
         if not 1 <= days <= 90:
             raise FriendlyException(
@@ -158,6 +159,8 @@ class GeneratePackingList:
         if conversation_id is None and (expected_revision is not None or request_id is not None):
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Provide a design conversation", 422)
 
+        if prepare_only and (conversation_id is not None or not get_settings().ENABLE_PACKING_PLANNER):
+            raise ValueError("Detached preparation is only for the standalone rule planner")
         request = None
         if request_id is not None:
             request = _PackingRequest(
@@ -196,6 +199,7 @@ class GeneratePackingList:
         if get_settings().ENABLE_PACKING_PLANNER:
             return await self._generate_with_planner(
                 user_id, destination, days, scenes, weather_hint, departure_date, candidates, locale, source, request,
+                prepare_only=prepare_only,
             )
 
         by_category: dict[str, list[WardrobeItem]] = {}
@@ -303,6 +307,8 @@ class GeneratePackingList:
         locale: str,
         source: _DesignSource | None,
         request: _PackingRequest | None,
+        *,
+        prepare_only: bool = False,
     ) -> PackingList:
         # Lazy import breaks the planner<->generate import cycle (planner imports
         # SCENE_CATEGORIES from this module at load time).
@@ -357,11 +363,31 @@ class GeneratePackingList:
             style_repository=SqlAlchemyStyleRepository(session),
             engine=RecommendationEngine(),
         )
-        disliked_colors = await gen._load_disliked_colors(user_id, settings)
+        disliked_colors = await gen._load_disliked_colors(
+            user_id, settings, scene="travel" if prepare_only else None,
+            target_date=departure_date if prepare_only else None,
+        )
         relationship_edges = await gen._load_relationship_edges(
             user_id, SqlAlchemyWardrobeRelationshipRepository(session), candidates, settings
         )
         style_profile = await gen._load_style_profile(user_id)
+        if prepare_only and settings.ENABLE_PREFERENCE_MEMORY:
+            from app.application.preferences.memory import read_preference_memory
+            from app.infrastructure.persistence.repositories.preference_memory_repo import (
+                SqlAlchemyPreferenceMemoryRepository,
+            )
+
+            memory = await read_preference_memory(
+                SqlAlchemyPreferenceMemoryRepository(session), user_id, scene="travel", target_date=departure_date,
+            )
+            weights = dict(style_profile.get("color_weights") or {})
+            known_colors = {item.color_main.casefold() for item in candidates if item.color_main}
+            for entry in memory["positive"]:
+                color = str(entry["value"]).casefold()
+                if entry["type"] == "color" and color in known_colors and color not in disliked_colors:
+                    weights[color] = max(0.0, weights.get(color, 0.0)) + 2.0 * float(entry["confidence"])
+            if weights:
+                style_profile = {**style_profile, "color_weights": weights}
         fit_profile = await gen._load_fit_profile(user_id)
 
         plan = await build_trip_plan(
@@ -409,7 +435,7 @@ class GeneratePackingList:
             plan_json=plan_json,
             status="draft",
         )
-        return await self.repository.add(packing_list)
+        return packing_list if prepare_only else await self.repository.add(packing_list)
 
 
 async def load_conversation_packing_list(
