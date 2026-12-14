@@ -6,6 +6,7 @@ from app.application.ask.outfit_description import (
     climate_description_needed,
     describe_climate_outfit,
     describe_verified_outfit,
+    render_verified_narration,
 )
 from app.common.enums import FitScene
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -118,3 +119,17 @@ def test_removing_a_layer_is_not_described_as_only_replacing_one_slot():
     )
     assert "只换" not in result and "外套" not in result
     assert "保留" in result
+
+def test_natural_narration_renders_only_verified_positions():
+    items = {2: piece("top", "green", "linen"), 7: piece("shoes", "white", "canvas")}
+    natural = "朋友聚会不用太隆重，[[item:2]]作为主角，[[item:7]]让整体更轻松。"
+    assert render_verified_narration(natural, items, locale="zh") == (
+        "朋友聚会不用太隆重，绿色亚麻上衣作为主角，白色帆布鞋子让整体更轻松。"
+    )
+    for invalid in (
+        "保证舒服，不会太闷，配红色腰带。",
+        "选[[item:2]]和[[item:99]]。",
+        "选[[item:2]]和[[item:bad]]。",
+        "[[item:2]]保证舒服。",
+    ):
+        assert render_verified_narration(invalid, items, locale="zh") is None

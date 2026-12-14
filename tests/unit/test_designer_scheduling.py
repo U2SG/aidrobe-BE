@@ -10,6 +10,8 @@ from app.application.ask.butler import AskButler, explicit_indoor_design
 from app.application.ask.design_types import StylingConstraints
 from app.application.ports.llm_context import (
     DESIGNER_SCHEDULER_POLICY_VERSION,
+    GROUNDED_OUTFIT_POLICY_VERSION,
+    RANKED_OUTFIT_POLICY_VERSION,
     AskExecutionPolicy,
     ask_execution_policy,
 )
@@ -109,3 +111,30 @@ async def test_no_plan_feasible_replacement_keeps_search_available():
 ])
 def test_indoor_scope_is_conservative(question):
     assert not explicit_indoor_design(question)
+
+@pytest.mark.parametrize("version,expected", [
+    (GROUNDED_OUTFIT_POLICY_VERSION, False),
+    (RANKED_OUTFIT_POLICY_VERSION, True),
+])
+async def test_weekend_complete_snapshot_probe_is_versioned(version, expected):
+    items = pieces()
+    with ask_execution_policy(policy(version)):
+        agent = butler(items, "周末在室内聚会，搭配一套。", target_date=date(2026, 12, 19))
+        result = await agent.update_design_brief({"when": "2026-12-19"})
+    assert result.content["updated"]
+    assert ("candidate_probe" in result.content) is expected
+    assert not agent._checked
+
+
+def test_casual_score_is_advisory_only_when_explicitly_enabled():
+    from app.application.ask.butler import _outfit_issues
+    from app.common.enums import FitScene
+
+    items = pieces()
+    selected = [items[0], items[1], items[3]]
+    for item, score in zip(selected, [45, 40, 40], strict=True):
+        item.formality_score = score
+    assert _outfit_issues(selected, TODAY, FitScene.CASUAL, None) == {"error": "too formal"}
+    assert not _outfit_issues(selected, TODAY, FitScene.CASUAL, None, soft_casual=True)
+    assert _outfit_issues(selected, TODAY, FitScene.FORMAL, None, soft_casual=True)
+    assert _outfit_issues(selected[:2], TODAY, FitScene.CASUAL, None, soft_casual=True)

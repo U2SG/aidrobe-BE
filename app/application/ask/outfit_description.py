@@ -254,3 +254,35 @@ def describe_verified_outfit(
                 if english else "相比另一套已核实的备选，这套的正式度记录更低。"
             )
     return result
+
+
+# Natural provider prose can refer to selected garments through typed position
+# markers. Only the server renders garment labels; the surrounding language
+# is stylistic opinion, not a verified measurement or new wardrobe fact.
+_ITEM_REFERENCE = re.compile(r"\[\[item:([1-9][0-9]{0,3})\]\]")
+_PERFORMANCE_CLAIM = re.compile(
+    r"保证|一定(?:舒服|舒适|不冷|不热)|不(?:闷|冷|热)|舒适|舒服|防晒|"
+    r"\b(?:guarantee|comfortable|comfort|waterproof|breathable)\b", re.I,
+)
+
+
+def render_verified_narration(
+    text: object, items_by_position: Mapping[int, WardrobeItem], *, locale: str,
+) -> str | None:
+    """Render only authorized reference markers; retain the existing safe fallback.
+
+    This is not semantic verification of arbitrary prose. Unknown or malformed
+    markers and recognizable unsupported performance claims fail closed.
+    """
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
+        return None
+    matches = list(_ITEM_REFERENCE.finditer(text))
+    if not matches or any(int(match.group(1)) not in items_by_position for match in matches):
+        return None
+    prose = _ITEM_REFERENCE.sub("", text)
+    if "[[" in prose or "]]" in prose or _CLIMATE_CONTEXT.search(prose) or _PERFORMANCE_CLAIM.search(prose):
+        return None
+    return _ITEM_REFERENCE.sub(
+        lambda match: _piece(items_by_position[int(match.group(1))], english=locale == "en"),
+        text.strip(),
+    )

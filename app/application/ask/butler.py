@@ -26,6 +26,7 @@ from app.application.ask.outfit_description import (
     climate_description_needed,
     describe_climate_outfit,
     describe_verified_outfit,
+    render_verified_narration,
 )
 from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
 from app.application.ask.tools import AskTool, ToolRegistry
@@ -38,7 +39,8 @@ from app.application.ports.llm_context import (
     DESCRIPTION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
-    GROUNDED_OUTFIT_POLICY_VERSION,
+    GROUNDED_OUTFIT_POLICY_VERSIONS,
+    RANKED_OUTFIT_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -332,7 +334,8 @@ def _args_date(when: str, today: date) -> date | None:
 
 
 def _outfit_issues(
-    items: list[WardrobeItem], target: date, occasion: FitScene | None, weather: WeatherInfo | None
+    items: list[WardrobeItem], target: date, occasion: FitScene | None, weather: WeatherInfo | None,
+    *, soft_casual: bool = False,
 ) -> dict[str, Any]:
     categories = [item.category for item in items]
     missing = missing_first_outfit_slots(categories)
@@ -350,7 +353,7 @@ def _outfit_issues(
         mean = sum(scores) / len(scores)
         if occasion == FitScene.FORMAL and mean < BUSINESS_FORMALITY:
             return {"error": "not formal enough"}
-        if occasion == FitScene.CASUAL and mean > CASUAL_FORMALITY:
+        if occasion == FitScene.CASUAL and mean > CASUAL_FORMALITY and not soft_casual:
             return {"error": "too formal"}
     return {}
 
@@ -496,7 +499,11 @@ class AskButler:
         policy = current_ask_execution_policy()
         self.scoped_setup = compact and policy is not None and policy.policy_version in SCOPED_ASK_POLICY_VERSIONS
         self.efficient = compact and policy is not None and policy.policy_version in EFFICIENT_ASK_POLICY_VERSIONS
-        self.grounded_voice = compact and policy is not None and policy.policy_version == GROUNDED_OUTFIT_POLICY_VERSION
+        self.grounded_voice = (
+            compact and policy is not None and policy.policy_version in GROUNDED_OUTFIT_POLICY_VERSIONS
+        )
+        self.ranked_preflight = policy is not None and policy.policy_version == RANKED_OUTFIT_POLICY_VERSION
+        self.soft_casual = self.ranked_preflight and optional_design
         self.weather_required = (
             design_constraints is not None and not optional_design and policy is not None
             and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
@@ -512,6 +519,7 @@ class AskButler:
         self._comparison_preferences = initial_preferences or {}
         self.selected_comparison: dict[str, Any] | None = None
         self.selected_description: str | None = None
+        self.selected_climate_description = False
         self.brief_updated = False
         self.excluded_ids: set[uuid.UUID] = set()
         for item_id in (() if optional_design else excluded_ids):
@@ -861,11 +869,21 @@ class AskButler:
             "Do not claim adoption or wear; verified outfits are drafts."
         )
         if self.grounded_voice:
-            details += (
-                " Once an outfit is verified, return its exact selected positions and a concise answer. "
-                "The server will describe the selected garments and real changes using recorded facts. "
-                "Do not invent performance claims or add other garments. General replies stay conversational."
-            )
+            if self.ranked_preflight and self.optional_design:
+                details += (
+                    " After successful validation, write a natural reply for this person and occasion. "
+                    "Use [[item:N]] for each garment you name (N is its verified position). "
+                    "The server renders those garment names. Explain your actual styling judgment in your own "
+                    "words, not a list of records. Do not invent physical properties, pieces, or weather. "
+                    "A casual formality score is advisory, not an exact dress code; respect explicit user "
+                    "constraints and use your judgment. General replies do not need item markers."
+                )
+            else:
+                details += (
+                    " Once an outfit is verified, return its exact selected positions and a concise answer. "
+                    "The server will describe the selected garments and real changes using recorded facts. "
+                    "Do not invent performance claims or add other garments. General replies stay conversational."
+                )
         if self.scoped_setup:
             details += (
                 " Use only the necessary brief fields. Normal outfit requirements belong in goal, scene or notes, "
@@ -1101,17 +1119,22 @@ class AskButler:
             policy is None or policy.policy_version not in SCHEDULED_DESIGN_POLICY_VERSIONS
             or not (self._candidate_snapshot_complete or self._candidate_snapshot_sampled) or self.task_plan is None
             or self.design_constraints is None or self.design_constraints.scene == "travel"
-            or self.requested_date != self.today or not explicit_indoor_design(self.question)
-            or self.focused_item_id is not None
+            or not explicit_indoor_design(self.question) or self.focused_item_id is not None
         ):
             return []
-        if self._candidate_snapshot_sampled:
+        # The old sample was selected for today's season. Only a complete
+        # snapshot can safely probe a different date without fetching again.
+        target = self.requested_date
+        ranked_complete = self.ranked_preflight and self._candidate_snapshot_complete and not self.weather_required
+        if target is None or target < self.today or (target != self.today and not ranked_complete):
+            return []
+        if self._candidate_snapshot_sampled or ranked_complete:
             return plan_feasible_sets(
-                self._initial_items, self._known_positions, target=self.today, excluded=self.excluded_ids,
+                self._initial_items, self._known_positions, target=target, excluded=self.excluded_ids,
                 question=self.question, target_style=self.design_constraints.target_style,
                 preferences=self._comparison_preferences,
                 feasible=lambda look: self._task_plan_violation(look) is None
-                and not _outfit_issues(look, self.today, self.requested_occasion, None),
+                and not _outfit_issues(look, target, self.requested_occasion, None, soft_casual=self.soft_casual),
             )
         eligible = [
             item for item in self._initial_items
@@ -1438,8 +1461,10 @@ class AskButler:
         criteria = ["wearable", "completeness", "season"]
         if self.design_constraints is not None:
             criteria.append("scope")
-        if args.occasion in (FitScene.FORMAL, FitScene.CASUAL) and any(
-            item.formality_score is not None for item in items
+        if (
+            args.occasion in (FitScene.FORMAL, FitScene.CASUAL)
+            and not (self.soft_casual and args.occasion == FitScene.CASUAL)
+            and any(item.formality_score is not None for item in items)
         ):
             criteria.append("occasion")
         if weather is not None:
@@ -1492,6 +1517,7 @@ class AskButler:
                 continue
             if _outfit_issues(
                 other, prior.target, prior.args.occasion, self._checked_weather(prior.args, prior.target),
+                soft_casual=self.soft_casual,
             ):
                 continue
             evidence = self._outfit_evidence(other)
@@ -1518,7 +1544,7 @@ class AskButler:
             if violation is not None:
                 await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "candidate_rejected", "reason": "scope"})
                 return None, None, {"error": violation}
-        issues = _outfit_issues(items, day, args.occasion, weather)
+        issues = _outfit_issues(items, day, args.occasion, weather, soft_casual=self.soft_casual)
         if issues:
             reason = {
                 "conflicting outfit slots": "conflicting_slots",
@@ -1532,6 +1558,22 @@ class AskButler:
                 ) else "missing_piece"
             if reason is not None:
                 await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "candidate_rejected", "reason": reason})
+            if self.ranked_preflight and reason == "occasion":
+                scores = [item.formality_score for item in items if item.formality_score is not None]
+                if scores:
+                    issues["formality_check"] = {
+                        "mean_recorded_score": round(sum(scores) / len(scores), 2),
+                        "scored_count": len(scores),
+                        "item_count": len(items),
+                        "required": (
+                            {"maximum": CASUAL_FORMALITY}
+                            if args.occasion == FitScene.CASUAL else {"minimum": BUSINESS_FORMALITY}
+                        ),
+                    }
+                    issues["repair_instruction"] = (
+                        "Do not retry the unchanged set. Adjust only authorized pieces using the recorded "
+                        "scores. If the requested pieces cannot pass, explain the constraint instead of guessing."
+                    )
             return None, None, issues
         approval = _CheckedOutfit(args, day, self._outfit_evidence(items))
         self._checked[key] = approval
@@ -1574,6 +1616,15 @@ class AskButler:
         result: dict[str, Any] = {
             "valid": True, "positions": positions, "date": day.isoformat(), "weather_checked": weather is not None,
         }
+        if self.soft_casual and args.occasion == FitScene.CASUAL:
+            scores = [item.formality_score for item in items if item.formality_score is not None]
+            if scores:
+                result["style_advisory"] = {
+                    "mean_recorded_formality": round(sum(scores) / len(scores), 2),
+                    "usual_casual_reference": CASUAL_FORMALITY,
+                    "above_reference": sum(scores) / len(scores) > CASUAL_FORMALITY,
+                    "instruction": "Advisory only; do not claim a measured dress-code pass.",
+                }
         if self.design_constraints is not None or self.direct_material_verification:
             result["reply_kind"] = "outfit"
             result["referenced_items"] = positions
@@ -1625,6 +1676,7 @@ class AskButler:
         """Return current approved rows, or None to suppress the entire reply."""
         self.selected_comparison = None
         self.selected_description = None
+        self.selected_climate_description = False
         positions = _positions(raw_positions, len(self.item_ids))
         if positions is None:
             return None
@@ -1664,7 +1716,7 @@ class AskButler:
         if approval is None or not self._matches_weather(approval.args, approval.target):
             return None
         weather = self._checked_weather(approval.args, approval.target)
-        if _outfit_issues(items, approval.target, approval.args.occasion, weather):
+        if _outfit_issues(items, approval.target, approval.args.occasion, weather, soft_casual=self.soft_casual):
             return None
         await self._report_check("reply_checked", items, approval.args, weather)
         self.selected_comparison = await self._final_comparison(
@@ -1679,9 +1731,11 @@ class AskButler:
                 weather_checked=weather is not None,
             )
         ):
+            self.selected_climate_description = True
             self.selected_description = describe_climate_outfit(
                 items, locale=self.lang, weather_checked=weather is not None,
-                occasion=approval.args.occasion, comparison=self.selected_comparison,
+                occasion=None if self.soft_casual and approval.args.occasion == FitScene.CASUAL
+                else approval.args.occasion, comparison=self.selected_comparison,
                 target_date=approval.target if policy.policy_version in DESIGNER_DATE_POLICY_VERSIONS else None,
             )
             await report_ask_process(EVIDENCE_ACTIVITY, {
@@ -1695,3 +1749,8 @@ class AskButler:
                 target_date=self.authoritative_date,
             )
         return items
+
+    def render_verified_narration(self, text: object, items: list[WardrobeItem]) -> str | None:
+        return render_verified_narration(
+            text, {self._known_positions[item.id]: item for item in items}, locale=self.lang,
+        )

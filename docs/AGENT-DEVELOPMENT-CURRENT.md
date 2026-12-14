@@ -173,3 +173,26 @@ Runtime/13 仅针对统一文字 Ask 完整已验证搭配：普通搭配从已�
 代价是普通完整搭配的自由文字理由改为证据驱动文案，需要真实验收自然度。
 v1–v12 固定策略保持；新增普通场景对抗性文案、局部修改、增件、未知属性、偏好和比较回归。
 最新完整 CI 与真实模型联测通过之前不切换本机自用版。
+
+## Runtime/14 — model-owned narration and advisory casual style
+
+Runtime/13 0310d6b confirmed CI 12/12 and installed iOS 2c8a8be (local build 2026121401).
+Expanded isolated 12-piece fixture (report /tmp/aidrobe-runtime13-expanded-20261214.json):
+first weekend indoor casual design 18.691s/13700 tokens, three validations rejected on occasion;
+the following add/remove requests had no committed baseline. The desired pieces have mean
+recorded formality 41.67 against the hard casual threshold 40. Mixed query references and
+green positive / blue negative explicit preference rows were confirmed. Weather was unavailable
+and honestly disclosed. This is not a passing acceptance baseline.
+
+New Runtime/14 keeps previous policy snapshots intact. In implicit ordinary Ask, casual formality
+is advisory evidence rather than a hard rejection; formal occasion, owned/wearable rows,
+completeness, season, weather, task-plan scope, final rechecks and receipt identity remain enforced.
+Complete bounded indoor snapshots can probe the accepted future date using the existing ranked
+candidate generator; sampled closets keep the previous date gate. This is not approval.
+For ordinary verified outfits, the provider may write its own natural prose using verified position
+markers for garment names; the server resolves those markers from the final checked rows.
+Invalid/missing markers and recognizable unsupported performance claims retain the previous
+safe description. This is a limited grounding contract, not semantic verification of free prose;
+measure natural narration use and actual quality before deployment. Climate-sensitive descriptions
+retain existing safeguards. No extra provider or database schema. No new canned occasion failures.
+Candidate code and tests require CI, then isolated fresh-sample acceptance. Not deployed.

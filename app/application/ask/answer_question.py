@@ -94,6 +94,7 @@ from app.application.ports.llm_context import (
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_LOOKUP_POLICY_VERSIONS,
+    RANKED_OUTFIT_POLICY_VERSION,
     UNIFIED_ASK_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
@@ -2088,6 +2089,13 @@ async def answer_question(
                     # The exact selected wardrobe rows, not the provider's
                     # free-form performance claims, determine the saved answer.
                     answer_text = butler.selected_description
+                    if (
+                        policy is not None and policy.policy_version == RANKED_OUTFIT_POLICY_VERSION
+                        and optional_design and not butler.selected_climate_description
+                    ):
+                        answer_text = (
+                            butler.render_verified_narration(data.get("answer"), referenced_items) or answer_text
+                        )
                     parsed_deltas = ConversationDeltas(
                         reasoning=None, applied_constraints=[],
                         rejected_focused_item=parsed_deltas.rejected_focused_item,
