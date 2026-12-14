@@ -10,7 +10,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import UNIFIED_ASK_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import COMPACT_ASK_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -20,8 +20,8 @@ from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
 DESIGN = "室内通勤，帮我搭一套白色上衣、黑色裤子和黑鞋，不要灰色上衣。"
 CHAT = "今天有点累，不想聊穿搭，陪我聊两句。"
-LOOKUP = "我的衣橱里有灰色上衣吗？"
-PREFERENCE = "我以后更喜欢蓝色。"
+LOOKUP = "衣橱里有灰色棉质上衣吗？只告诉我有没有，不用改刚才的搭配。"
+PREFERENCE = "我以后更喜欢蓝色，记住就好，先不改这套衣服。"
 TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
 EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
 
@@ -51,9 +51,14 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == UNIFIED_ASK_POLICY_VERSION
-            assert any(t.name == "update_design_brief" and t.setup_optional for t in tools)
-            assert "optional context, NOT a mode" in system_prompt
+            assert policy is not None and policy.policy_version == COMPACT_ASK_POLICY_VERSION
+            names = {tool.name for tool in tools}
+            if question in (CHAT, LOOKUP, PREFERENCE):
+                assert names == {"search_wardrobe", "get_weather"}
+                assert "explicitly forbids design mutations" in system_prompt
+            else:
+                assert any(t.name == "update_design_brief" and t.setup_optional for t in tools)
+                assert "optional context, NOT a mode" in system_prompt
             if question == CHAT:
                 return answer("今天辛苦了，衣服的事先放一放。")
             if question == PREFERENCE:
@@ -62,7 +67,9 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     "polarity": "positive", "evidence_text": PREFERENCE, "scope": {},
                 }])
             if question == LOOKUP:
-                result = await execute("search_wardrobe", {"category": "top", "color": "gray"})
+                result = await execute("search_wardrobe", {
+                    "category": "top", "color": "gray", "material": "cotton",
+                })
                 positions = [item["position"] for item in result.content["items"]]
                 assert len(positions) == 1
                 return answer("有一件灰色上衣。", "item_advice", positions)
@@ -105,7 +112,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 db.add(WardrobeItem(
                     id=ident, user_id=owner, title=f"{color} {slot}", category=slot, color_main=color,
                     status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
-                    formality_score=60,
+                    formality_score=60, material="cotton" if color == "gray" else "wool",
                 ))
         revision = 0
         first_state = None

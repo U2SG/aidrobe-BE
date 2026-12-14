@@ -142,6 +142,38 @@ _PRESERVE_VERBS = re.compile(
 )
 
 
+_NO_DESIGN_MUTATION = re.compile(
+    r"(?:先|暂时|今天|现在)?\s*(?:不想聊|不聊)(?:穿搭|搭配|衣服)"
+    r"|(?:先|暂时|今天|现在)?\s*(?:不|别|不要|不用|无需|不必)(?:再)?(?:修改|改动|改|换|调整)"
+    r"(?:刚才的|原来的|这套|那套|当前的|现在的|我的|整套|这身)?(?:衣服|搭配|穿搭|造型|整套)"
+    r"|(?:只|仅)(?:需要)?(?:记住|告诉我有没有)(?:就好|就行|即可)"
+    r"|\b(?:don't|do not|no need to)\s+(?:change|modify|redesign|edit)\s+"
+    r"(?:(?:the|this|my|current|previous)\s+)*(?:outfit|look)\b"
+    r"|\b(?:don't|do not|not now)\s+(?:want to\s+)?(?:talk about|discuss)\s+(?:clothes|outfits|fashion)\b",
+    re.I,
+)
+
+
+def explicit_no_design_mutation(question: str) -> bool:
+    """An explicit no-write instruction, not a topic/intent classifier.
+
+    Mixed requests such as 'don't redo everything; replace the shoes' still
+    allow scoped design. Quoted examples are not permission directives.
+    """
+    if re.search(r'[「」『』“”"]|翻译|举例|示例|假设|\b(?:translate|example|suppose)\b', question, re.I):
+        return False
+    if not _NO_DESIGN_MUTATION.search(question):
+        return False
+    remainder = _NO_DESIGN_MUTATION.sub("", question)
+    return not (
+        _requested_slots(remainder, clause_scoped=True)
+        or _FULL_REDESIGN.search(remainder)
+        or _ADDITIVE_VERBS.search(remainder)
+        or _NEXT_OUTFIT_INTENT.search(remainder)
+        or re.search(r"帮我(?:搭|选)|怎么穿|穿什么|\bwhat (?:should i|to) wear\b", remainder, re.I)
+    )
+
+
 class DesignerPlanBudget(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

@@ -210,14 +210,19 @@ class _SearchArgs(_ToolArgs):
     limit: int = Field(default=12, ge=1, le=20)
 
 
-def _search_cache_key(raw: dict[str, Any]) -> str | None:
+class _MaterialSearchArgs(_SearchArgs):
+    material: str | None = Field(default=None, min_length=1, max_length=64,
+                                 description="Exact recorded material, e.g. wool or cotton (not a title search)")
+
+
+def _search_cache_key(raw: dict[str, Any], *, material_enabled: bool = False) -> str | None:
     """Canonicalize only filters that use the same query semantics."""
     try:
-        args = _SearchArgs.model_validate(raw)
+        args = (_MaterialSearchArgs if material_enabled else _SearchArgs).model_validate(raw)
     except ValidationError:
         return None
     values = args.model_dump(mode="json")
-    for key in ("category", "color"):
+    for key in ("category", "color", *(("material",) if material_enabled else ())):
         value = values[key]
         if isinstance(value, str):
             values[key] = value.lower()
@@ -451,6 +456,8 @@ class AskButler:
         candidate_snapshot_sampled: bool = False,
         authoritative_date: date | None = None,
         optional_design: bool = False,
+        read_only: bool = False,
+        compact: bool = False,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -461,6 +468,8 @@ class AskButler:
         self.focused_item_id = focused_item_id
         self.design_constraints = design_constraints
         self.optional_design = optional_design
+        self.read_only = read_only
+        self.compact = compact
         self.authoritative_date = authoritative_date
         self.single_piece_only = design_constraints is None and explicit_single_piece_request(question)
         self.direct_material_verification = (
@@ -544,17 +553,18 @@ class AskButler:
                         "Use the supplied positions first. Search only for missing or ambiguous evidence. "
                         "For a category comparison, one category search can return multiple pieces; "
                         "do not search each known piece or repeat filters that already returned results. "
-                        "Search by title only when identifying an ambiguous piece or checking wearability.",
-                        _SearchArgs,
+                        "Search by title only when identifying an ambiguous piece or checking wearability."
+                        + (" Use material for fabrics; do not search a material name as text." if compact else ""),
+                        _MaterialSearchArgs if compact else _SearchArgs,
                         replay_policy="reexecute",
                     ),
                     max_successful_calls=1 if self.single_piece_only else None,
                 ),
                 handler=self.search_wardrobe,
-                cache_key=_search_cache_key,
+                cache_key=(lambda raw: _search_cache_key(raw, material_enabled=True)) if compact else _search_cache_key,
             ),
         ]
-        if not self.single_piece_only:
+        if not self.single_piece_only and not read_only:
             tools.append(AskTool(
                 spec=_spec(
                     "validate_outfit",
@@ -598,6 +608,8 @@ class AskButler:
 
     @property
     def prompt_context(self) -> str:
+        if self.compact:
+            return self._compact_prompt_context()
         details = (
             f"\nLocal date: {self.today.isoformat()}."
             "\nUse the already supplied wardrobe positions when sufficient. "
@@ -728,6 +740,53 @@ class AskButler:
                         "must shape the actual garment attributes and selection. If the wardrobe cannot achieve "
                         "it, explain the concrete gap. New complete results are drafts; do not claim adoption, "
                         "wear, favorite or image generation. Users adopt with the visible Use this outfit action.")
+        return details
+
+    def _compact_prompt_context(self) -> str:
+        details = (
+            f"\nLocal date: {self.today.isoformat()}. Candidate items are numbered from 1; they may be a "
+            "SAMPLE, not the whole wardrobe. Use supplied attributes before searching. "
+            "Read weather only when relevant; never guess actual weather or substitute city/date."
+        )
+        if self.read_only:
+            return details + " The current request explicitly forbids design mutations; no outfit setup or validation."
+        if self.single_piece_only:
+            return details + " The user requests one piece only; no outfit setup or validation."
+        if self.design_constraints is None:
+            return details
+        brief = self.design_constraints.model_dump(mode="json", exclude={
+            "inspiration_id", "locked_item_ids", "excluded_item_ids", "preference_overrides",
+        })
+        brief["goal"] = sanitize_llm_text(self.design_constraints.goal or "", max_len=600)
+        brief["notes"] = [sanitize_llm_text(note, max_len=240) for note in self.design_constraints.notes]
+        brief["target_style"] = sanitize_llm_text(self.design_constraints.target_style or "", max_len=120)
+        brief["current_positions"] = [
+            self._known_positions[ident] for ident in self.item_ids if ident in self.current_outfit_ids
+        ]
+        brief["locked_positions"] = [
+            self._known_positions[ident] for ident in self.design_constraints.locked_item_ids
+            if ident in self._known_positions
+        ]
+        details += "\nDesign session: " + json.dumps(brief, ensure_ascii=False, separators=(",", ":"))
+        details += (
+            "\nSaved design is optional context, NOT a mode. Direct chat or queries need no setup. "
+            "Activate update_design_brief only for a requested new outfit or change; a preference statement "
+            "uses stated_preferences instead. Preserve the task plan's locked and unchanged positions; "
+            "replace requested slots only. Validate the exact outfit, never mix two verified sets. "
+            "Use alternative_positions in the same validation when a real comparison is requested. "
+            "If required weather is unavailable, do not present a weather-verified outfit. "
+            "Season/material tags don't establish warmth, waterproofness or comfort. "
+            "Do not claim adoption or wear; verified outfits are drafts."
+        )
+        if self.authoritative_date is not None:
+            details += (
+                f" The server resolved the user's explicit outfit date to {self.authoritative_date.isoformat()}. "
+                "Use exactly this date for design; omit when or echo target_date."
+            )
+        if self.modified_category_tendencies:
+            details += (
+                " Repeated adjustments may suggest flexible slots, never override an explicit lock or preference."
+            )
         return details
 
     async def update_design_brief(self, raw: dict[str, Any]) -> ToolResult:
@@ -1010,7 +1069,7 @@ class AskButler:
         if self.design_constraints is not None and not self.brief_updated and not self.optional_design:
             return ToolResult({"error": "update_design_brief first"}, "")
         try:
-            args = _SearchArgs.model_validate(raw)
+            args = (_MaterialSearchArgs if self.compact else _SearchArgs).model_validate(raw)
         except ValidationError:
             return ToolResult({"error": "invalid search filters"}, "")
         query = self._owned_items().where(WardrobeItem.status == args.status.value)
@@ -1022,6 +1081,9 @@ class AskButler:
             query = query.where(func.lower(WardrobeItem.category) == args.category.lower())
         if args.color:
             query = query.where(func.lower(WardrobeItem.color_main) == args.color.lower())
+        material = args.material if isinstance(args, _MaterialSearchArgs) else None
+        if material:
+            query = query.where(func.lower(WardrobeItem.material) == material.lower())
         if args.season:
             query = query.where(or_(
                 WardrobeItem.season_tags.is_(None),
@@ -1381,8 +1443,9 @@ class AskButler:
         return items, approval, {}
 
     async def validate_outfit(self, raw: dict[str, Any]) -> ToolResult:
-        if self.single_piece_only:
-            return ToolResult({"valid": False, "error": "single_piece_only"}, "")
+        if self.single_piece_only or self.read_only:
+            reason = "single_piece_only" if self.single_piece_only else "read_only"
+            return ToolResult({"valid": False, "error": reason}, "")
         if self.design_constraints is not None and not self.brief_updated:
             return ToolResult({"valid": False, "error": "update_design_brief first"}, "")
         invalid = ToolResult({"valid": False, "error": "invalid outfit arguments"}, "")
@@ -1477,6 +1540,8 @@ class AskButler:
             if not (self.optional_design and not self.brief_updated and reply_kind == "item_advice"):
                 return None
         if reply_kind not in ("item_advice", "outfit") or not positions:
+            return None
+        if self.read_only and reply_kind == "outfit":
             return None
         if self.single_piece_only and (reply_kind != "item_advice" or len(positions) != 1):
             return None

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.application.ask.task_plan import build_designer_task_plan
+from app.application.ask.task_plan import build_designer_task_plan, explicit_no_design_mutation
 from app.application.ports.llm_context import DESIGNER_SCHEDULER_POLICY_VERSION, AskExecutionPolicy
 
 
@@ -844,3 +844,19 @@ def test_cross_clause_explicit_conflict_is_still_rejected(outfit) -> None:
     current, categories = outfit
     with pytest.raises(ValueError, match="preserved and requested"):
         _plan("只换裤子，裤子保持不变", current, categories, selected=[current[1]])
+
+
+@pytest.mark.parametrize(("question", "read_only"), [
+    ("不想聊穿搭，陪我聊聊。", True),
+    ("先不改衣服了。", True),
+    ("我更喜欢蓝色，记住就好，先不改这套衣服。", True),
+    ("有灰色上衣吗？不用改刚才的搭配。", True),
+    ("Don't change this outfit, just remember my preference.", True),
+    ("不要改整套搭配，只换鞋。", False),
+    ("只换鞋子，其他衣物全部保持不变。", False),
+    ("先不改这套衣服，帮我搭一套新的。", False),
+    ("今天穿什么？", False),
+    ('翻译“不想聊穿搭”', False),
+])
+def test_no_design_mutation_respects_current_turn_scope(question, read_only):
+    assert explicit_no_design_mutation(question) is read_only

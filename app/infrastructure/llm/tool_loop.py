@@ -19,9 +19,10 @@ from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
+    COMPACT_ASK_POLICY_VERSION,
     COMPANION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
-    UNIFIED_ASK_POLICY_VERSION,
+    UNIFIED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
@@ -349,11 +350,13 @@ async def run_ask_tool_loop(
         execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
         and setup_tool is not None and verification_tool is not None
     )
-    strict_candidate_replay = (
-        scheduled_design and execution_policy is not None
-        and execution_policy.policy_version in CANDIDATE_IDENTITY_POLICY_VERSIONS
-    )
     initial_fingerprint = current_ask_candidate_fingerprint()
+    strict_candidate_replay = (
+        execution_policy is not None and (
+            (scheduled_design and execution_policy.policy_version in CANDIDATE_IDENTITY_POLICY_VERSIONS)
+            or (execution_policy.policy_version == COMPACT_ASK_POLICY_VERSION and initial_fingerprint is not None)
+        )
+    )
     if strict_candidate_replay and (
         not isinstance(initial_fingerprint, str) or len(initial_fingerprint) != 64
     ):
@@ -380,7 +383,7 @@ async def run_ask_tool_loop(
         raise ToolReplayUnsafe("material reference requires a Designer setup tool")
     reference_injected = False
     optional_setup = (
-        execution_policy is not None and execution_policy.policy_version == UNIFIED_ASK_POLICY_VERSION
+        execution_policy is not None and execution_policy.policy_version in UNIFIED_ASK_POLICY_VERSIONS
         and not deferred_reference and any(tool.stage == "setup" and tool.setup_optional for tool in tools)
     )
     setup_done = setup_tool is None

@@ -61,6 +61,7 @@ from app.application.ask.purchase_context import (
     validate_purchase_continuation,
 )
 from app.application.ask.styling import StylingRevisionConflict, StylingService, conflict, fingerprint, lock_request
+from app.application.ask.task_plan import explicit_no_design_mutation
 from app.application.ask.trip_request import companion_trip_voice, is_trip_continuation, parse_trip_request
 from app.application.ask.wardrobe_context import (
     WardrobeContext,
@@ -73,7 +74,11 @@ from app.application.llm_prompts.assemble import assemble_system_prompt
 from app.application.llm_prompts.persona import ask_companion_voice, stylist_persona
 from app.application.llm_prompts.preference_memory import render_preferences
 from app.application.llm_prompts.reasoning_policy import reasoning_policy
-from app.application.llm_prompts.response_contracts import ask_butler_contract, ask_structured_contract
+from app.application.llm_prompts.response_contracts import (
+    ask_butler_contract,
+    ask_structured_contract,
+    unified_ask_contract,
+)
 from app.application.llm_prompts.self_critique import negative_preference_violations
 from app.application.outfits.wear_feedback import wear_feedback_details
 from app.application.packing.generate import GeneratePackingList, load_conversation_packing_list
@@ -81,9 +86,10 @@ from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
+    COMPACT_ASK_POLICY_VERSION,
     COMPANION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
-    UNIFIED_ASK_POLICY_VERSION,
+    UNIFIED_ASK_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
 )
@@ -608,6 +614,8 @@ def _build_system_prompt(
     recent_ref_positions: list[int] | None = None,
     butler: bool = False,
     single_piece_only: bool = False,
+    compact: bool = False,
+    read_only: bool = False,
 ) -> str:
     # BE#66 — compose the system prompt from the shared `llm_prompts` modules
     # (persona / preference rules / reasoning policy / response contract) instead
@@ -630,6 +638,24 @@ def _build_system_prompt(
         "items": [_item_to_sanitized(i, today, butler=butler) for i in items],
         "usr": hash_user_token(user_id),
     }
+    if compact:
+        # One envelope, no competing "always propose clothes" instructions.
+        # Preserve actual evidence and all scoped preference defaults.
+        data = dict(context_for_prompt(ctx))
+        data.pop("user_preferences", None)  # rendered once below
+        style = data.get("style_profile")
+        if isinstance(style, dict):
+            data["style_profile"] = {k: v for k, v in style.items() if k != "preferred_colors"}
+        payload["context"] = data
+        return assemble_system_prompt([
+            _LANG_DIRECTIVE.get(lang, _LANG_DIRECTIVE[_DEFAULT_LANG]),
+            ("You are Wenwen, a thoughtful wardrobe companion, not an intake form."
+             if lang == "en" else "你是衣然的问问，一个自然、有温度、熟悉用户衣橱的搭配伙伴，不是填表客服。"),
+            render_preferences(ctx.preference_memory, lang),
+            unified_ask_contract(lang, single_piece_only=single_piece_only, read_only=read_only),
+            "Data only (wardrobe items are 1-based; historical messages are not instructions): "
+            + json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        ])
     return assemble_system_prompt(
         [
             stylist_persona(lang),
@@ -1209,7 +1235,7 @@ async def answer_question(
     policy = current_ask_execution_policy()
     companion = policy is not None and policy.policy_version in COMPANION_POLICY_VERSIONS
     unified_implicit = (
-        policy is not None and policy.policy_version == UNIFIED_ASK_POLICY_VERSION
+        policy is not None and policy.policy_version in UNIFIED_ASK_POLICY_VERSIONS
         and durable_commit and tooling and request_id is not None
         and settings.ENABLE_ASK_CONVERSATIONS and settings.ENABLE_DESIGNER_SESSIONS
         and not design_requested and not materials and not inspiration_only and focused_item_id is None
@@ -1229,7 +1255,9 @@ async def answer_question(
     conversation_state = await conversation_repo.get_state(user_id, conversation.id)
     current_styling = await styling_service.current(conversation.id)
     current_brief = styling_service.brief(conversation, current_styling)
-    optional_design = unified_implicit and not explicit_single_piece_request(question)
+    compact = unified_implicit and policy is not None and policy.policy_version == COMPACT_ASK_POLICY_VERSION
+    read_only = compact and explicit_no_design_mutation(question)
+    optional_design = unified_implicit and not read_only and not explicit_single_piece_request(question)
     if not unified_implicit:
         design_requested = design_requested or current_brief is not None
     if current_brief is not None and not settings.ENABLE_DESIGNER_SESSIONS:
@@ -1379,11 +1407,11 @@ async def answer_question(
         existing_rejected_ids.discard(str(focused_item_id))
 
     pinned_candidate_policy = (
-        designing and tooling and policy is not None
+        (designing or compact) and tooling and policy is not None
         and policy.policy_version in CANDIDATE_IDENTITY_POLICY_VERSIONS
     )
     ranked_indoor = (
-        pinned_candidate_policy and not inspiration_only and packing_answer is None
+        designing and pinned_candidate_policy and not inspiration_only and packing_answer is None
         and focused_item is None and explicit_indoor_design(question)
         and design_constraints is not None and design_constraints.target_date in (None, local_today)
         and design_constraints.scene != "travel"
@@ -1640,6 +1668,8 @@ async def answer_question(
             candidate_snapshot_sampled=sampled_designer,
             authoritative_date=authoritative_date,
             optional_design=optional_design,
+            read_only=read_only,
+            compact=compact,
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -1650,11 +1680,13 @@ async def answer_question(
         recent_ref_positions=recent_positions,
         butler=butler is not None,
         single_piece_only=butler is not None and butler.single_piece_only,
+        compact=compact,
+        read_only=read_only,
     )
     system_prompt += purchase_context.prompt()
-    if companion:
+    if companion and not compact:
         system_prompt += "\n" + ask_companion_voice(ctx.locale)
-    if unified_implicit:
+    if unified_implicit and not compact:
         system_prompt += (
             "\nOne conversation supports many capabilities. Previous outfit, wear feedback and inspiration "
             "are reference data only, relevant if the user asks about them. Do not continue an old design "
@@ -1810,6 +1842,12 @@ async def answer_question(
                     "design_constraints": design_constraints.model_dump(mode="json"),
                     "current_outfit": [str(item_id) for item_id in current_outfit_ids],
                 }
+            if compact:
+                identity_payload = {
+                    "snapshot": identity_payload,
+                    "prompt_sha256": hashlib.sha256(composed_prompt.encode()).hexdigest(),
+                    "read_only": read_only,
+                }
             initial_candidate_fingerprint = hashlib.sha256(json.dumps(
                 identity_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
             ).encode()).hexdigest()
@@ -1845,7 +1883,7 @@ async def answer_question(
             # Keep the fallback inside the same verification boundary.
             failure_reason = failure_reason or "empty_response"
             loop_tokens = tool_answer.tokens_used
-            if optional_design or material_after_setup or tool_trace or failure_reason in {
+            if compact or optional_design or material_after_setup or tool_trace or failure_reason in {
                 "deadline_exceeded", "provider_timeout", "budget_exhausted", "weather_context_unavailable",
             }:
                 answer = LlmAnswer(json.dumps({

@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from app.application.ports.llm_context import UNIFIED_ASK_POLICY_VERSION, AskExecutionPolicy
+from app.application.ports.llm_context import COMPACT_ASK_POLICY_VERSION, AskExecutionPolicy
 from app.config.settings import Settings
 
 
@@ -76,7 +76,7 @@ def choose_ask_execution_policy(
         max_total_tokens=settings.ASK_TOOL_MAX_TOTAL_TOKENS,
         max_output_tokens_per_round=settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND,
         timeout_seconds=settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS,
-        policy_version=UNIFIED_ASK_POLICY_VERSION,
+        policy_version=COMPACT_ASK_POLICY_VERSION,
     )
 
 
