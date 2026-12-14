@@ -7,7 +7,7 @@ from PIL import Image
 
 from app.config.settings import Settings
 from app.infrastructure.importers import external_http
-from app.infrastructure.storage.object_key import active_object_key, trusted_item_image_key
+from app.infrastructure.storage.object_key import active_object_key, stable_object_url, trusted_item_image_key
 from app.infrastructure.storage.source_image import (
     InvalidSourceImage,
     download_external_source_image,
@@ -87,6 +87,16 @@ def test_explicit_historical_s3_bases_resolve_exact_owned_objects() -> None:
     with pytest.raises(InvalidSourceImage):
         resolve_import_source_key(old, USER_ID, cfg, expected_key=key + ".other")
     assert active_object_key(old.replace("/example.jpg", "/%2e%2e/example.jpg"), cfg) is None
+
+
+def test_verified_legacy_url_is_canonicalized_on_write_without_signature() -> None:
+    cfg = _s3().model_copy(update={"S3_LEGACY_PUBLIC_BASE_URLS": "http://localhost:19000/aidrobe"})
+    key = f"users/{USER_ID}/wardrobe/my shirt.jpg"
+    old = f"http://localhost:19000/aidrobe/{key.replace(' ', '%20')}?Signature=expired"
+    assert stable_object_url(old, key, cfg) == f"https://images.example/aidrobe/{key.replace(' ', '%20')}"
+    assert stable_object_url(stable_object_url(old, key, cfg), key, cfg) == stable_object_url(old, key, cfg)
+    with pytest.raises(ValueError, match="does not match"):
+        stable_object_url(old, key + ".other", cfg)
 
 
 def test_unsupported_purpose_bucket_is_not_external() -> None:

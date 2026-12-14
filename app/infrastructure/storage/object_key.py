@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from urllib.parse import ParseResult, unquote, urlparse, urlsplit
+from urllib.parse import ParseResult, quote, unquote, urlparse, urlsplit
 
 from app.config.settings import Settings
 
@@ -145,6 +145,22 @@ def active_object_key(image_url: str | None, settings: Settings) -> str | None:
     if names_unresolvable_per_purpose_bucket(image_url, settings):
         return None
     return _key_for_provider(image_url, settings, settings.STORAGE_PROVIDER)
+
+
+def stable_object_url(url: str, key: str, settings: Settings) -> str:
+    """Persist a stable current reference for an already verified object.
+
+    The object key is the identity. S3 endpoint migration does not change
+    it, and no URL signature or historical host is retained on new writes.
+    This helper must not grant permission to a caller-supplied object key.
+    """
+    if active_object_key(url, settings) != key or not _valid_key(key):
+        raise ValueError("Storage reference does not match the verified object key")
+    if settings.STORAGE_PROVIDER == "s3" and settings.S3_PUBLIC_BASE_URL:
+        candidate = f"{settings.S3_PUBLIC_BASE_URL.rstrip('/')}/{quote(key, safe='/')}"
+        if active_object_key(candidate, settings) == key:
+            return candidate
+    return url.split("?", 1)[0].split("#", 1)[0]
 
 
 def _key_for_provider(image_url: str, settings: Settings, provider: str) -> str | None:

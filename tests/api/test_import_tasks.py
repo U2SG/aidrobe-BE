@@ -73,6 +73,29 @@ async def test_create_import_task_returns_queued_response(db_session: AsyncSessi
     assert data["candidate_item"] is None
 
 
+async def test_legacy_upload_is_saved_with_current_base_and_exact_key(db_session, monkeypatch):
+    from app.application.import_tasks.create_import import CreateImageImportTask
+    from app.infrastructure.persistence.repositories.import_task_repo import SqlAlchemyImportTaskRepository
+
+    owner = uuid.uuid4()
+    db_session.add(User(id=owner))
+    await db_session.flush()
+    cfg = Settings(
+        APP_ENV="dev", STORAGE_PROVIDER="s3", S3_BUCKET="aidrobe",
+        S3_PUBLIC_BASE_URL="http://127.0.0.1:19011/aidrobe",
+        S3_LEGACY_PUBLIC_BASE_URLS="http://localhost:19000/aidrobe",
+    )
+    monkeypatch.setattr("app.application.import_tasks.source.get_settings", lambda: cfg)
+    monkeypatch.setattr("app.application.import_tasks.create_import.get_settings", lambda: cfg)
+    key = f"users/{owner}/wardrobe/source.jpg"
+    task, created = await CreateImageImportTask(SqlAlchemyImportTaskRepository(db_session)).execute(
+        owner, "image", "album", image_url=f"http://localhost:19000/aidrobe/{key}?Signature=old",
+    )
+    assert created
+    assert task.input_payload["source_object_key"] == key
+    assert task.input_payload["image_url"] == f"http://127.0.0.1:19011/aidrobe/{key}"
+
+
 async def wait_for_task_status(
     client: AsyncClient,
     task_id: str,

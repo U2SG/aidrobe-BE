@@ -18,9 +18,11 @@ from app.infrastructure.persistence.models.style import UserStyleProfile
 from app.infrastructure.persistence.models.user import User
 from app.infrastructure.persistence.repositories.style_repo import SqlAlchemyStyleRepository
 from app.infrastructure.persistence.session import get_db_session
+from app.infrastructure.storage.object_key import names_internal_storage, trusted_item_image_key
 from app.infrastructure.workers.pdf_worker import enqueue_pdf_ingest
 from app.infrastructure.workers.style_learn_worker import learn_style_source
 from app.presentation.api.v1.deps import get_current_user
+from app.presentation.api.v1.render_url import resolve_render_url
 from app.presentation.api.v1.schemas.common import ResponseModel
 from app.presentation.api.v1.schemas.style import (
     AddInspirationRequest,
@@ -38,9 +40,14 @@ router = APIRouter(prefix="/v1/style", tags=["style"])
 
 
 def _inspiration_response(profile: UserStyleProfile) -> InspirationResponse:
+    image_url = profile.image_url
+    settings = get_settings()
+    if image_url and names_internal_storage(image_url, settings):
+        key = trusted_item_image_key(image_url, profile.user_id, settings)
+        image_url = resolve_render_url(key, None) if key else None
     return InspirationResponse(
         id=profile.id,
-        image_url=profile.image_url,
+        image_url=image_url,
         source_url=profile.source_url,
         source_type=profile.source_type,
         learn_status=profile.learn_status,
