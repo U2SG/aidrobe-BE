@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
+from uuid import UUID
 
 from app.common.enums import FitScene
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -117,3 +118,139 @@ def describe_climate_outfit(
         "衣橱记录还不足以确认实际保暖、防风防水性能或个人体感。"
         "出门前建议确认衣物厚度、内层搭配及实际天气，再决定是否增减衣物。"
     )
+
+
+def _joined_pieces(items: Sequence[WardrobeItem], *, english: bool) -> str:
+    labels = [_piece(item, english=english) for item in items]
+    if not english:
+        return "、".join(labels)
+    return ", ".join(labels[:-1]) + " and " + labels[-1] if len(labels) > 1 else labels[0]
+
+
+def _palette_comment(items: Sequence[WardrobeItem], *, english: bool) -> str:
+    # Aesthetic observations are drawn only from recognized recorded primary
+    # colors. They are not claims about warmth, fabric performance or fit.
+    by_color: dict[str, list[WardrobeItem]] = {}
+    for item in items:
+        color = item.color_main.strip().casefold() if isinstance(item.color_main, str) else ""
+        if color == "grey":
+            color = "gray"
+        if color in _COLORS:
+            by_color.setdefault(color, []).append(item)
+    if len(by_color) == 1 and sum(map(len, by_color.values())) == len(items):
+        color = next(iter(by_color))
+        label = _COLORS[color][int(english)]
+        return (
+            f" Keeping {label} as the main color gives the look a consistent palette."
+            if english else f"主色都是{label}，配色比较统一。"
+        )
+    if set(by_color) == {"black", "white"} and sum(map(len, by_color.values())) == len(items):
+        return (
+            " The black-and-white contrast keeps the look clean."
+            if english else "黑白对比很清楚，整体会显得简洁利落。"
+        )
+    for color, pieces in by_color.items():
+        if len(pieces) < 2:
+            continue
+        slots = [_label(item.category, _SLOTS, int(english)) for item in pieces]
+        if not all(slots) or len(set(slots)) != len(slots):
+            continue
+        label = _COLORS[color][int(english)]
+        if english:
+            return f" The {' and '.join(slots)} repeat {label}, tying the palette together."
+        return f"{'和'.join(slots)}都用了{label}，配色上有个呼应。"
+    if len(by_color) == 2 and sum(map(len, by_color.values())) == len(items):
+        colors = [_COLORS[color][int(english)] for color in by_color]
+        return (
+            f" I would keep the main palette focused on {colors[0]} and {colors[1]}."
+            if english else f"主色就围绕{colors[0]}和{colors[1]}展开，配色思路比较简单。"
+        )
+    return ""
+
+
+def describe_verified_outfit(
+    items: Sequence[WardrobeItem], *, locale: str, previous_item_ids: set[UUID],
+    previous_categories: Mapping[str, str], comparison: Mapping[str, Any] | None,
+    preferences: Mapping[str, list[dict[str, Any]]], target_date: date | None = None,
+) -> str:
+    """Natural, grounded wording for a verified ordinary outfit.
+
+    The provider still chooses the actual pieces, including any alternative.
+    The final garment descriptions and change scope are reconstructed from
+    that exact selection. No extra model call or free-text factual claims.
+    """
+    if not items:
+        raise ValueError("A selected outfit is required")
+    english = locale == "en"
+    order = {name: index for index, name in enumerate(_SLOTS)}
+    ordered = sorted(items, key=lambda item: order.get(item.category, 99))
+    kept = [item for item in ordered if item.id in previous_item_ids]
+    added = [item for item in ordered if item.id not in previous_item_ids]
+    removed = previous_item_ids - {item.id for item in ordered}
+    labels = _joined_pieces(ordered, english=english)
+    if kept and added and not removed:
+        new = _joined_pieces(added, english=english)
+        old = _joined_pieces(kept, english=english)
+        result = (
+            f"I'd add {new}, and keep {old} as they are."
+            if english else f"我会加上{new}，原来的{old}都保留。"
+        )
+    elif (
+        kept and len(added) == len(removed) == 1
+        and previous_categories.get(str(next(iter(removed)))) == added[0].category
+    ):
+        new = _piece(added[0], english=english)
+        old = _joined_pieces(kept, english=english)
+        slot = _label(added[0].category, _SLOTS, int(english))
+        result = (
+            f"I'd swap the {slot} for {new}, keeping {old} unchanged."
+            if english else f"这次只换{slot}，选{new}；{old}都照旧。"
+        ) if slot else (
+            f"I'd use {new} and keep {old}." if english else f"这次选{new}，{old}继续保留。"
+        )
+    elif kept and added:
+        new = _joined_pieces(added, english=english)
+        old = _joined_pieces(kept, english=english)
+        result = (
+            f"I'd use {new} and keep {old} from the previous look."
+            if english else f"这次选{new}，保留之前的{old}。"
+        )
+    elif kept and not added and not removed:
+        result = f"I'd keep this look: {labels}." if english else f"这套我会保留：{labels}。"
+    else:
+        result = f"I'd put together {labels}." if english else f"我会这样搭：{labels}。"
+    if target_date is not None:
+        result = (
+            f"For {target_date.isoformat()}: " + result
+            if english else f"{target_date.month}月{target_date.day}日的话，{result}"
+        )
+    result += _palette_comment(ordered, english=english)
+    positive_colors = {
+        pref.get("value") for pref in preferences.get("positive", [])
+        if pref.get("type") == "color" and isinstance(pref.get("value"), str)
+    }
+    preferred = next((
+        _label(item.color_main, _COLORS, int(english)) for item in ordered
+        if item.color_main in positive_colors and _label(item.color_main, _COLORS, int(english))
+    ), None)
+    if preferred:
+        result += (
+            f" {preferred.capitalize()} also matches a saved color preference."
+            if english else f"{preferred}也正好在你偏好的颜色里。"
+        )
+    if comparison is not None:
+        formality = next((
+            value.get("direction") for value in comparison.get("dimensions", [])
+            if isinstance(value, dict) and value.get("axis") == "formality"
+        ), None)
+        if formality == "first":
+            result += (
+                " Its recorded formality is higher than the other checked option."
+                if english else "相比另一套已核实的备选，这套的正式度记录更高。"
+            )
+        elif formality == "second":
+            result += (
+                " Its recorded formality is lower than the other checked option."
+                if english else "相比另一套已核实的备选，这套的正式度记录更低。"
+            )
+    return result

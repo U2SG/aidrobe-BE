@@ -14,7 +14,7 @@ from app.application.ask.design_types import StylingConstraints
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec
-from app.application.ports.llm_context import GROUNDED_LOOKUP_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import GROUNDED_OUTFIT_POLICY_VERSION, current_ask_execution_policy
 from app.application.ports.weather import WeatherInfo
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
@@ -57,7 +57,7 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
         "ordinary": "室内正式商务搭配，白色上衣、黑色裤子和黑鞋。",
     }
     question = questions[scenario]
-    ordinary = "白色上衣与黑色下装简洁利落，适合正式场合。"
+    ordinary = "白色上衣和黑裤保证室内不会太闷，搭配红色围巾更舒适。"
     item_ids: dict[tuple[str, str], str] = {}
     calls = 0
     target: date | None = None
@@ -73,7 +73,7 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
             nonlocal calls
             calls += 1
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == GROUNDED_LOOKUP_POLICY_VERSION
+            assert policy is not None and policy.policy_version == GROUNDED_OUTFIT_POLICY_VERSION
             if scenario == "conditional":
                 assert target is not None
                 assert f"resolved the user's explicit outfit date to {target.isoformat()}" in system_prompt
@@ -167,7 +167,9 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
                 assert saved["context"]["design_brief"]["constraints"]["target_date"] == target.isoformat()
             answer = saved["answer"]
             if scenario == "ordinary":
-                assert answer == ordinary
+                assert "白色棉质上衣" in answer and "黑色羊毛下装" in answer and "黑色皮质鞋子" in answer
+                assert "黑白对比" in answer
+                assert "红色围巾" not in answer and "不会太闷" not in answer and "保证" not in answer
             else:
                 assert "白色棉质上衣" in answer and "藏蓝色羊毛外套" in answer
                 assert "不足以确认实际保暖" in answer

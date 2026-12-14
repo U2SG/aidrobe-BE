@@ -22,7 +22,11 @@ from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, plan_fea
 from app.application.ask.design_date import contains_conflicting_iso_date
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
 from app.application.ask.outfit_comparison import OutfitEvidence, compare_outfit_evidence, outfit_evidence
-from app.application.ask.outfit_description import climate_description_needed, describe_climate_outfit
+from app.application.ask.outfit_description import (
+    climate_description_needed,
+    describe_climate_outfit,
+    describe_verified_outfit,
+)
 from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
@@ -34,6 +38,7 @@ from app.application.ports.llm_context import (
     DESCRIPTION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
+    GROUNDED_OUTFIT_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -491,6 +496,7 @@ class AskButler:
         policy = current_ask_execution_policy()
         self.scoped_setup = compact and policy is not None and policy.policy_version in SCOPED_ASK_POLICY_VERSIONS
         self.efficient = compact and policy is not None and policy.policy_version in EFFICIENT_ASK_POLICY_VERSIONS
+        self.grounded_voice = compact and policy is not None and policy.policy_version == GROUNDED_OUTFIT_POLICY_VERSION
         self.weather_required = (
             design_constraints is not None and not optional_design and policy is not None
             and policy.policy_version in WEATHER_EVIDENCE_POLICY_VERSIONS
@@ -854,6 +860,12 @@ class AskButler:
             "Season/material tags don't establish warmth, waterproofness or comfort. "
             "Do not claim adoption or wear; verified outfits are drafts."
         )
+        if self.grounded_voice:
+            details += (
+                " Once an outfit is verified, return its exact selected positions and a concise answer. "
+                "The server will describe the selected garments and real changes using recorded facts. "
+                "Do not invent performance claims or add other garments. General replies stay conversational."
+            )
         if self.scoped_setup:
             details += (
                 " Use only the necessary brief fields. Normal outfit requirements belong in goal, scene or notes, "
@@ -1675,4 +1687,11 @@ class AskButler:
             await report_ask_process(EVIDENCE_ACTIVITY, {
                 "stage": "outfit_limits", "weather_checked": weather is not None,
             })
+        elif self.grounded_voice and self.design_constraints is not None and self.task_plan is not None:
+            self.selected_description = describe_verified_outfit(
+                items, locale=self.lang, previous_item_ids=self.current_outfit_ids,
+                previous_categories=self.task_plan.source_item_categories,
+                comparison=self.selected_comparison, preferences=self.effective_preferences,
+                target_date=self.authoritative_date,
+            )
         return items

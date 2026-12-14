@@ -93,7 +93,7 @@ from app.application.ports.llm_context import (
     COMPANION_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
-    GROUNDED_LOOKUP_POLICY_VERSION,
+    GROUNDED_LOOKUP_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
@@ -1347,7 +1347,7 @@ async def answer_question(
         and settings.ENABLE_ASK_CONVERSATIONS and settings.ENABLE_DESIGNER_SESSIONS
         and not design_requested and not materials and not inspiration_only and focused_item_id is None
     )
-    if unified_implicit and policy is not None and policy.policy_version == GROUNDED_LOOKUP_POLICY_VERSION:
+    if unified_implicit and policy is not None and policy.policy_version in GROUNDED_LOOKUP_POLICY_VERSIONS:
         lookup = parse_exact_wardrobe_lookup(question)
         if lookup is not None:
             assert request_id is not None

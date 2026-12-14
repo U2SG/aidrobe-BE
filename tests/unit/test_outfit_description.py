@@ -2,7 +2,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.application.ask.outfit_description import climate_description_needed, describe_climate_outfit
+from app.application.ask.outfit_description import (
+    climate_description_needed,
+    describe_climate_outfit,
+    describe_verified_outfit,
+)
 from app.common.enums import FitScene
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
@@ -58,3 +62,59 @@ def test_unknown_attributes_and_missing_formality_do_not_become_claims():
 def test_description_never_invents_an_outfit_for_empty_selection():
     with pytest.raises(ValueError):
         describe_climate_outfit([], locale="zh", weather_checked=False, occasion=None, comparison=None)
+
+
+def test_ordinary_verified_outfit_has_factual_labels_and_aesthetic_reason():
+    items = [piece("top", "white", "cotton"), piece("bottom", "black", "wool"),
+             piece("shoes", "black", "leather")]
+    result = describe_verified_outfit(
+        items, locale="zh", previous_item_ids=set(), previous_categories={},
+        comparison=None, preferences={},
+    )
+    assert "白色棉质上衣、黑色羊毛下装、黑色皮质鞋子" in result
+    assert "黑白对比" in result
+    assert "PRIVATE_RAW_TITLE" not in result
+    assert "保暖" not in result and "舒适" not in result
+
+
+def test_verified_local_edit_describes_actual_retained_pieces_and_color_preference():
+    old_top, new_top = piece("top", "white", "cotton"), piece("top", "blue", "wool")
+    bottom, shoes = piece("bottom", "black", "wool"), piece("shoes", "black", "leather")
+    result = describe_verified_outfit(
+        [new_top, bottom, shoes], locale="zh",
+        previous_item_ids={old_top.id, bottom.id, shoes.id},
+        previous_categories={str(old_top.id): "top", str(bottom.id): "bottom", str(shoes.id): "shoes"},
+        comparison=None, preferences={"positive": [{"type": "color", "value": "blue"}]},
+    )
+    assert "这次只换上衣" in result and "蓝色羊毛上衣" in result
+    assert "黑色羊毛下装、黑色皮质鞋子都照旧" in result
+    assert "配色上有个呼应" in result and "偏好的颜色" in result
+    assert "白色" not in result
+
+
+def test_verified_additive_outfit_keeps_original_and_does_not_invent_unknown_attributes():
+    items = [piece("top", "private color", "PRIVATE_MATERIAL"), piece("bottom", "black", "wool"),
+             piece("shoes", "black", "leather")]
+    outerwear = piece("outerwear", "navy", "wool")
+    result = describe_verified_outfit(
+        [*items, outerwear], locale="en", previous_item_ids={item.id for item in items},
+        previous_categories={str(item.id): item.category for item in items},
+        comparison={"dimensions": [{"axis": "formality", "direction": "first"}]}, preferences={},
+    )
+    assert "I'd add navy wool outerwear" in result and "as they are" in result
+    assert "PRIVATE_MATERIAL" not in result and "private color" not in result
+    assert "recorded formality is higher" in result
+
+
+def test_removing_a_layer_is_not_described_as_only_replacing_one_slot():
+    items = [piece("top", "blue", "cotton"), piece("bottom", "black", "wool"),
+             piece("shoes", "black", "leather")]
+    old_top, old_coat = piece("top", "white", "cotton"), piece("outerwear", "navy", "wool")
+    previous = [old_top, old_coat, *items[1:]]
+    result = describe_verified_outfit(
+        items, locale="zh", previous_item_ids={item.id for item in previous},
+        previous_categories={str(item.id): item.category for item in previous},
+        comparison=None, preferences={},
+    )
+    assert "只换" not in result and "外套" not in result
+    assert "保留" in result

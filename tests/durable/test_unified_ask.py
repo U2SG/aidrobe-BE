@@ -11,7 +11,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import GROUNDED_LOOKUP_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import GROUNDED_OUTFIT_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -54,7 +54,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == GROUNDED_LOOKUP_POLICY_VERSION
+            assert policy is not None and policy.policy_version == GROUNDED_OUTFIT_POLICY_VERSION
             names = {tool.name for tool in tools}
             if question in (CHAT, PREFERENCE):
                 assert not names
@@ -113,7 +113,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             primary = [positions["top", color], positions["bottom", "black"], positions["shoes", "black"]]
             checked = await execute("validate_outfit", {"positions": primary})
             assert checked.content["valid"] is True
-            return answer("这套搭配已核实。", "outfit", primary)
+            return answer("保证舒服，不会太闷，配红色腰带。", "outfit", primary)
 
     engine = create_async_engine(postgres_url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -186,6 +186,8 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 """), {"owner": owner})).mappings().one()
                 if question == DESIGN:
                     first_state = (actual["design_constraints"], state["last_outfit"], state["active_constraints"])
+                    assert "白色羊毛上衣" in saved["answer"] and "黑白对比" in saved["answer"]
+                    assert "保证" not in saved["answer"] and "红色腰带" not in saved["answer"]
                     assert set(saved["item_refs"]) == {ids["top", "white"], ids["bottom", "black"],
                                                         ids["shoes", "black"]}
                 elif question != EDIT:
@@ -227,6 +229,9 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                         """), {"owner": owner, "conv": conv})).mappings().one()
                         assert len(saved_trip["plan_json"]["daily_outfits"]) == 5
                 else:
+                    assert "这次只换上衣" in saved["answer"] and "蓝色羊毛上衣" in saved["answer"]
+                    assert "都照旧" in saved["answer"] and "偏好的颜色" in saved["answer"]
+                    assert "不会太闷" not in saved["answer"] and "红色腰带" not in saved["answer"]
                     assert set(saved["item_refs"]) == {ids["top", "blue"], ids["bottom", "black"],
                                                         ids["shoes", "black"]}
                     assert (await db.execute(text("""
