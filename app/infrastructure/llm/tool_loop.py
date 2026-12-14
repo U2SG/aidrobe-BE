@@ -19,8 +19,8 @@ from app.application.ask.material_scope import current_deferred_material_prompt
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
-    WEATHER_EVIDENCE_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
+    WEATHER_EVIDENCE_POLICY_VERSIONS,
     ProviderRequestLedgerError,
     ToolReplayUnsafe,
     complete_provider_tool_round,
