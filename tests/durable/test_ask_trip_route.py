@@ -132,3 +132,110 @@ async def test_trip_draft_and_short_followup_never_enter_single_outfit_loop(
                 """), {"owner": owner}) in (1, 2)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize("recover_legacy_failure", [False, True])
+async def test_conversational_trip_collects_followup_and_reuses_saved_list(
+    postgres_url, monkeypatch, recover_legacy_failure,
+):
+    settings = get_settings()
+    for key, value in {
+        "ENABLE_ASK_AIDROBE": True, "ENABLE_ASK_TOOLS": True, "ENABLE_ASK_CONVERSATIONS": True,
+        "ENABLE_DESIGNER_SESSIONS": True, "ENABLE_ASK_STRUCTURED_OUTPUT": True, "ENABLE_COST_GUARD": False,
+        "ENABLE_PREFERENCE_MEMORY": False, "ENABLE_PACKING_LIST": True, "ENABLE_PACKING_PLANNER": True,
+        "LLM_PROVIDER": "qwen", "QWEN_API_KEY": "fixture", "DURABLE_CANONICAL_ANSWER_STREAM_ENABLED": True,
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+    owner, conv, thread = uuid4(), uuid4(), str(uuid4())
+    first = "我要出门旅游，帮我打个包吧"
+    details = "我要去苏州，3天，后天出发，晚上到"
+    now = datetime.now(UTC)
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    runtime = RuntimeActivities(factory, AidrobePlugin(NoModel, lambda: None))
+    env = ActivityEnvironment()
+    try:
+        async with factory.begin() as db:
+            db.add(User(id=owner))
+            await db.flush()
+            db.add(UserSettings(user_id=owner, locale="zh-CN", timezone="UTC"))
+            db.add(AskConversation(id=conv, user_id=owner, styling_revision=0,
+                                   message_count=4 if recover_legacy_failure else 0))
+            for slot, color in (
+                ("top", "white"), ("top", "blue"), ("bottom", "black"),
+                ("bottom", "gray"), ("outerwear", "navy"), ("shoes", "black"),
+            ):
+                db.add(WardrobeItem(
+                    id=uuid4(), user_id=owner, title=f"{color} {slot}", category=slot, color_main=color,
+                    status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
+                ))
+            await db.flush()
+            if recover_legacy_failure:
+                for index, question in enumerate((first, details)):
+                    stamp = now - timedelta(seconds=2-index)
+                    turn = AskSession(user_id=owner, question=question, answer="没能核实",
+                                      context={"failure_reason": "budget_exhausted"}, item_refs=[], tokens_used=1000)
+                    db.add(turn)
+                    await db.flush()
+                    for role, content in (("user", question), ("assistant", "没能核实")):
+                        db.add(AskMessage(conversation_id=conv, user_id=owner, ask_session_id=turn.id,
+                                          role=role, content=content, created_at=stamp))
+        target = (now - timedelta(seconds=1)).date() + timedelta(days=2) if recover_legacy_failure else None
+        questions = ("再试一次", "继续") if recover_legacy_failure else (first, details, "再试一次")
+        first_id = None
+        for question in questions:
+            run = str(uuid4())
+            async with factory.begin() as db:
+                await admit(db, owner, thread, {
+                    "threadId": thread, "runId": run,
+                    "messages": [{"id": "q", "role": "user", "content": question}],
+                }, [{"aggregate_type": "ask_conversation", "aggregate_id": str(conv),
+                     "expected_revision": 0}], run, register_thread=True)
+                admission = (await db.execute(text("""
+                    SELECT workflow_id,created_at FROM agent_runs WHERE tenant_id=:owner AND run_id=:run
+                """), {"owner": owner, "run": run})).one()
+                if question == details:
+                    target = admission.created_at.date() + timedelta(days=2)
+            ref = RunRef(str(owner), thread, run, admission.workflow_id, 0)
+            assert await env.run(runtime.prepare, ref) == "ready"
+            assert await env.run(runtime.decide, ref) == "committed"
+            assert await env.run(runtime.decide, ref) == "committed"
+            assert await env.run(runtime.narrate, ref) == "committed"
+            assert await env.run(runtime.settle, ref, "committed") == "completed"
+            async with runtime.transaction(ref) as db:
+                answer = (await db.execute(text("""
+                    SELECT answer,tokens_used,context FROM ask_sessions
+                    WHERE user_id=:owner ORDER BY created_at DESC LIMIT 1
+                """), {"owner": owner})).mappings().one()
+                assert answer["tokens_used"] == 0 and answer["context"]["failure_reason"] is None
+                assert answer["context"]["answer_kind"] == "packing"
+                packs = (await db.execute(text("""
+                    SELECT id,days,destination,departure_date,items,plan_json
+                    FROM packing_lists WHERE user_id=:owner
+                """), {"owner": owner})).mappings().all()
+                if question == first:
+                    assert not packs
+                    assert all(
+                        phrase in answer["answer"] for phrase in ("去哪儿", "去几天", "什么时候出发")
+                    )
+                    assert answer["context"]["pending_trip"]["destination"] is None
+                else:
+                    assert len(packs) == 1
+                    pack = packs[0]
+                    assert (pack["destination"], pack["days"], pack["departure_date"]) == ("苏州", 3, target)
+                    assert len(pack["plan_json"]["daily_outfits"]) == 3
+                    assert pack["items"]
+                    assert answer["context"]["resolved_trip"]["arrival_period"] == "晚上"
+                    if first_id is None:
+                        assert "晚上到" in answer["answer"] and "第1天" in answer["answer"]
+                        first_id = pack["id"]
+                    else:
+                        assert pack["id"] == first_id
+                assert await db.scalar(text("""
+                    SELECT count(*) FROM agent_provider_requests WHERE tenant_id=:owner
+                """), {"owner": owner}) == 0
+                assert await db.scalar(text("""
+                    SELECT styling_revision FROM ask_conversations WHERE id=:conv
+                """), {"conv": conv}) == 0
+    finally:
+        await engine.dispose()

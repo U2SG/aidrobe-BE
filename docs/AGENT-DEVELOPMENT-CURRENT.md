@@ -196,3 +196,30 @@ safe description. This is a limited grounding contract, not semantic verificatio
 measure natural narration use and actual quality before deployment. Climate-sensitive descriptions
 retain existing safeguards. No extra provider or database schema. No new canned occasion failures.
 Candidate code and tests require CI, then isolated fresh-sample acceptance. Not deployed.
+
+## Runtime/15 — collect an explicit packing itinerary across consecutive turns
+
+Real local account (read-only evidence, 2026-12-14): “我要出门旅游，帮我打个包吧”
+ended unverified_outfit (8785 tokens); “我要去苏州，3天，后天出发，晚上到”
+ended budget_exhausted (15113 tokens). Neither was routed into the packing planner.
+Root cause: literal packing gate missed the first colloquial request, and the old route
+only inherited short confirmations, not itinerary fields.
+
+New Runtime/15 extends the existing rule-planner entry, not a second agent or memory store.
+Explicit packing paraphrases create a conversation-local pending itinerary; date, city,
+duration and arrival period may be supplied in successive bounded itinerary-only replies.
+Only consecutive completed pairs for the same owner/conversation after reset are eligible.
+Earlier failed turns may be recovered from their own user messages, not assistant claims.
+Relative dates use the local day of the turn supplying the date; retries do not rebase.
+Completed trip retries reuse the existing list. General chat, mixed/unsupported clauses
+and complex packing constraints do not silently become a new itinerary. Current supported
+follow-up grammar is deliberately limited; a general typed packing tool for the model
+remains future work. The packing planner retains existing weather, ownership, season,
+commit and idempotency checks. Arrival period is acknowledged; daily planner still uses
+departure day as day one. No schema/contract migration or additional provider calls.
+The packing clarification and factual list summary remain deterministic UI copy, distinct
+from Runtime/14's model narration; no new canned failure response was introduced.
+
+Regression coverage uses the exact two-turn failure and recovery from historical failed turns,
+checks actual saved daily outfits, unchanged design revision and zero provider requests.
+CI and isolated real acceptance required before local-account deployment.

@@ -2,7 +2,16 @@ from datetime import date
 
 import pytest
 
-from app.application.ask.trip_request import companion_trip_voice, is_trip_continuation, parse_trip_request
+from app.application.ask.trip_request import (
+    companion_trip_voice,
+    continue_conversational_trip,
+    is_trip_continuation,
+    parse_conversational_trip,
+    parse_itinerary_reply,
+    parse_trip_request,
+    pending_trip_context,
+    trip_from_context,
+)
 
 REQUEST = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
 DAY = date(2026, 12, 14)
@@ -48,3 +57,44 @@ def test_companion_copy_is_specific_and_does_not_claim_complete_outfit():
     assert "挑了7件" in answer and "还有1天" in answer
     assert "鞋子" in answer and "留待确认" in answer and "天气还没查到" in answer
     assert "已验证保暖" not in answer and "没能核实穿搭建议" not in answer
+
+
+def test_conversational_packing_collects_itinerary_without_repeating_pack_keyword():
+    first = "我要出门旅游，帮我打个包吧"
+    assert parse_trip_request(first, DAY) is None
+    pending = parse_conversational_trip(first, DAY)
+    assert pending is not None
+    assert pending.destination is None and pending.days is None and pending.departure is None
+    restored = trip_from_context(pending_trip_context(pending))
+    assert restored is not None
+    full = continue_conversational_trip(restored, "我要去苏州，3天，后天出发，晚上到", DAY)
+    assert full is not None
+    assert (full.destination, full.days, full.departure) == ("苏州", 3, date(2026, 12, 16))
+    assert full.arrival_period == "晚上"
+    assert full.inherited and not full.needs_clarification
+
+
+def test_partial_itinerary_preserves_original_date_anchor():
+    pending = parse_conversational_trip("帮我收拾一下行李", DAY)
+    assert pending is not None
+    dated = continue_conversational_trip(pending, "后天出发", DAY)
+    assert dated is not None and dated.departure == date(2026, 12, 16)
+    full = continue_conversational_trip(dated, "去苏州旅游，三天", date(2026, 12, 15))
+    assert full is not None and full.departure == date(2026, 12, 16)
+    assert full.days == 3 and full.destination == "苏州"
+
+
+@pytest.mark.parametrize("message", [
+    "我今天有点累", "去上班", "帮我换蓝色上衣", "3天后要开会", "3天，5天",
+    "明天，后天出发", "明天出发，顺便帮我换件衣服", "不用打个包了",
+])
+def test_itinerary_reply_does_not_absorb_unrelated_or_conflicting_turns(message):
+    assert parse_itinerary_reply(message, DAY) is None
+
+
+def test_cancelled_or_complex_trip_is_not_silently_planned():
+    assert parse_conversational_trip("我要旅游，不用打个包", DAY) is None
+    assert parse_conversational_trip("我要旅游，别准备一下行李", DAY) is None
+    pending = parse_conversational_trip("去苏州旅行，帮我打个包，不带鞋", DAY)
+    assert pending is not None and pending.needs_clarification
+    assert continue_conversational_trip(pending, "3天，后天出发", DAY) is None

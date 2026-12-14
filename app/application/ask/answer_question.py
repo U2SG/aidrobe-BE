@@ -63,7 +63,16 @@ from app.application.ask.purchase_context import (
 )
 from app.application.ask.styling import StylingRevisionConflict, StylingService, conflict, fingerprint, lock_request
 from app.application.ask.task_plan import explicit_conversation_only, explicit_no_design_mutation
-from app.application.ask.trip_request import companion_trip_voice, is_trip_continuation, parse_trip_request
+from app.application.ask.trip_request import (
+    companion_trip_voice,
+    continue_conversational_trip,
+    is_trip_continuation,
+    parse_conversational_trip,
+    parse_itinerary_reply,
+    parse_trip_request,
+    pending_trip_context,
+    trip_from_context,
+)
 from app.application.ask.wardrobe_context import (
     WardrobeContext,
     build_wardrobe_context,
@@ -91,10 +100,11 @@ from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
+    CONVERSATIONAL_TRIP_POLICY_VERSION,
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_LOOKUP_POLICY_VERSIONS,
-    RANKED_OUTFIT_POLICY_VERSION,
+    RANKED_OUTFIT_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
     ask_candidate_fingerprint,
     current_ask_execution_policy,
@@ -1073,6 +1083,59 @@ async def _answer_trip_turn(
                 previous_day = local_datetime(user_message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
                 break
     trip = parse_trip_request(question, admission_day, previous, previous_day)
+    policy = current_ask_execution_policy()
+    conversational_trip = policy is not None and policy.policy_version == CONVERSATIONAL_TRIP_POLICY_VERSION
+    if conversational_trip:
+        fresh_trip = parse_conversational_trip(question, admission_day)
+        if not is_trip_continuation(question):
+            trip = None
+        if fresh_trip is not None:
+            trip = fresh_trip
+        elif is_trip_continuation(question) or parse_itinerary_reply(question, admission_day) is not None:
+            # Recover only consecutive completed user/assistant pairs from
+            # this conversation, after the user's memory reset fence.
+            recent = await repo.list_messages(user_id, conversation.id, limit=6, after=reset_at, latest=True)
+            pairs = []
+            for index in range(len(recent) - 1, 0, -2):
+                user_message, assistant_message = recent[index - 1:index + 1]
+                if (
+                    user_message.role != "user" or assistant_message.role != "assistant"
+                    or user_message.ask_session_id is None
+                    or user_message.ask_session_id != assistant_message.ask_session_id
+                ):
+                    break
+                pairs.append(user_message)
+            prior_rows = {
+                row.id: row for row in await session.scalars(select(AskSession).where(
+                    AskSession.user_id == user_id,
+                    AskSession.id.in_([message.ask_session_id for message in pairs]),
+                ))
+            }
+            pending = None
+            for message in reversed(pairs):
+                if message.ask_session_id is None:
+                    pending = None
+                    continue
+                row = prior_rows.get(message.ask_session_id)
+                prior_context = (row.context or {}) if row is not None else {}
+                pending_state = trip_from_context(prior_context.get("pending_trip"))
+                if pending_state is None and is_trip_continuation(question):
+                    pending_state = trip_from_context(prior_context.get("resolved_trip"))
+                if pending_state is not None:
+                    pending = pending_state
+                elif prior_context.get("failure_reason"):
+                    # Older clients may already have hit the single-outfit
+                    # fallback. Reconstruct from user messages, not assistant
+                    # assertions; never cross an unrelated completed turn.
+                    day = local_datetime(message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
+                    recovered = parse_conversational_trip(message.content, day)
+                    pending = recovered or (
+                        continue_conversational_trip(pending, message.content, day) if pending is not None else None
+                    )
+                else:
+                    pending = None
+            if pending is not None:
+                trip = continue_conversational_trip(pending, question, admission_day) or trip
     message_count = conversation.message_count
     # A new explicit itinerary wins over a generic "what to pack" read.
     saved_answer = (
@@ -1112,6 +1175,18 @@ async def _answer_trip_turn(
                     "in the packing form."
                     if english else "旅行的事我记着呢，有些行程或穿衣要求还需要确认，先在清单里核对一下就好。"
                 )
+            elif conversational_trip:
+                missing_fields = []
+                if trip.destination is None:
+                    missing_fields.append("where you're going" if english else "去哪儿")
+                if trip.days is None:
+                    missing_fields.append("how long you'll be away" if english else "去几天")
+                if trip.departure is None:
+                    missing_fields.append("when you're leaving" if english else "什么时候出发")
+                answer_text = (
+                    "Sure, I'll help you pack. Tell me " + ", and ".join(missing_fields) + "."
+                    if english else "好，我帮你收拾行李。告诉我" + "、".join(missing_fields) + "就行。"
+                )
             elif trip.days is None:
                 answer_text = (
                     "Sounds like a trip worth packing for! How many days should I plan?"
@@ -1145,6 +1220,12 @@ async def _answer_trip_turn(
                 missing_outerwear="outerwear" in categories,
                 weather_summary=plan.get("weather_summary"),
             )
+            if conversational_trip and trip.arrival_period is not None:
+                answer_text += (
+                    " I've counted departure day as day one; tell me if you meant full days after arrival."
+                    if english else "你说的是" + trip.arrival_period + "到，我先把出发当天算作第1天；"
+                    "如果是抵达后再玩几天，可以接着调整。"
+                )
     else:
         raise AssertionError("Trip routing has no request or saved answer")
 
@@ -1191,6 +1272,8 @@ async def _answer_trip_turn(
     }
     if intent is not None:
         context["trip_intent"] = {"is_trip": True, "duration_days": intent.duration_days}
+    if conversational_trip and trip is not None:
+        context["pending_trip" if intent is not None else "resolved_trip"] = pending_trip_context(trip)
     if draft is not None:
         context["packing_list_id"] = str(draft.id)
         context["trip_date_assumed"] = bool(trip is not None and trip.date_assumed)
@@ -2090,7 +2173,7 @@ async def answer_question(
                     # free-form performance claims, determine the saved answer.
                     answer_text = butler.selected_description
                     if (
-                        policy is not None and policy.policy_version == RANKED_OUTFIT_POLICY_VERSION
+                        policy is not None and policy.policy_version in RANKED_OUTFIT_POLICY_VERSIONS
                         and optional_design and not butler.selected_climate_description
                     ):
                         answer_text = (

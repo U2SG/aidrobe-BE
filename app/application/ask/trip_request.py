@@ -1,7 +1,7 @@
 """Narrow explicit travel intent before the single-outfit provider loop."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 _PACK = re.compile(
@@ -38,6 +38,7 @@ class TripRequest:
     inherited: bool = False
     scene: str = "casual"
     needs_clarification: bool = False
+    arrival_period: str | None = None
 
 
 def is_trip_continuation(question: str) -> bool:
@@ -115,6 +116,144 @@ def parse_trip_request(
         scene = "casual"
     return TripRequest(city, days, departure, assumed, inherited, scene,
                        invalid_date or len(dates) > 1 or complex_date or len(cities) > 1 or extra_constraints)
+
+
+# Only the new runtime uses conversational collection. A pending trip is
+# scoped to consecutive completed turns, not a global travel/chat mode.
+_PACK_VARIANT = re.compile(r"打(?:个|一个|一份)包|收拾(?:一下|好)?行李|准备(?:一下)?行李")
+_CANCEL_PACKING = re.compile(
+    r"(?:不用|不要|不需要|不想|别|先不|取消)\s*(?:再)?"
+    r"(?:打(?:个|一个|一份)?包|收拾(?:一下|好)?行李|准备(?:一下)?行李)"
+)
+_REPLY_PLACE = re.compile(
+    r"(?:(?:我(?:要|想|打算|计划)?|打算|计划)?(?:去|到|前往))"
+    r"([\u4e00-\u9fff]{2,12}?)(?:玩|旅游|旅行|度假|出差)?"
+)
+_REPLY_DURATION = re.compile(r"(?:待|玩|住|去)?(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*天(?:左右|吧)?")
+_REPLY_DATE = re.compile(r"(?:今天|明天|后天|\d{4}-\d{2}-\d{2})(?:出发|走)?")
+_REPLY_ARRIVAL = re.compile(r"(早上|上午|中午|下午|晚上|晚间|凌晨)(?:到达|抵达|到)")
+_REPLY_BARE_PLACE = re.compile(r"[\u4e00-\u9fff]{2,8}")
+
+
+def parse_itinerary_reply(question: str, local_day: date) -> TripRequest | None:
+    """Parse unambiguous itinerary-only fields, not arbitrary natural conversation.
+
+    A caller must additionally establish an active packing request. Unrecognized
+    clauses, conflicting values and unrelated questions do not inherit a trip.
+    """
+    if len(question) > 200 or _COMPLEX.search(question) or _CANCEL_PACKING.search(question):
+        return None
+    parts = [part.strip() for part in re.split(r"[，,。；;、\n]+", question.strip()) if part.strip()]
+    city: str | None = None
+    days: int | None = None
+    departure: date | None = None
+    arrival: str | None = None
+    unmatched: list[str] = []
+    for part in parts:
+        if match := _REPLY_DURATION.fullmatch(part):
+            if days is not None:
+                return None
+            raw = match.group(1)
+            days = int(raw) if raw.isascii() else _duration(raw)
+            if not 1 <= days <= 90:
+                return None
+        elif _REPLY_DATE.fullmatch(part):
+            if departure is not None:
+                return None
+            raw = part.removesuffix("出发").removesuffix("走")
+            offsets = {"今天": 0, "明天": 1, "后天": 2}
+            try:
+                departure = local_day + timedelta(days=offsets[raw]) if raw in offsets else date.fromisoformat(raw)
+            except ValueError:
+                return None
+        elif match := _REPLY_ARRIVAL.fullmatch(part):
+            if arrival is not None:
+                return None
+            arrival = match.group(1)
+        elif match := _REPLY_PLACE.fullmatch(part):
+            if city is not None:
+                return None
+            city = match.group(1)
+        else:
+            unmatched.append(part)
+    if unmatched:
+        # A bare place is safe to consider only in a clearly structured
+        # itinerary with both duration and departure, never a lone chat reply.
+        if len(unmatched) != 1 or city is not None or days is None or departure is None:
+            return None
+        if not _REPLY_BARE_PLACE.fullmatch(unmatched[0]):
+            return None
+        city = unmatched[0]
+    if not any((city, days, departure, arrival)):
+        return None
+    if city is not None and days is None and departure is None and arrival is None:
+        if not re.search(r"旅游|旅行|度假|出差|玩$|(?:市|县|区|省|国)$", question):
+            return None
+    return TripRequest(
+        city, days, departure, scene="business" if "出差" in question else "casual", arrival_period=arrival,
+    )
+
+
+def parse_conversational_trip(question: str, local_day: date) -> TripRequest | None:
+    if _CANCEL_PACKING.search(question):
+        return None
+    normalized = _PACK_VARIANT.sub("打包", question)
+    if _PACK_VARIANT.search(question) and "行李" in question and not _TRAVEL.search(normalized):
+        normalized += "，旅行"
+    return parse_trip_request(normalized, local_day)
+
+
+def continue_conversational_trip(pending: TripRequest, question: str, local_day: date) -> TripRequest | None:
+    if is_trip_continuation(question):
+        return replace(pending, inherited=True)
+    if pending.needs_clarification:
+        return None
+    update = parse_itinerary_reply(question, local_day)
+    if update is None:
+        return None
+    # Explicitly supplied fields replace earlier provisional ones. Missing
+    # fields keep their original date anchor rather than reinterpret history.
+    return TripRequest(
+        update.destination or pending.destination,
+        update.days if update.days is not None else pending.days,
+        update.departure or pending.departure,
+        date_assumed=pending.date_assumed and update.departure is None,
+        inherited=True,
+        scene="business" if "出差" in question else pending.scene,
+        arrival_period=update.arrival_period or pending.arrival_period,
+    )
+
+
+def pending_trip_context(trip: TripRequest) -> dict[str, object]:
+    return {
+        "destination": trip.destination, "days": trip.days,
+        "departure": trip.departure.isoformat() if trip.departure else None,
+        "date_assumed": trip.date_assumed, "scene": trip.scene,
+        "needs_clarification": trip.needs_clarification, "arrival_period": trip.arrival_period,
+    }
+
+
+def trip_from_context(raw: object) -> TripRequest | None:
+    if not isinstance(raw, dict):
+        return None
+    city, days, departure = raw.get("destination"), raw.get("days"), raw.get("departure")
+    scene, arrival = raw.get("scene"), raw.get("arrival_period")
+    if (
+        (city is not None and (not isinstance(city, str) or not 1 <= len(city) <= 120))
+        or (days is not None and (type(days) is not int or not 1 <= days <= 90))
+        or (departure is not None and not isinstance(departure, str))
+        or scene not in ("casual", "business")
+        or (arrival is not None and arrival not in ("早上", "上午", "中午", "下午", "晚上", "晚间", "凌晨"))
+    ):
+        return None
+    try:
+        day = date.fromisoformat(departure) if departure else None
+    except ValueError:
+        return None
+    return TripRequest(
+        city, days, day, date_assumed=raw.get("date_assumed") is True, inherited=True, scene=scene,
+        needs_clarification=raw.get("needs_clarification") is True, arrival_period=arrival,
+    )
 
 
 def companion_trip_voice(

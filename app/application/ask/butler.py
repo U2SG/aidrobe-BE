@@ -40,7 +40,7 @@ from app.application.ports.llm_context import (
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_OUTFIT_POLICY_VERSIONS,
-    RANKED_OUTFIT_POLICY_VERSION,
+    RANKED_OUTFIT_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -502,7 +502,7 @@ class AskButler:
         self.grounded_voice = (
             compact and policy is not None and policy.policy_version in GROUNDED_OUTFIT_POLICY_VERSIONS
         )
-        self.ranked_preflight = policy is not None and policy.policy_version == RANKED_OUTFIT_POLICY_VERSION
+        self.ranked_preflight = policy is not None and policy.policy_version in RANKED_OUTFIT_POLICY_VERSIONS
         self.soft_casual = self.ranked_preflight and optional_design
         self.weather_required = (
             design_constraints is not None and not optional_design and policy is not None
