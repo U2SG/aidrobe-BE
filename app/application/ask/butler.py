@@ -645,7 +645,9 @@ class AskButler:
                 if self.efficient:
                     properties["when"] = {
                         **properties["when"],
-                        "description": "Omit unless the current request changes the date; use today, tomorrow or YYYY-MM-DD.",
+                        "description": (
+                            "Omit unless the current request changes the date; use today, tomorrow or YYYY-MM-DD."
+                        ),
                     }
                     properties["notes"] = {
                         **properties["notes"],
