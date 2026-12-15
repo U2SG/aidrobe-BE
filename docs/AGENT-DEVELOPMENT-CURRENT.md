@@ -223,3 +223,44 @@ from Runtime/14's model narration; no new canned failure response was introduced
 Regression coverage uses the exact two-turn failure and recovery from historical failed turns,
 checks actual saved daily outfits, unchanged design revision and zero provider requests.
 CI and isolated real acceptance required before local-account deployment.
+
+## Runtime/16 — quality-first execution budget and useful validation progress
+
+Runtime/15 Backend 8097312 passed 12/12 CI; iOS e6d3c2b passed 2/2 CI.
+Isolated acceptance: the two-turn Suzhou packing request saved a real 3-day
+list with five distinct wardrobe pieces, zero text-model tokens; retry reused
+the same list. The ordinary indoor outfit matched all three requested IDs.
+Adding the named brown cotton outerwear still failed: four provider rounds,
+15489 tokens (14550 prompt / 939 completion), three equivalent scope rejections.
+The source parser did not recognize the garment adjectives between add and coat.
+
+Runtime/16 pins a quality-first budget for new Durable Runs. Unlimited dev
+uses 32K–64K according to complexity, normally eight rounds, up to 4096 output
+tokens per round, and at least 90s total deadline. Existing operator settings
+and explicit Durable overrides are respected; guarded environments retain their
+configured limits and quota admission uses the actual pinned ceiling. Old
+policy snapshots retain their prior execution semantics. Budget is permission
+to use resources, not a target. Do not truncate the user's evidence for cost.
+The measured input estimator reserves a final answer before another optional
+tool round. It is approximate, not a tokenizer or a guarantee against all
+provider/time failures. Forced tool rounds no longer have 512/1024 output caps
+under the new policy. No extra parallel memory store or provider route.
+
+Equivalent primary validation rejections (order-independent garment positions,
+same other parameters and failure, no new evidence) request a final useful
+answer rather than another identical check. The check is derived from replayed
+receipts/trace, not a second journal; changed candidates and genuinely new
+evidence remain eligible. This does not bypass final domain verification.
+Scoped optional-layer add/remove now supports descriptive garment names and
+retains original IDs; removal cannot silently replace the layer. Existing
+locks, revision, ownership, weather, season and completeness remain enforced.
+Only clear supported layer edits are handled by this narrow authorization;
+general natural-language mixed modifications remain a further design issue.
+Validated tool results expose the actual kept/added/removed positions to
+support natural narration; these are not permission to invent other items.
+
+Regression coverage: policy snapshots/guarded overrides; repeated rejection
+including checkpoint recovery; distinct candidate repair; final budget reserve;
+named layer addition and removal, exact IDs, denied unauthorized replacement,
+unchanged saved trip. No migration or public contract change. Latest CI and
+fresh isolated paid-provider acceptance are required before personal deployment.

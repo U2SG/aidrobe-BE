@@ -28,7 +28,13 @@ from app.application.ask.outfit_description import (
     describe_verified_outfit,
     render_verified_narration,
 )
-from app.application.ask.task_plan import DesignerPlanBudget, DesignerTaskPlan, build_designer_task_plan
+from app.application.ask.task_plan import (
+    DesignerPlanBudget,
+    DesignerTaskPlan,
+    build_designer_task_plan,
+    explicit_outerwear_edit,
+    is_outerwear_removal_plan,
+)
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
 from app.application.llm_prompts.self_critique import negative_preference_violations
@@ -40,6 +46,7 @@ from app.application.ports.llm_context import (
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_OUTFIT_POLICY_VERSIONS,
+    QUALITY_EXECUTION_POLICY_VERSION,
     RANKED_OUTFIT_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
@@ -502,6 +509,7 @@ class AskButler:
         self.grounded_voice = (
             compact and policy is not None and policy.policy_version in GROUNDED_OUTFIT_POLICY_VERSIONS
         )
+        self.quality_execution = policy is not None and policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
         self.ranked_preflight = policy is not None and policy.policy_version in RANKED_OUTFIT_POLICY_VERSIONS
         self.soft_casual = self.ranked_preflight and optional_design
         self.weather_required = (
@@ -884,6 +892,14 @@ class AskButler:
                     "The server will describe the selected garments and real changes using recorded facts. "
                     "Do not invent performance claims or add other garments. General replies stay conversational."
                 )
+        if self.quality_execution and self.optional_design:
+            details += (
+                " Write idiomatic Chinese if the user writes Chinese. For a garment marker [[item:N]], "
+                "do not repeat its color, material or name outside the marker. Explain changes based on "
+                "the exact before/after selections. Do not say a layer was removed if it wasn't there, "
+                "and do not mention another owned piece unless it was actually selected. "
+                "A rejected check is evidence to reconsider, not an instruction to retry unchanged."
+            )
         if self.scoped_setup:
             details += (
                 " Use only the necessary brief fields. Normal outfit requirements belong in goal, scene or notes, "
@@ -1085,6 +1101,8 @@ class AskButler:
                 "verification_required": plan.verification_required,
             },
         }
+        if self.quality_execution and is_outerwear_removal_plan(plan):
+            result["task_plan"]["remove_without_replacement"] = ["outerwear"]
         if self.weather_required:
             result["weather_required"] = True
         if self.authoritative_date is not None:
@@ -1119,7 +1137,15 @@ class AskButler:
             policy is None or policy.policy_version not in SCHEDULED_DESIGN_POLICY_VERSIONS
             or not (self._candidate_snapshot_complete or self._candidate_snapshot_sampled) or self.task_plan is None
             or self.design_constraints is None or self.design_constraints.scene == "travel"
-            or not explicit_indoor_design(self.question) or self.focused_item_id is not None
+            or (
+                not explicit_indoor_design(self.question)
+                and not (
+                    self.quality_execution and self._candidate_snapshot_complete
+                    and self.current_outfit_ids and not self.weather_required
+                    and explicit_outerwear_edit(self.question) is not None
+                )
+            )
+            or self.focused_item_id is not None
         ):
             return []
         # The old sample was selected for today's season. Only a complete
@@ -1439,6 +1465,8 @@ class AskButler:
         if selected_ids & {uuid.UUID(item_id) for item_id in plan.change_item_ids}:
             return "replace the pieces marked for change"
         target_slots = set(plan.target_slots)
+        if is_outerwear_removal_plan(plan) and any(item.category == "outerwear" for item in items):
+            return "remove the outerwear without a replacement"
         if any(item.id not in required_ids and item.category not in target_slots for item in items):
             return "only planned wardrobe slots may change"
         for slot in plan.required_target_slots:
@@ -1635,6 +1663,20 @@ class AskButler:
                 "Copy reply_kind and referenced_items exactly into your final JSON. "
                 "Describe only these verified pieces, using their wardrobe attributes."
             )
+            if self.quality_execution and self.optional_design:
+                selected_ids = {item.id for item in items}
+                result["actual_changes"] = {
+                    "kept_positions": [
+                        pos for pos, item in zip(positions, items, strict=True) if item.id in self.current_outfit_ids
+                    ],
+                    "added_positions": [
+                        pos for pos, item in zip(positions, items, strict=True) if item.id not in self.current_outfit_ids
+                    ],
+                    "removed_positions": sorted(
+                        self._known_positions[item_id] for item_id in self.current_outfit_ids - selected_ids
+                        if item_id in self._known_positions
+                    ),
+                }
         if args.alternative_positions is not None:
             other_positions = _positions(args.alternative_positions, len(self.item_ids), limit=8)
             if other_positions is None or frozenset(other_positions) == key:

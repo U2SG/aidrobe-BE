@@ -8,8 +8,14 @@ from app.application.ask.task_plan import (
     build_designer_task_plan,
     explicit_conversation_only,
     explicit_no_design_mutation,
+    explicit_outerwear_edit,
+    is_outerwear_removal_plan,
 )
-from app.application.ports.llm_context import DESIGNER_SCHEDULER_POLICY_VERSION, AskExecutionPolicy
+from app.application.ports.llm_context import (
+    DESIGNER_SCHEDULER_POLICY_VERSION,
+    QUALITY_EXECUTION_POLICY_VERSION,
+    AskExecutionPolicy,
+)
 
 
 @pytest.fixture
@@ -878,3 +884,38 @@ def test_no_design_mutation_respects_current_turn_scope(question, read_only):
 ])
 def test_conversation_only_keeps_mixed_requests(question, conversation_only):
     assert explicit_conversation_only(question) is conversation_only
+
+def test_named_optional_layer_addition_preserves_existing_outfit(outfit) -> None:
+    current, categories = outfit
+    plan = _plan(
+        "在刚才那套上加一件棕色棉质外套，其他都不动。", current, categories,
+        policy_version=QUALITY_EXECUTION_POLICY_VERSION,
+    )
+    assert plan.mode == "additive_refinement"
+    assert plan.target_slots == plan.required_target_slots == ["outerwear"]
+    assert set(plan.preserved_item_ids) == {str(item) for item in current}
+
+
+def test_optional_layer_removal_requires_no_replacement_and_keeps_core(outfit) -> None:
+    current, categories = outfit
+    outer = uuid4()
+    categories[outer] = "outerwear"
+    question = "外套不用了，原来的上衣、裤子和鞋子保持不变。"
+    plan = _plan(
+        question, [*current, outer], categories, policy_version=QUALITY_EXECUTION_POLICY_VERSION,
+    )
+    assert is_outerwear_removal_plan(plan)
+    assert plan.target_slots == ["outerwear"] and plan.required_target_slots == []
+    assert plan.change_item_ids == [str(outer)]
+    assert set(plan.preserved_item_ids) == {str(item) for item in current}
+    with pytest.raises(ValueError, match="locked"):
+        _plan(question, [*current, outer], categories, locked=[outer],
+              policy_version=QUALITY_EXECUTION_POLICY_VERSION)
+
+
+@pytest.mark.parametrize("question", [
+    "如果加一件外套会怎样？", "不要再加一件外套", "别加一件棕色外套",
+    "不要增加一件外套", "补充一条雨天注意事项", "举例：去掉外套",
+])
+def test_optional_layer_edit_does_not_authorize_hypothetical_or_negative_addition(question) -> None:
+    assert explicit_outerwear_edit(question) is None

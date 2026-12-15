@@ -9,7 +9,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.application.ports.llm_context import SCHEDULED_DESIGN_POLICY_VERSIONS, AskExecutionPolicy
+from app.application.ports.llm_context import (
+    QUALITY_EXECUTION_POLICY_VERSION,
+    SCHEDULED_DESIGN_POLICY_VERSIONS,
+    AskExecutionPolicy,
+)
 
 Slot = Literal["top", "bottom", "outerwear", "dress", "shoes"]
 PlanMode = Literal["local_adjustment", "additive_refinement", "full_redesign"]
@@ -448,6 +452,53 @@ def _preserved_slots(question: str, *, clause_scoped: bool = False) -> set[Slot]
     return result
 
 
+# A narrow, clause-local authorization for adding/removing an optional layer.
+# Garment attributes between the verb and the layer noun do not change scope.
+_LAYER_NOUN = r"(?:外套|大衣|夹克|风衣|羽绒服|外搭)"
+_LAYER_ADD = re.compile(
+    r"(?:加上|增加|添|加)(?:一?件)?[一-鿿]{0,10}?" + _LAYER_NOUN + r"(?:吧|就好|即可)?$"
+)
+_LAYER_REMOVE = re.compile(
+    r"(?:去掉|脱掉|拿掉|移除|取消|不要|不用|不需要|不穿|不加)"
+    r"(?!\s*(?:再)?(?:加|增加|添|换|更换|保留))"
+    r"(?:这件|那件|一件)?[一-鿿]{0,10}?" + _LAYER_NOUN + r"(?:了|吧)?$"
+    r"|" + _LAYER_NOUN + r"(?:就)?(?:不用了|不要了|不需要了|去掉|脱掉|拿掉|取消了)(?:吧)?$"
+)
+_LAYER_NEGATION = re.compile(r"(?:不要|不用|不需要|别|不想|不能|无需|不必|不)\s*(?:再)?$")
+
+
+def explicit_outerwear_edit(question: str) -> Literal["add", "remove"] | None:
+    """Authorize only a clear layer operation, not a hypothetical or quotation."""
+    if re.search(r'[「」『』“”"]|翻译|举例|示例|假设|如果|要不要|能不能|是否|怎么样|[?？]', question):
+        return None
+    actions: set[Literal["add", "remove"]] = set()
+    for raw_clause in _CLAUSE_BOUNDARY.split(question):
+        clause = raw_clause.strip()
+        removal = _LAYER_REMOVE.search(clause)
+        addition = _LAYER_ADD.search(clause)
+        if (
+            removal and not _LAYER_NEGATION.search(clause[:removal.start()])
+            and not _NEGATED_ADDITIVE.search(clause)
+        ):
+            actions.add("remove")
+        if addition and not _LAYER_NEGATION.search(clause[:addition.start()]):
+            actions.add("add")
+    return next(iter(actions)) if len(actions) == 1 else None
+
+
+def is_outerwear_removal_plan(plan: DesignerTaskPlan) -> bool:
+    """The new plan encodes removal with a changed slot and no required replacement.
+
+    No extra serialized fields: historical plan digests and replay stay unchanged.
+    """
+    return (
+        plan.budget is not None and plan.budget.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+        and plan.mode == "local_adjustment" and plan.target_slots == ["outerwear"]
+        and not plan.required_target_slots and bool(plan.change_item_ids)
+        and all(plan.source_item_categories[item] == "outerwear" for item in plan.change_item_ids)
+    )
+
+
 def _policy_budget(policy: AskExecutionPolicy | None) -> DesignerPlanBudget | None:
     if policy is None:
         return None
@@ -510,6 +561,15 @@ def build_designer_task_plan(
     # calls use clause-local scope; explicit contradictions still fail closed.
     clause_scoped = budget is None or budget.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
     requested = _requested_slots(question, clause_scoped=clause_scoped)
+    layer_edit = (
+        explicit_outerwear_edit(question)
+        if budget is not None and budget.policy_version == QUALITY_EXECUTION_POLICY_VERSION and current
+        else None
+    )
+    if layer_edit and not explicit_full:
+        if requested - {"outerwear"}:
+            raise ValueError("a layer edit cannot implicitly change other outfit slots")
+        requested.add("outerwear")
     preserved_categories = _preserved_slots(question, clause_scoped=clause_scoped)
     broad_style_intent = bool(_BROAD_STYLE_INTENT.search(question)) or (
         bool(_NEXT_OUTFIT_INTENT.search(question))
@@ -579,6 +639,29 @@ def build_designer_task_plan(
         targets = set(_SLOT_ORDER) - preserved_categories - blocked_locked_categories
         changed = set()
         required_targets = set(requested)
+    elif layer_edit:
+        # A single optional layer may be added or removed without redesigning
+        # the three core pieces. Explicit exclusions/locks still bind.
+        if "outerwear" in locked_categories:
+            raise ValueError("the outerwear slot contains a locked item")
+        if excluded_current and any(item_categories[item] != "outerwear" for item in excluded_current):
+            raise ValueError("a layer edit cannot exclude another current piece")
+        if layer_edit == "add":
+            if selected or "outerwear" in current_categories:
+                raise ValueError("an additive refinement cannot replace or duplicate an occupied layer")
+            mode = "additive_refinement"
+            targets = {"outerwear"}
+            required_targets = {"outerwear"}
+            changed = set()
+        else:
+            mode = "local_adjustment"
+            changed = {item for item in current if item_categories[item] == "outerwear"}
+            if selected - changed:
+                raise ValueError("the model selected a slot the user did not ask to change")
+            targets = {"outerwear"} if changed else set()
+            required_targets = set()
+            # An excluded old layer does not imply a replacement is required.
+            implicit_replacement_slots.add("outerwear")
     elif _ADDITIVE_VERBS.search(question) and not _NEGATED_ADDITIVE.search(question):
         if selected:
             raise ValueError("an additive refinement cannot also replace current pieces")

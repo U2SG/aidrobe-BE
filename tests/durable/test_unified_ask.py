@@ -11,7 +11,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import CONVERSATIONAL_TRIP_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import QUALITY_EXECUTION_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -27,6 +27,8 @@ LOOKUP_MISS = "我衣橱里有红色羊毛上衣吗？"
 PREFERENCE = "我以后更喜欢蓝色，记住就好，先不改这套衣服。"
 TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
 EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
+ADD = "在刚才那套上加一件棕色棉质外套，其他都不动。"
+REMOVE = "外套不用了，原来的上衣、裤子和鞋子保持不变。"
 
 
 async def test_single_thread_switches_capabilities_without_changing_prior_design(postgres_url, monkeypatch):
@@ -54,7 +56,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == CONVERSATIONAL_TRIP_POLICY_VERSION
+            assert policy is not None and policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
             names = {tool.name for tool in tools}
             if question in (CHAT, PREFERENCE):
                 assert not names
@@ -74,7 +76,8 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 if question == DESIGN:
                     assert "change_positions" not in properties and "redesign_all" not in properties
                 else:
-                    assert question == EDIT and len(properties["change_positions"]["items"]["enum"]) == 3
+                    assert question in (EDIT, ADD, REMOVE)
+                    assert len(properties["change_positions"]["items"]["enum"]) == (4 if question == REMOVE else 3)
                 assert "optional context, NOT a mode" in system_prompt
             if question == CHAT:
                 return answer("今天辛苦了，衣服的事先放一放。")
@@ -90,7 +93,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 positions = [item["position"] for item in result.content["items"]]
                 assert len(positions) == 1
                 return answer("有一件灰色上衣。", "item_advice", positions)
-            assert question in (DESIGN, EDIT), question
+            assert question in (DESIGN, EDIT, ADD, REMOVE), question
             found = await execute("search_wardrobe", {})
             positions = {(i["category"], i["color_main"]): i["position"] for i in found.content["items"]}
             if question == DESIGN:
@@ -104,15 +107,38 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     "excluded_positions": [positions["top", "gray"]],
                 })
                 color = "white"
-            else:
+            elif question == EDIT:
                 setup = await execute("update_design_brief", {
                     "goal": question, "change_positions": [positions["top", "white"]],
                 })
                 color = "blue"
+            else:
+                setup = await execute("update_design_brief", {"goal": question})
+                color = "blue"
             assert setup.content["updated"] is True
             primary = [positions["top", color], positions["bottom", "black"], positions["shoes", "black"]]
+            if question == ADD:
+                primary.append(positions["outerwear", "brown"])
+                assert setup.content["task_plan"]["target_slots"] == ["outerwear"]
+                assert setup.content["task_plan"]["required_target_slots"] == ["outerwear"]
+                denied = await execute("validate_outfit", {"positions": primary[:-1]})
+                assert denied.content["valid"] is False
+            if question == REMOVE:
+                assert setup.content["task_plan"]["remove_without_replacement"] == ["outerwear"]
+                denied = await execute("validate_outfit", {
+                    "positions": [*primary, positions["outerwear", "navy"]],
+                })
+                assert denied.content["valid"] is False
             checked = await execute("validate_outfit", {"positions": primary})
             assert checked.content["valid"] is True
+            if question == ADD:
+                assert checked.content["actual_changes"]["added_positions"] == [positions["outerwear", "brown"]]
+                assert not checked.content["actual_changes"]["removed_positions"]
+                return answer(f"加上[[item:{primary[-1]}]]，其他保持不动。", "outfit", primary)
+            if question == REMOVE:
+                assert checked.content["actual_changes"]["removed_positions"] == [positions["outerwear", "brown"]]
+                assert not checked.content["actual_changes"]["added_positions"]
+                return answer(f"去掉外套，保留[[item:{primary[0]}]]和原来的下装、鞋子。", "outfit", primary)
             if question == EDIT:
                 return answer(
                     f"这次就换成[[item:{primary[0]}]]吧，正好也是你喜欢的颜色。"
@@ -134,13 +160,14 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             for slot, color in (
                 ("top", "white"), ("top", "blue"), ("top", "gray"),
                 ("bottom", "black"), ("shoes", "black"), ("outerwear", "navy"), ("outerwear", "gray"),
+                ("outerwear", "brown"),
             ):
                 ident = uuid4()
                 ids[slot, color] = str(ident)
                 db.add(WardrobeItem(
                     id=ident, user_id=owner, title=f"{color} {slot}", category=slot, color_main=color,
                     status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
-                    formality_score=60, material="cotton" if color == "gray" else "wool",
+                    formality_score=60, material="cotton" if color in ("gray", "brown") else "wool",
                 ))
             # A matching foreign item, a deleted owned item, and a wrong
             # material must not turn a missing recorded match into a positive.
@@ -160,7 +187,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         revision = 0
         first_state = None
         saved_trip = None
-        for question in (DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT):
+        for question in (DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT, ADD, REMOVE):
             run = str(uuid4())
             async with factory.begin() as db:
                 await admit(db, owner, thread, {
@@ -177,7 +204,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             assert await env.run(runtime.decide, ref) == "committed"
             assert await env.run(runtime.narrate, ref) == "committed"
             assert await env.run(runtime.settle, ref, "committed") == "completed"
-            revision += int(question in (DESIGN, EDIT))
+            revision += int(question in (DESIGN, EDIT, ADD, REMOVE))
             async with runtime.transaction(ref) as db:
                 actual = (await db.execute(text("""
                     SELECT styling_revision,design_constraints FROM ask_conversations WHERE id=:conv
@@ -196,7 +223,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     assert "保证" not in saved["answer"] and "红色腰带" not in saved["answer"]
                     assert set(saved["item_refs"]) == {ids["top", "white"], ids["bottom", "black"],
                                                         ids["shoes", "black"]}
-                elif question != EDIT:
+                elif question not in (EDIT, ADD, REMOVE):
                     assert (
                         actual["design_constraints"], state["last_outfit"], state["active_constraints"],
                     ) == first_state
@@ -235,19 +262,26 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                         """), {"owner": owner, "conv": conv})).mappings().one()
                         assert len(saved_trip["plan_json"]["daily_outfits"]) == 5
                 else:
-                    assert saved["answer"] == (
-                        "这次就换成蓝色羊毛上衣吧，正好也是你喜欢的颜色。"
-                        "原来的下装和鞋子不动，整体还是之前的感觉。"
-                    )
+                    if question == EDIT:
+                        assert saved["answer"] == (
+                            "这次就换成蓝色羊毛上衣吧，正好也是你喜欢的颜色。"
+                            "原来的下装和鞋子不动，整体还是之前的感觉。"
+                        )
+                    elif question == ADD:
+                        assert "棕色棉质外套" in saved["answer"]
+                    else:
+                        assert "去掉外套" in saved["answer"]
                     assert "不会太闷" not in saved["answer"] and "红色腰带" not in saved["answer"]
-                    assert set(saved["item_refs"]) == {ids["top", "blue"], ids["bottom", "black"],
-                                                        ids["shoes", "black"]}
+                    expected = {ids["top", "blue"], ids["bottom", "black"], ids["shoes", "black"]}
+                    if question == ADD:
+                        expected.add(ids["outerwear", "brown"])
+                    assert set(saved["item_refs"]) == expected
                     assert (await db.execute(text("""
                         SELECT id,items,plan_json FROM packing_lists WHERE user_id=:owner AND conversation_id=:conv
                     """), {"owner": owner, "conv": conv})).mappings().one() == saved_trip
                 assert await db.scalar(text("""
                     SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
                 """), {"conv": conv}) == revision
-        assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT]
+        assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT, ADD, REMOVE]
     finally:
         await engine.dispose()

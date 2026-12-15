@@ -117,6 +117,12 @@ class Settings(BaseSettings):
     # One Designer Run is bounded independently of the user's daily quota.
     ASK_TOOL_MAX_TOTAL_TOKENS: int = Field(default=16_000, ge=1_000, le=100_000)
     ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND: int = Field(default=2_048, ge=128, le=8_192)
+    # New Durable Runs may use a separate quality-first ceiling. When unset,
+    # authorized unlimited dev uses a generous default; guarded environments
+    # keep their configured legacy limits until an operator explicitly changes them.
+    ASK_DURABLE_MAX_TOTAL_TOKENS: int | None = Field(default=None, ge=1_000, le=100_000)
+    ASK_DURABLE_MAX_ROUNDS: int | None = Field(default=None, ge=1, le=16)
+    ASK_DURABLE_MAX_OUTPUT_TOKENS_PER_ROUND: int | None = Field(default=None, ge=128, le=8_192)
     # Tool loop deadline, including model rounds and tool execution.
     ASK_TOOL_TOTAL_TIMEOUT_SECONDS: float = 30.0
     # Dynamic routing is opt-in. Static preserves LLM_PROVIDER exactly.

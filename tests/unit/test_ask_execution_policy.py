@@ -5,7 +5,7 @@ from app.application.durable.execution_policy import (
     choose_ask_execution_policy,
     execution_policy_from_payload,
 )
-from app.application.ports.llm_context import AskExecutionPolicy, ask_execution_policy
+from app.application.ports.llm_context import QUALITY_EXECUTION_POLICY_VERSION, AskExecutionPolicy, ask_execution_policy
 from app.config.settings import Settings
 
 
@@ -110,3 +110,38 @@ def test_llm_factory_uses_the_pinned_provider_and_model(monkeypatch) -> None:
     assert isinstance(selected, OpenAiLlm)
     assert selected.model == "gpt-5.2"
     assert settings.LLM_PROVIDER == "qwen"
+
+def test_unlimited_dev_has_quality_headroom_and_preserves_pinned_budget() -> None:
+    settings = Settings(
+        APP_ENV="dev", LLM_ASK_UNLIMITED_DEV=True, LLM_PROVIDER="qwen",
+        QWEN_API_KEY="fixture",
+    )
+    simple = choose_ask_execution_policy("你好", [], settings)
+    complex_ = choose_ask_execution_policy(
+        "明天旅行参加婚礼，保留锁定上衣，兼顾天气、正式程度和舒适度，根据穿着反馈重新设计整套搭配。",
+        [{"aggregate_type": "ask_conversation"}], settings,
+    )
+    assert simple is not None and complex_ is not None
+    assert simple.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+    assert simple.max_total_tokens == 32_000 < complex_.max_total_tokens <= 64_000
+    assert simple.max_rounds == 8 and simple.max_output_tokens_per_round == 4096
+    assert simple.timeout_seconds >= 90
+    assert execution_policy_from_payload(complex_.to_payload()) == complex_
+
+
+def test_guarded_budget_stays_configured_and_explicit_overrides_are_respected() -> None:
+    settings = Settings(
+        APP_ENV="test", LLM_ASK_UNLIMITED_DEV=True, LLM_PROVIDER="qwen",
+        QWEN_API_KEY="fixture", ASK_TOOL_MAX_TOTAL_TOKENS=16000,
+    )
+    guarded = choose_ask_execution_policy("你好", [], settings)
+    assert guarded is not None
+    assert (guarded.max_total_tokens, guarded.max_rounds) == (16000, 5)
+    settings.ASK_DURABLE_MAX_TOTAL_TOKENS = 24000
+    settings.ASK_DURABLE_MAX_ROUNDS = 7
+    settings.ASK_DURABLE_MAX_OUTPUT_TOKENS_PER_ROUND = 3072
+    overridden = choose_ask_execution_policy("你好", [], settings)
+    assert overridden is not None
+    assert (overridden.max_total_tokens, overridden.max_rounds, overridden.max_output_tokens_per_round) == (
+        24000, 7, 3072,
+    )

@@ -21,6 +21,7 @@ from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
+    QUALITY_EXECUTION_POLICY_VERSION,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -73,6 +74,43 @@ class _ObservedInputBudget:
         # Account for growing transcripts and changed advertised tool schemas.
         # A small margin allows protocol overhead to differ between rounds.
         return ceil(self.prompt_tokens * size / self.prompt_bytes) + 64
+
+
+def _repeated_verification_rejection(trace: Sequence[ToolTrace], tool: str | None) -> bool:
+    """Detect two equivalent rejected candidates without new intervening evidence.
+
+    This derives from the trace rebuilt on recovery. Position ordering and an
+    unused alternative don't make a primary rejection into a new candidate.
+    A new successful read or setup invalidates the comparison.
+    """
+    if tool is None:
+        return False
+    seen: set[str] = set()
+    evidence: set[str] = set()
+    repeated = False
+    for entry in trace:
+        if entry.tool == tool and entry.result.get("valid") is False:
+            positions = entry.arguments.get("positions")
+            if not isinstance(positions, list) or not all(type(pos) is int for pos in positions):
+                repeated = False
+                continue
+            relevant = {k: v for k, v in entry.arguments.items() if k not in ("positions", "alternative_positions")}
+            key = json.dumps(
+                [sorted(positions), relevant, entry.result], ensure_ascii=False, sort_keys=True, default=str,
+            )
+            repeated = key in seen
+            seen.add(key)
+        elif entry.status == "success":
+            if entry.tool == "update_design_brief":
+                seen.clear()
+                evidence.clear()
+            else:
+                key = json.dumps([entry.tool, entry.result], sort_keys=True, ensure_ascii=False, default=str)
+                if key not in evidence:
+                    seen.clear()
+                    evidence.add(key)
+            repeated = False
+    return repeated
 
 
 def _has_candidate_probe(content: dict[str, Any]) -> bool:
@@ -346,6 +384,9 @@ async def run_ask_tool_loop(
         execution_policy.max_output_tokens_per_round if execution_policy is not None
         else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
     )
+    quality_execution = (
+        execution_policy is not None and execution_policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+    )
     scheduled_design = (
         execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
         and setup_tool is not None and verification_tool is not None
@@ -424,6 +465,8 @@ async def run_ask_tool_loop(
     completion_tokens_total = 0
     provider_usage_missing = 0
     call_limit_rejections = 0
+    repeated_rejection_stop = False
+    reserved_final_round = False
     response: httpx.Response | None = None
     identity: ProviderRequestIdentity | None = None
     try:
@@ -764,6 +807,29 @@ async def run_ask_tool_loop(
                         and (tool["function"]["name"] != setup_tool or setup_attempted or rounds + 2 <= round_limit)
                     ]
                 final = rounds >= round_limit or not available_defs or verified or final_repair_attempted
+                if quality_execution and not final and not setup_required():
+                    # Only stop equivalent failed validations. Changed candidates
+                    # and new evidence still have the full pinned budget.
+                    if _repeated_verification_rejection(trace, verification_tool or outfit_check):
+                        repeated_rejection_stop = True
+                        no_progress_stop = True
+                        final = True
+                        messages[0] = {"role": "system", "content": effective_prompt() + (
+                            "\nThe same candidate was rejected again without new evidence. "
+                            "Finish using the actual tool results. Explain the specific obstacle, "
+                            "offer a useful next step or ask one needed question. "
+                            "Never claim that the rejected outfit was verified or saved."
+                        )}
+                    elif not weather_required or weather_satisfied:
+                        next_input = input_budget.estimate(input_budget.size(messages, available_defs))
+                        final_input = input_budget.estimate(input_budget.size(messages, []))
+                        # Keep room for a real final answer, including the next
+                        # tool receipt. Do not impose a small output ceiling on
+                        # otherwise affordable tool rounds.
+                        final_reserve = final_input + min(max_output_tokens, 2048) + 512
+                        if next_input and max_total_tokens - tokens < next_input + 512 + final_reserve:
+                            reserved_final_round = True
+                            final = True
                 if weather_required:
                     # Required weather gets one focused read after setup. No
                     # duplicate weather lookups, even after a successful read.
@@ -833,7 +899,13 @@ async def run_ask_tool_loop(
                 logical_input_size = input_budget.size(messages, offered) if measured_budget else 0
                 estimated_input = input_budget.estimate(logical_input_size) if measured_budget else 0
                 output_allowance = min(max_output_tokens, remaining_tokens - estimated_input)
-                if scheduled_design and not final and required_tool is not None:
+                if quality_execution and not final and not setup_required() and estimated_input:
+                    # Allocate final narration headroom before allowing another
+                    # provider/tool round. This remains an estimate, never a
+                    # substitute for actual provider usage accounting.
+                    reserve = input_budget.estimate(input_budget.size(messages, [])) + min(max_output_tokens, 2048) + 512
+                    output_allowance = min(output_allowance, max(128, remaining_tokens - estimated_input - reserve))
+                elif scheduled_design and not quality_execution and not final and required_tool is not None:
                     output_allowance = min(output_allowance, 512 if required_tool == verification_tool else 1024)
                 if remaining_tokens <= 0 or (measured_budget and output_allowance < 128):
                     # Do not issue an obviously unaffordable paid request.
@@ -1179,7 +1251,8 @@ async def run_ask_tool_loop(
                     completion_tokens=completion_tokens_total, provider_usage_missing=provider_usage_missing,
                     call_limit_rejections=call_limit_rejections, invalid_final_count=invalid_final_count,
                     final_repair_attempted=final_repair_attempted,
-                    scheduled_design=scheduled_design, planned_verification_rounds=scheduled_checks)
+                    scheduled_design=scheduled_design, planned_verification_rounds=scheduled_checks,
+                    repeated_verification_stop=repeated_rejection_stop, reserved_final_round=reserved_final_round)
 
 
 def _extract_usage(data: dict[str, Any]) -> tuple[int, int, int]:

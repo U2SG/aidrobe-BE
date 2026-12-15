@@ -16,6 +16,7 @@ from app.application.ports.llm_context import (
     DESIGNER_CANDIDATE_POLICY_VERSION,
     DESIGNER_CONTEXT_POLICY_VERSION,
     DESIGNER_SCHEDULER_POLICY_VERSION,
+    QUALITY_EXECUTION_POLICY_VERSION,
     UNIFIED_ASK_POLICY_VERSION,
     AskExecutionPolicy,
     ProviderRequestLedgerError,
@@ -1383,3 +1384,97 @@ def test_restore_design_evidence_refuses_raw_quote() -> None:
     call = _call("update_design_brief", {"goal": "commute", "evidence_text": "untrusted text"})
     with pytest.raises(ToolReplayUnsafe, match="untrusted raw evidence"):
         _restore_tool_call(call, "untrusted text")
+
+@pytest.mark.parametrize("recover", [False, True])
+async def test_quality_execution_finishes_after_equivalent_rejection_even_on_replay(monkeypatch, recover):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({
+        "answer": "这件外套不符合保留原单品的要求，可以再挑另一件。",
+        "reply_kind": "general", "referenced_items": [],
+    })
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1400),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3, 4]}, call_id="check1", prompt=1600),
+        _usage_reply(name="validate_outfit", args={
+            "positions": [4, 1, 3, 2], "alternative_positions": [1, 2, 3],
+        }, call_id="check2", prompt=1700),
+        _usage_reply(content=final, prompt=1400),
+    ], seen)
+
+    async def execute(name, args):
+        if name == "update_design_brief":
+            return ToolResult({"updated": True}, "")
+        assert name == "validate_outfit"
+        return ToolResult({"valid": False, "error": "scope conflict"}, "")
+
+    recorder = _MemoryToolRoundRecorder(crash_after_response_round=3 if recover else None)
+    policy = replace(_scheduled_policy(budget=36_000, version=QUALITY_EXECUTION_POLICY_VERSION), max_rounds=8)
+    with (
+        ask_execution_policy(policy), ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        if recover:
+            with pytest.raises(ProviderRequestLedgerError):
+                await _llm().ask_with_tools(
+                    "User design " * 100, "Add a layer", _unified_tools(), execute, json_mode=True, max_rounds=8,
+                )
+            recorder.crash_after_response_round = None
+        answer = await _llm().ask_with_tools(
+            "User design " * 100, "Add a layer", _unified_tools(), execute, json_mode=True, max_rounds=8,
+        )
+    assert answer.failure_reason is None and answer.text == final
+    assert len(seen) == 4 and not _offered_names(seen[-1])
+    assert "same candidate was rejected" in seen[-1]["messages"][0]["content"]
+
+
+async def test_quality_execution_allows_changed_candidate_after_a_rejection(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "Checked outfit.", "reply_kind": "outfit", "referenced_items": [1, 2, 4]})
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1400),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check1", prompt=1600),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 4]}, call_id="check2", prompt=1700),
+        _usage_reply(content=final, prompt=1400),
+    ], seen)
+
+    async def execute(name, args):
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, "")
+        return ToolResult(
+            {"valid": True, "positions": args["positions"]} if 4 in args["positions"]
+            else {"valid": False, "error": "scope conflict"}, "",
+        )
+
+    with (
+        ask_execution_policy(_scheduled_policy(budget=36_000, version=QUALITY_EXECUTION_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        answer = await _llm().ask_with_tools(
+            "User design " * 100, "Change shoes", _unified_tools(), execute, json_mode=True,
+        )
+    assert answer.failure_reason is None and answer.text == final
+    assert len(seen) == 4 and seen[1]["max_tokens"] > 512
+    assert not _offered_names(seen[-1])
+
+
+async def test_quality_execution_reserves_a_final_round_when_more_tools_would_consume_it(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({"answer": "这里先给你已有的衣物信息。", "reply_kind": "general", "referenced_items": []})
+    _route(monkeypatch, [
+        _usage_reply(name="search_wardrobe", call_id="read", prompt=4000),
+        _usage_reply(content=final, prompt=3400),
+    ], seen)
+
+    async def execute(name, args):
+        assert name == "search_wardrobe"
+        return ToolResult({"items": [{"position": 1, "category": "top"}]}, "")
+
+    with (
+        ask_execution_policy(_scheduled_policy(budget=10_000, version=QUALITY_EXECUTION_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        answer = await _llm().ask_with_tools(
+            "User design " * 100, "What do I own?", _unified_tools(), execute, json_mode=True,
+        )
+    assert answer.failure_reason is None and answer.text == final
+    assert len(seen) == 2 and not _offered_names(seen[-1])

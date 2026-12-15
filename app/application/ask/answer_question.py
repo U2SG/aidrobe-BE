@@ -100,10 +100,11 @@ from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
-    CONVERSATIONAL_TRIP_POLICY_VERSION,
+    CONVERSATIONAL_TRIP_POLICY_VERSIONS,
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_LOOKUP_POLICY_VERSIONS,
+    QUALITY_EXECUTION_POLICY_VERSION,
     RANKED_OUTFIT_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
     ask_candidate_fingerprint,
@@ -1084,7 +1085,7 @@ async def _answer_trip_turn(
                 break
     trip = parse_trip_request(question, admission_day, previous, previous_day)
     policy = current_ask_execution_policy()
-    conversational_trip = policy is not None and policy.policy_version == CONVERSATIONAL_TRIP_POLICY_VERSION
+    conversational_trip = policy is not None and policy.policy_version in CONVERSATIONAL_TRIP_POLICY_VERSIONS
     if conversational_trip:
         fresh_trip = parse_conversational_trip(question, admission_day)
         if not is_trip_continuation(question):
@@ -1756,7 +1757,12 @@ async def answer_question(
             item.byte_count for item in materials if isinstance(item, AskTextMaterial)
         )
         if tooling:
-            projected_tokens = max(projected_tokens, settings.ASK_TOOL_MAX_TOTAL_TOKENS)
+            ceiling = (
+                policy.max_total_tokens
+                if policy is not None and policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+                else settings.ASK_TOOL_MAX_TOTAL_TOKENS
+            )
+            projected_tokens = max(projected_tokens, ceiling)
         if has_reference_image(materials) and not material_reused:
             projected_tokens += REFERENCE_VISION_TOKEN_BUDGET * len(reference_images(materials))
         await assert_within_quota(session, user_id, _JOB_TYPE, cost_tokens=projected_tokens)
@@ -2057,6 +2063,10 @@ async def answer_question(
             initial_candidate_fingerprint = hashlib.sha256(json.dumps(
                 identity_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
             ).encode()).hexdigest()
+        round_cap = (
+            policy.max_rounds if policy is not None and policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+            else settings.ASK_TOOL_MAX_ROUNDS
+        )
         with (
             deferred_material_prompt(material_after_setup),
             ask_candidate_fingerprint(initial_candidate_fingerprint),
@@ -2067,8 +2077,7 @@ async def answer_question(
                 butler.registry.specs,
                 butler.execute_with_identity if pinned_candidate_policy else butler.registry.execute,
                 json_mode=structured,
-                max_rounds=min(2, settings.ASK_TOOL_MAX_ROUNDS)
-                if butler.direct_material_verification else settings.ASK_TOOL_MAX_ROUNDS,
+                max_rounds=min(2, round_cap) if butler.direct_material_verification else round_cap,
             )
         used_tools = tool_answer.used
         tool_trace = tool_answer.tool_trace

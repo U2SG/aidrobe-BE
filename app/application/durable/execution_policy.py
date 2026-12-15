@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from app.application.ports.llm_context import CONVERSATIONAL_TRIP_POLICY_VERSION, AskExecutionPolicy
+from app.application.ports.llm_context import QUALITY_EXECUTION_POLICY_VERSION, AskExecutionPolicy
 from app.config.settings import Settings
 
 
@@ -66,17 +66,36 @@ def choose_ask_execution_policy(
         provider = alternate
         model = settings.OPENAI_LLM_MODEL if alternate == "openai" else settings.QWEN_LLM_MODEL
         reason = "configured_provider_key_unavailable"
+    # Budget is headroom, not a token target. Never silently expand a
+    # guarded environment's configured spending limits. All values are pinned.
+    unlimited_dev = settings.APP_ENV == "dev" and settings.LLM_ASK_UNLIMITED_DEV
+    ceiling = settings.ASK_DURABLE_MAX_TOTAL_TOKENS
+    if ceiling is None:
+        ceiling = max(64_000, settings.ASK_TOOL_MAX_TOTAL_TOKENS) if unlimited_dev else settings.ASK_TOOL_MAX_TOTAL_TOKENS
+    total_tokens = min(ceiling, max(settings.ASK_TOOL_MAX_TOTAL_TOKENS, 32_000 + 4_000 * score))
+    rounds = settings.ASK_DURABLE_MAX_ROUNDS
+    if rounds is None:
+        rounds = max(8, settings.ASK_TOOL_MAX_ROUNDS) if unlimited_dev else settings.ASK_TOOL_MAX_ROUNDS
+    output_tokens = settings.ASK_DURABLE_MAX_OUTPUT_TOKENS_PER_ROUND
+    if output_tokens is None:
+        output_tokens = (
+            max(4096, settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND) if unlimited_dev
+            else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
+        )
     return AskExecutionPolicy(
         provider=provider,
         model=model,
         route_mode=mode,
         route_reason=reason,
         complexity_score=score,
-        max_rounds=settings.ASK_TOOL_MAX_ROUNDS,
-        max_total_tokens=settings.ASK_TOOL_MAX_TOTAL_TOKENS,
-        max_output_tokens_per_round=settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND,
-        timeout_seconds=settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS,
-        policy_version=CONVERSATIONAL_TRIP_POLICY_VERSION,
+        max_rounds=rounds,
+        max_total_tokens=total_tokens,
+        max_output_tokens_per_round=output_tokens,
+        timeout_seconds=(
+            max(90.0, settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS) if unlimited_dev
+            else settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
+        ),
+        policy_version=QUALITY_EXECUTION_POLICY_VERSION,
     )
 
 
