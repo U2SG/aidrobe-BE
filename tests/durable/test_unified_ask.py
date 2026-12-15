@@ -34,6 +34,7 @@ LOOKUP_MIXED = "衣橱里有灰色棉质上衣吗？不用改刚才的搭配。"
 LOOKUP_MISS = "我衣橱里有红色羊毛上衣吗？"
 PREFERENCE = "我以后更喜欢蓝色，记住就好，先不改这套衣服。"
 TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物，这趟不要灰色"
+RECALL = "我之前告诉过你我更喜欢什么颜色？"
 EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
 ADD = "在刚才那套上加一件棕色棉质外套，其他都不动。"
 REMOVE = "外套不用了，原来的上衣、裤子和鞋子保持不变。"
@@ -81,6 +82,11 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 })
                 assert result.content["selected"] == "draft"
                 return ToolAskAnswer("", 21)
+            if question == RECALL:
+                rejected = await execute("plan_packing", {"action": "read", "read_reference": "帮我打包"})
+                assert rejected.content.get("error")
+                return answer("你说过喜欢蓝色。", turn_kind="question",
+                              trip_intent={"is_trip": True, "duration_days": 5})
             if question in (CHAT, PREFERENCE):
                 assert not names
                 assert "Wardrobe evidence is intentionally omitted" in system_prompt
@@ -249,7 +255,8 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         first_state = None
         saved_trip = None
         for question in (
-            DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE,
+            DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, RECALL, EDIT, ADD, REMOVE,
+            MIX_ADD, MIX_REMOVE,
         ):
             run = str(uuid4())
             async with factory.begin() as db:
@@ -318,6 +325,13 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                             SELECT count(*) FROM user_preference_memory WHERE user_id=:owner AND deleted_at IS NULL
                               AND preference_type='color' AND preference_value='blue' AND polarity='positive'
                         """), {"owner": owner}) == 1
+                    if question == RECALL:
+                        assert saved["answer"] == "你说过喜欢蓝色。"
+                        assert saved["context"]["agent_intent"] == "question"
+                        assert "agent_action" not in saved["context"] and "trip_intent" not in saved["context"]
+                        assert (await db.execute(text("""
+                            SELECT id,items,plan_json FROM packing_lists WHERE user_id=:owner AND conversation_id=:conv
+                        """), {"owner": owner, "conv": conv})).mappings().one() == saved_trip
                     if question == TRIP:
                         assert saved["tokens_used"] == 21 and saved["context"]["agent_action"] == "packing_draft"
                         saved_trip = (await db.execute(text("""
@@ -351,7 +365,8 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
                 """), {"conv": conv}) == revision
         assert calls == [
-            DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE,
+            DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, RECALL, EDIT, ADD, REMOVE,
+            MIX_ADD, MIX_REMOVE,
         ]
     finally:
         await engine.dispose()

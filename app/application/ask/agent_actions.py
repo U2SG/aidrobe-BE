@@ -16,6 +16,10 @@ class PackingChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     action: Literal["draft", "clarify", "read"]
+    read_reference: str | None = Field(
+        None, min_length=1, max_length=160,
+        description="Required for read only. Exact current user phrase asking to see the packing list.",
+    )
     destination: str | None = Field(None, min_length=1, max_length=80, description="Exact user place, or omit")
     nearby: bool = Field(False, description="Local outing without a named destination")
     days: int | None = Field(None, ge=1, le=90, strict=True)
@@ -40,7 +44,6 @@ class PackingChoice(BaseModel):
             "colors": sorted({color.strip().lower() for color in self.excluded_colors if color.strip()}),
         }
         return {key: values for key, values in fields.items() if values}
-
 
     def resolve(self, today: date, evidence: list[str]) -> TripRequest:
         # Calendar arithmetic is deterministic. Intent, duration, local scope,
@@ -96,6 +99,9 @@ class AgentActions:
     def prompt(self) -> str:
         instructions = (
             "Decide the intent anew from the current turn, recent messages, saved context and preferences. "
+            "History resolves references only. Completed tasks do not stay active. "
+            "For recall of personal taste or past statements, answer directly from preference memory and "
+            "user messages. Use turn_kind question and leave stated_preferences empty. "
             "Chat or answer general questions directly. Include turn_kind in direct JSON replies: "
             "chat, question, wardrobe_lookup, preference or design. Use search_wardrobe for facts; "
             "start a design only for an actual outfit request or edit. Never turn chat into a design. "
@@ -116,7 +122,9 @@ class AgentActions:
                 "Preserve all exclusions in excluded_categories or excluded_colors. "
                 "Never turn trip-only exclusions into permanent memory. Never silently drop a requirement. "
                 "Use clarify only for an essential missing fact or unsupported constraints, "
-                "and ask just that question. Use read for the existing list. "
+                "and ask just that question. Read only if this message asks to see the packing list itself. "
+                "Quote that request verbatim from this message in read_reference. For a change of topic, "
+                "including recall of preferences after a trip, do not call plan_packing. "
                 "No tool for negation, hypotheticals or translation. "
                 f"Local calendar day: {self.today.isoformat()} ({self.today:%A})."
             )
@@ -126,7 +134,8 @@ class AgentActions:
         tools = []
         if self.packing:
             tools.append(AskTool(ToolSpec(
-                "plan_packing", "Plan, clarify or read trip luggage. Choose this instead of single-outfit design.",
+                "plan_packing", "Only for current luggage requests. Never for memory or general questions. "
+                "For read, quote the current request to show the packing list in read_reference.",
                 PackingChoice.model_json_schema(), max_successful_calls=1, replay_policy="reexecute",
             ), self.plan))
         if self.exact:
@@ -142,6 +151,16 @@ class AgentActions:
             return ToolResult({"error": "incompatible action"}, "")
         try:
             choice = PackingChoice.model_validate(raw)
+            if choice.action == "read" and (
+                not self.evidence or not choice.read_reference or choice.read_reference not in self.evidence[0]
+            ):
+                # Never turn a historical reference into a terminal tool decision.
+                # Leave the normal loop open to answer the current question.
+                return ToolResult({
+                    "error": "missing_current_list_request",
+                    "message": "Answer directly unless the latest message asks to view the list. "
+                    "For list retrieval quote that exact current request in read_reference.",
+                }, "")
             if any(not (1 <= len(c.strip()) <= 32 and c.strip().isascii()) for c in choice.excluded_colors):
                 raise ValueError("invalid color")
             trip = choice.resolve(self.today, self.evidence) if choice.action != "read" else None

@@ -2280,7 +2280,9 @@ async def answer_question(
             answer_text, indices, stated_preferences = parsed
             data = cast(dict[str, Any], parsed_data)
             parsed_deltas = _extract_conversation_deltas(data)
-            trip_intent = _extract_trip_intent(data)
+            # A direct response cannot open a second packing flow. The agent's
+            # selected action owns the itinerary and its persisted UI state.
+            trip_intent = None if agent_routing else _extract_trip_intent(data)
             if agent_routing and data.get("turn_kind") in (
                 "chat", "question", "wardrobe_lookup", "preference", "design",
             ):
