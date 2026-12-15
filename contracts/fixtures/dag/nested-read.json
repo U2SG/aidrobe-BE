@@ -1,0 +1,30 @@
+{
+  "product": "aidrobe",
+  "definitions": [
+    {
+      "name": "fixture.context/1",
+      "output": "join",
+      "nodes": [
+        {"key": "closet", "target": "fixture.branch/1", "kind": "child"},
+        {"key": "weather", "target": "fixture.read/1"},
+        {"key": "join", "target": "fixture.join/1", "needs": ["closet", "weather"]}
+      ]
+    },
+    {
+      "name": "fixture.branch/1",
+      "output": "inner",
+      "nodes": [{"key": "inner", "target": "fixture.leaf/1", "kind": "child"}]
+    },
+    {
+      "name": "fixture.leaf/1",
+      "output": "item",
+      "nodes": [{"key": "item", "target": "fixture.read/1", "activity_attempts": 2}]
+    }
+  ],
+  "expected_subagent_events": [
+    ["SUBAGENT_STARTED", "closet"],
+    ["SUBAGENT_STARTED", "inner"],
+    ["SUBAGENT_FINISHED", "inner"],
+    ["SUBAGENT_FINISHED", "closet"]
+  ]
+}

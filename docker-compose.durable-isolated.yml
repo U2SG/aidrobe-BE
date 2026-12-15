@@ -1,0 +1,101 @@
+# Apply last, after docker-compose.yml and docker-compose.durable.yml.
+# See docs/integration/LOCAL_DURABLE_ENVIRONMENT.md for the staged first boot.
+name: aidrobe-durable-v21
+
+x-app-env: &app-env
+  APP_ENV: dev
+  DATABASE_URL: postgresql+asyncpg://durable_dev:durable_dev@aidrobe-durable-v21-postgres:5432/aidrobe_durable_v21
+  PGVECTOR_ENABLED: "true"
+  REDIS_URL: redis://redis:6379/0
+  ARQ_REDIS_URL: redis://redis:6379/1
+  TEMPORAL_ADDRESS: temporal:7233
+  LLM_PROVIDER: none
+  VISION_PROVIDER: fake
+  OCR_PROVIDER: fake
+  WEATHER_PROVIDER: none
+  EMBEDDING_PROVIDER: fake
+  IMAGE_CUTOUT_PROVIDER: fake
+  STORAGE_PROVIDER: s3
+  S3_BUCKET: aidrobe-durable-v21
+  S3_ACCESS_KEY_ID: minioadmin
+  S3_SECRET_ACCESS_KEY: minioadmin
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_PUBLIC_BASE_URL: http://127.0.0.1:19001/aidrobe-durable-v21
+  ENABLE_FEEDBACK_LEARNING: "true"
+  ENABLE_DATA_TRUST: "true"
+  ENABLE_USER_PURGE: "true"
+
+x-app: &app
+  image: aidrobe-durable-v21-app:local
+  env_file: !reset []
+  environment: *app-env
+
+services:
+  postgres:
+    container_name: aidrobe-durable-v21-postgres
+    command: ["postgres", "-c", "cluster_name=aidrobe-durable-v21"]
+    environment:
+      POSTGRES_DB: aidrobe_durable_v21
+      POSTGRES_USER: durable_dev
+      POSTGRES_PASSWORD: durable_dev
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "durable_dev", "-d", "aidrobe_durable_v21"]
+    ports: !override ["127.0.0.1:15432:5432"]
+  redis:
+    container_name: aidrobe-durable-v21-redis
+    ports: !override ["127.0.0.1:16379:6379"]
+    volumes: ["redis-data:/data"]
+  minio:
+    container_name: aidrobe-durable-v21-minio
+    environment:
+      RUSTFS_ACCESS_KEY: minioadmin
+      RUSTFS_SECRET_KEY: minioadmin
+    ports: !override ["127.0.0.1:19001:9000", "127.0.0.1:19002:9001"]
+  temporal:
+    container_name: aidrobe-durable-v21-temporal
+    ports: !override ["127.0.0.1:17233:7233"]
+  minio-init:
+    <<: *app
+    container_name: aidrobe-durable-v21-minio-init
+  migrate:
+    <<: *app
+    container_name: aidrobe-durable-v21-migrate
+    profiles: ["manual-migration"]
+  api:
+    <<: *app
+    container_name: aidrobe-durable-v21-api
+    ports: !override ["127.0.0.1:18081:8000"]
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
+  worker:
+    <<: *app
+    container_name: aidrobe-durable-v21-worker
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      temporal: {condition: service_healthy}
+  scheduler:
+    <<: *app
+    container_name: aidrobe-durable-v21-scheduler
+    depends_on:
+      redis: {condition: service_healthy}
+  durable-worker:
+    <<: *app
+    container_name: aidrobe-durable-v21-durable-worker
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      temporal: {condition: service_healthy}
+  durable-fanout:
+    <<: *app
+    container_name: aidrobe-durable-v21-durable-fanout
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  nginx:
+    container_name: aidrobe-durable-v21-nginx
+    ports: !override ["127.0.0.1:18082:80"]
+
+volumes:
+  redis-data:

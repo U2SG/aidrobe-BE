@@ -26,6 +26,34 @@ def build_style_app(session: AsyncSession) -> FastAPI:
     return app
 
 
+def test_inspiration_response_signs_owned_legacy_image_and_refuses_wrong_owner(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.infrastructure.persistence.models.style import UserStyleProfile
+
+    owner = uuid.uuid4()
+    cfg = Settings(
+        APP_ENV="dev", STORAGE_PROVIDER="s3", S3_BUCKET="aidrobe",
+        S3_PUBLIC_BASE_URL="http://127.0.0.1:19011/aidrobe",
+        S3_LEGACY_PUBLIC_BASE_URLS="http://localhost:19000/aidrobe",
+    )
+    monkeypatch.setattr(style_router, "get_settings", lambda: cfg)
+
+    class Storage:
+        def sign_render_url(self, key: str) -> str:
+            return f"http://127.0.0.1:19011/aidrobe/{key}?signed=1"
+
+    monkeypatch.setattr("app.bootstrap.container.object_storage", Storage)
+    key = f"users/{owner}/style/source.jpg"
+    profile = UserStyleProfile(
+        id=uuid.uuid4(), user_id=owner, source_type="inspiration_image", learn_status="learned",
+        image_url=f"http://localhost:19000/aidrobe/{key}", created_at=datetime.now(UTC),
+    )
+    assert style_router._inspiration_response(profile).image_url == f"http://127.0.0.1:19011/aidrobe/{key}?signed=1"
+    profile.user_id = uuid.uuid4()
+    assert style_router._inspiration_response(profile).image_url is None
+
+
 async def test_add_inspiration_with_image_url_returns_queued(db_session: AsyncSession) -> None:
     app = build_style_app(db_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:

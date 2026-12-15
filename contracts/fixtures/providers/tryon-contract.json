@@ -1,0 +1,9 @@
+{
+  "adapter": "local-test-only",
+  "version": 1,
+  "cases": [
+    {"submit": "lost_ack", "query": "ready", "effect": "ready", "job": "succeeded"},
+    {"submit": "lost_ack", "query": "unknown", "effect": "manual_review", "job": "dead"},
+    {"submit": "pending", "cancel": "cancelled", "effect": "cancelled", "job": "dead"}
+  ]
+}

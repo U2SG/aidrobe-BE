@@ -1,0 +1,19 @@
+{
+  "product_code": "sample_records",
+  "plugin_version": "1",
+  "principal": "00000000-0000-4000-8000-000000000001",
+  "other_principal": "00000000-0000-4000-8000-000000000002",
+  "record": "00000000-0000-4000-8000-000000000003",
+  "manifest": {
+    "product_code": "sample_records", "name": "record.lookup", "version": "1",
+    "description": "Read one record belonging to the authenticated principal.",
+    "execution_target": "server",
+    "input_schema": {"type": "object", "additionalProperties": false, "required": ["record_id"],
+      "properties": {"record_id": {"type": "string", "format": "uuid"}}},
+    "output_schema": {"type": "object", "additionalProperties": false, "required": ["record_id"],
+      "properties": {"record_id": {"type": "string", "format": "uuid"}}},
+    "permission_scopes": ["records:read"], "side_effect_class": "read_only", "idempotency_policy": "not_required",
+    "timeout_ms": 3000, "retry_policy": {"max_attempts": 1, "strategy": "return_error"},
+    "data_classification": "private", "audit_policy": "metadata_only"
+  }
+}

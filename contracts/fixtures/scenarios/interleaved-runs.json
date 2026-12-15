@@ -1,0 +1,308 @@
+{
+  "thread_id": "interleaved-runs",
+  "inputs": [],
+  "frames": [
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "1",
+      "occurred_at_unix_ms": 1796385600050,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "interleaved-runs",
+        "runId": "outer",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "parallel",
+      "seq_id": "2",
+      "occurred_at_unix_ms": 1796385600100,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "interleaved-runs",
+        "runId": "parallel",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "3",
+      "occurred_at_unix_ms": 1796385600150,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_SNAPSHOT",
+        "activityType": "agent.progress",
+        "messageId": "progress",
+        "content": {
+          "stage": "queued",
+          "progress": 0
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "4",
+      "occurred_at_unix_ms": 1796385600200,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_STARTED",
+        "subagentRunId": "lead",
+        "name": "aidrobe.ask"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "5",
+      "occurred_at_unix_ms": 1796385600250,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_STARTED",
+        "subagentRunId": "leaf",
+        "name": "wardrobe.lookup",
+        "parentSubagentRunId": "lead"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "6",
+      "occurred_at_unix_ms": 1796385600300,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_SNAPSHOT",
+        "activityType": "agent.progress",
+        "messageId": "progress",
+        "content": {
+          "stage": "validating",
+          "progress": 0
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "parallel",
+      "seq_id": "7",
+      "occurred_at_unix_ms": 1796385600350,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "answer"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "parallel",
+      "seq_id": "8",
+      "occurred_at_unix_ms": 1796385600400,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "answer",
+        "delta": "衣"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "9",
+      "occurred_at_unix_ms": 1796385600450,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_DELTA",
+        "activityType": "agent.progress",
+        "messageId": "progress",
+        "patch": [
+          {
+            "op": "replace",
+            "path": "/progress",
+            "value": 90
+          }
+        ]
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "parallel",
+      "seq_id": "10",
+      "occurred_at_unix_ms": 1796385600500,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "answer",
+        "delta": "橱 🧥"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "parallel",
+      "seq_id": "11",
+      "occurred_at_unix_ms": 1796385600550,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "answer"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "parallel",
+      "seq_id": "12",
+      "occurred_at_unix_ms": 1796385600600,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "interleaved-runs",
+        "runId": "parallel",
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "13",
+      "occurred_at_unix_ms": 1796385600650,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_FINISHED",
+        "subagentRunId": "leaf"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "14",
+      "occurred_at_unix_ms": 1796385600700,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_FINISHED",
+        "subagentRunId": "lead"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "15",
+      "occurred_at_unix_ms": 1796385600750,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_SNAPSHOT",
+        "activityType": "agent.progress",
+        "messageId": "progress",
+        "content": {
+          "stage": "completed",
+          "progress": 100
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "interleaved-runs",
+      "run_id": "outer",
+      "seq_id": "16",
+      "occurred_at_unix_ms": 1796385600800,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_FINISHED",
+        "threadId": "interleaved-runs",
+        "runId": "outer",
+        "outcome": {
+          "type": "success"
+        }
+      }
+    }
+  ],
+  "expect_at_seq": [
+    {
+      "seq_id": "5",
+      "pointer": "/runtime_projection/runs/outer/subagents/leaf/parentSubagentRunId",
+      "value": "lead"
+    },
+    {
+      "seq_id": "9",
+      "pointer": "/runtime_projection/runs/outer/activities/progress/content",
+      "value": {
+        "stage": "validating",
+        "progress": 90
+      }
+    },
+    {
+      "seq_id": "11",
+      "pointer": "/messages_projection/0/content",
+      "value": "衣橱 🧥"
+    },
+    {
+      "seq_id": "12",
+      "pointer": "/runtime_projection/runs/outer/status",
+      "value": "running"
+    },
+    {
+      "seq_id": "16",
+      "pointer": "/runtime_projection/runs/outer/status",
+      "value": "completed"
+    }
+  ],
+  "client_delivery_orders": [
+    [
+      1,
+      2,
+      4,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ],
+    [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ]
+  ],
+  "expected_last_applied": "16"
+}

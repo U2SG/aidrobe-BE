@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.cost_guard import (
     assert_within_quota,
     cost_summary_today,
+    resolve_quota_limit,
     usage_today,
 )
 from app.common.exceptions import FriendlyException
@@ -213,3 +214,36 @@ async def test_cost_summary_returns_all_gated_types(db_session: AsyncSession) ->
     assert summary["ocr_receipt"]["used"] == 0
     assert summary["tryon"]["used"] == 0
     assert summary["tryon"]["remaining"] == 1
+
+@pytest.mark.parametrize("environment", ["dev", "test", "prod"])
+def test_unlimited_ask_override_is_dev_only_and_bucket_scoped(
+    monkeypatch: pytest.MonkeyPatch, environment,
+) -> None:
+    settings = Settings(
+        APP_ENV=environment,
+        ENABLE_COST_GUARD=True,
+        LLM_DAILY_TOKEN_LIMIT=50_000,
+        LLM_ASK_UNLIMITED_DEV=True,
+        OCR_DAILY_CALL_LIMIT=2,
+    )
+    monkeypatch.setattr("app.application.cost_guard.get_settings", lambda: settings)
+    assert resolve_quota_limit("llm_ask") == (None if environment == "dev" else 50_000)
+    assert resolve_quota_limit("ocr_receipt") == 2
+
+
+async def test_unlimited_dev_ask_keeps_usage_and_other_guards(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        APP_ENV="dev", ENABLE_COST_GUARD=True, LLM_DAILY_TOKEN_LIMIT=50_000,
+        LLM_ASK_UNLIMITED_DEV=True, OCR_DAILY_CALL_LIMIT=1,
+    )
+    monkeypatch.setattr("app.application.cost_guard.get_settings", lambda: settings)
+    user_id = await _seed_user(db_session)
+    await _add_succeeded_job(db_session, user_id, job_type="llm_ask", cost_tokens=60_000)
+    await assert_within_quota(db_session, user_id, "llm_ask", cost_tokens=100_000)
+    assert await usage_today(db_session, user_id, "llm_ask") == 60_000
+    await _add_succeeded_job(db_session, user_id, job_type="ocr_receipt")
+    with pytest.raises(FriendlyException) as exc:
+        await assert_within_quota(db_session, user_id, "ocr_receipt")
+    assert exc.value.status_code == 429

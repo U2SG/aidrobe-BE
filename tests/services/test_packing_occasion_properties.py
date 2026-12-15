@@ -142,4 +142,4 @@ async def test_day_after_season_boundary_uses_its_own_date_and_preserves_saved_o
     first, second = plan.daily_outfits
     assert first.item_ids == saved_ids
     assert str(summer.id) in second.item_ids
-    assert any("rain" in reason for reason in second.reasoning)
+    assert any("rain" in reason.casefold() for reason in second.reasoning)

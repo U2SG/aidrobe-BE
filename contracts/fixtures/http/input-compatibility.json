@@ -1,0 +1,41 @@
+{
+  "received": {
+    "threadId": "t",
+    "runId": "r",
+    "protocolVersion": "1.10",
+    "futureHint": true,
+    "state": {"futureHint": true},
+    "messages": [
+      {"id": "future", "role": "new-role"},
+      {
+        "id": "user",
+        "role": "user",
+        "futureHint": true,
+        "content": [
+          {"type": "volume", "data": {}},
+          {"type": "image", "source": {"type": "future-source"}},
+          {"type": "text", "text": "搭配", "futureHint": true, "metadata": {"futureHint": true}}
+        ]
+      }
+    ]
+  },
+  "retained": {
+    "threadId": "t",
+    "runId": "r",
+    "protocolVersion": "1.10",
+    "state": {"futureHint": true},
+    "messages": [
+      {
+        "id": "user",
+        "role": "user",
+        "content": [{"type": "text", "text": "搭配", "metadata": {"futureHint": true}}]
+      }
+    ]
+  },
+  "malformed_messages": [
+    {"id": "user", "role": 1},
+    {"id": "user", "role": "user", "content": [{"type": "text", "text": 1}]},
+    {"id": "user", "role": "user", "content": [{"type": "image", "source": {"type": 3}}]},
+    {"id": "user", "role": "user", "content": [{"type": "image", "id": 4, "source": {"type": "future"}}]}
+  ]
+}

@@ -1,0 +1,62 @@
+name: Durable recovery
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  recovery:
+    name: PostgreSQL, Redis and Temporal crash recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      LIVE_DURABLE_RECOVERY: "1"
+      TEMPORAL_ADDRESS: 127.0.0.1:7233
+      REDIS_URL: redis://127.0.0.1:6379/0
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --group dev --frozen
+      - name: Start the development Temporal server and Redis
+        run: docker compose -f docker-compose.yml -f docker-compose.durable.yml up -d --wait redis temporal
+      - name: Verify worker takeover, child cancellation, receipt synchronization and live cursors
+        run: >-
+          uv run pytest -q tests/durable/test_live_recovery.py tests/durable/test_dag_recovery.py
+          tests/durable/test_tryon_workflow.py
+          tests/durable/test_provider_stream.py tests/durable/test_database_contention.py
+          tests/durable/test_outfit_comparison.py tests/durable/test_designer_description.py tests/unit/test_outfit_description.py
+          tests/durable/test_ask_text_materials.py tests/unit/test_ask_text_materials.py
+          tests/durable/test_ask_image_materials.py tests/unit/test_ask_image_materials.py
+          tests/durable/test_material_scope.py tests/unit/test_material_scope.py tests/unit/test_ask_tool_loop.py
+          tests/durable/test_platform_http.py::test_material_history_and_revocation_are_owner_scoped_and_do_not_start_runs
+          tests/durable/test_platform_http.py::test_production_runtime_opt_in_preserves_existing_admissions_and_reads
+          tests/durable/test_runtime_effects.py::test_interrupted_document_cannot_resume_after_revocation_or_reset
+          tests/unit/test_designer_scheduling.py tests/unit/test_ask_execution_policy.py
+          tests/unit/test_designer_task_plan.py tests/unit/test_design_date.py
+          tests/unit/test_trip_request.py tests/unit/test_exact_wardrobe_lookup.py
+          tests/durable/test_ask_trip_route.py tests/durable/test_unified_ask.py
+          tests/api/test_designer_sessions.py::test_failure_rating_does_not_reject_the_previous_verified_outfit
+          tests/services/test_feedback_learning.py::test_response_quality_ratings_never_become_wardrobe_preferences
+          tests/unit/test_designer_candidate_search.py tests/durable/test_large_wardrobe_designer.py
+          tests/services/test_packing_planner.py tests/services/test_packing_occasion_properties.py
+          tests/api/test_packing_list.py::test_linked_trip_keeps_saved_outfit_on_its_calendar_day
+          tests/api/test_packing_list.py::test_packing_edits_reject_foreign_unwearable_duplicate_or_out_of_range_rows
+          --junitxml=ci-artifacts/durable-recovery.xml
+      - name: Service logs
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.durable.yml logs redis temporal
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: durable-recovery
+          path: ci-artifacts/durable-recovery.xml
+          if-no-files-found: warn
+      - name: Stop disposable CI containers
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.durable.yml down -v

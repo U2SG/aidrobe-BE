@@ -1,0 +1,1997 @@
+{
+  "schema_version": "1.0",
+  "scenarios": [
+    {
+      "id": "local-shoe-replacement",
+      "description": "Only the requested shoe slot can change",
+      "coverage": [
+        "local-replacement",
+        "preservation"
+      ],
+      "question": "只换鞋，其他保持",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "shoes"
+        ],
+        "required_target_slots": [
+          "shoes"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "multi-slot-with-preservation",
+      "description": "Two requested slots change while trousers remain",
+      "coverage": [
+        "multi-constraint",
+        "local-replacement"
+      ],
+      "question": "只换上衣和鞋，保留裤子",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "shoes"
+        ],
+        "required_target_slots": [
+          "top",
+          "shoes"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000102"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "negated-shoe-change",
+      "description": "A negated shoe change must preserve shoes",
+      "coverage": [
+        "negation",
+        "preservation"
+      ],
+      "question": "不要换鞋，只换上衣",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top"
+        ],
+        "required_target_slots": [
+          "top"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000101"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "add-outerwear",
+      "description": "Add one new outerwear slot without replacing the base outfit",
+      "coverage": [
+        "additive-refinement"
+      ],
+      "question": "保留原搭配，再加一件外套",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "additive_refinement",
+        "target_slots": [
+          "outerwear"
+        ],
+        "required_target_slots": [
+          "outerwear"
+        ],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "duplicate-shoe-addition-rejected",
+      "description": "Do not add a second item to an occupied core slot",
+      "coverage": [
+        "additive-refinement",
+        "rejection"
+      ],
+      "question": "保留原搭配，再加一双鞋",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": false,
+        "error_contains": "second item to an occupied outfit slot"
+      }
+    },
+    {
+      "id": "advice-note-is-not-clothing",
+      "description": "Supplementing advice must not become an outerwear addition",
+      "coverage": [
+        "clarification",
+        "false-positive-guard"
+      ],
+      "question": "保留原搭配，再补充一条雨天注意事项",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "formal-style-refinement",
+      "description": "A broad style request allows replacement only in current core slots",
+      "coverage": [
+        "broad-style",
+        "minimum-replacement"
+      ],
+      "question": "让整套搭配更正式一些",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "bottom",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "minimum_replacement_count": 1
+      }
+    },
+    {
+      "id": "next-outfit-chinese",
+      "description": "A Chinese next-outfit request requires at least one new piece",
+      "coverage": [
+        "broad-style",
+        "next-outfit"
+      ],
+      "question": "给我下一套",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "bottom",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "minimum_replacement_count": 1
+      }
+    },
+    {
+      "id": "next-outfit-english",
+      "description": "An English another-outfit request is treated as broad refinement",
+      "coverage": [
+        "broad-style",
+        "next-outfit",
+        "english"
+      ],
+      "question": "Give me another outfit",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "bottom",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "minimum_replacement_count": 1
+      }
+    },
+    {
+      "id": "negated-next-outfit",
+      "description": "A negated next-outfit request cannot trigger replacement",
+      "coverage": [
+        "negation",
+        "false-positive-guard"
+      ],
+      "question": "不要给我下一套",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "full-redesign-preserve-top",
+      "description": "Full redesign retains the explicitly preserved top",
+      "coverage": [
+        "full-redesign",
+        "preservation"
+      ],
+      "question": "整套重新设计，但保留白色上衣",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "full_redesign",
+        "target_slots": [
+          "bottom",
+          "outerwear",
+          "dress",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "locked-top-full-redesign",
+      "description": "A locked source item remains preserved during full redesign",
+      "coverage": [
+        "full-redesign",
+        "locked-item"
+      ],
+      "question": "整套重新设计",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [
+        "00000000-0000-4000-8000-000000000101"
+      ],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "full_redesign",
+        "target_slots": [
+          "bottom",
+          "outerwear",
+          "dress",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "locked-style-impossible",
+      "description": "Broad style change fails closed when every source slot is locked",
+      "coverage": [
+        "broad-style",
+        "locked-item",
+        "rejection"
+      ],
+      "question": "让整套搭配更正式一些",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": false,
+        "error_contains": "no eligible current outfit slots"
+      }
+    },
+    {
+      "id": "clarification-no-change",
+      "description": "A conversational question preserves the existing outfit",
+      "coverage": [
+        "clarification",
+        "no-op"
+      ],
+      "question": "这套怎么样？",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "accessory-preservation",
+      "description": "Unclassified accessories remain preserved during a shoe edit",
+      "coverage": [
+        "local-replacement",
+        "accessory-preservation"
+      ],
+      "question": "只换鞋",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103",
+        "00000000-0000-4000-8000-000000000106"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "shoes"
+        ],
+        "required_target_slots": [
+          "shoes"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000106"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "dress-transition",
+      "description": "Switching from separates to a dress replaces both core separates",
+      "coverage": [
+        "core-slot-transition",
+        "dress"
+      ],
+      "question": "换成连衣裙",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "bottom",
+          "dress"
+        ],
+        "required_target_slots": [
+          "dress"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "separates-transition",
+      "description": "Switching from a dress to separates replaces the one-piece dress",
+      "coverage": [
+        "core-slot-transition",
+        "dress"
+      ],
+      "question": "换成上衣和裤子",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000105",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "bottom",
+          "dress"
+        ],
+        "required_target_slots": [
+          "top",
+          "bottom"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000105"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "model-selected-unrequested-slot",
+      "description": "The model cannot select a top when the user asked for shoes",
+      "coverage": [
+        "scope-escalation",
+        "rejection"
+      ],
+      "question": "只换鞋",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [
+        "00000000-0000-4000-8000-000000000101"
+      ],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": false,
+        "error_contains": "model selected a slot the user did not ask to change"
+      }
+    },
+    {
+      "id": "model-escalates-to-full-redesign",
+      "description": "A model flag cannot turn a local edit into a full redesign",
+      "coverage": [
+        "scope-escalation",
+        "rejection"
+      ],
+      "question": "只换鞋",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": true,
+      "expected": {
+        "accepted": false,
+        "error_contains": "full redesign requires an explicit request"
+      }
+    },
+    {
+      "id": "replace-excluded-outerwear-additively",
+      "description": "An excluded old coat can be replaced while adding that slot",
+      "coverage": [
+        "additive-refinement",
+        "exclusion"
+      ],
+      "question": "保留上衣，再加一件外套",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103",
+        "00000000-0000-4000-8000-000000000104"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [
+        "00000000-0000-4000-8000-000000000104"
+      ],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "additive_refinement",
+        "target_slots": [
+          "outerwear"
+        ],
+        "required_target_slots": [
+          "outerwear"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000104"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "weather-occasion-multi-constraint",
+      "description": "Weather and commute context do not broaden a shoe-only edit",
+      "coverage": [
+        "multi-constraint",
+        "weather",
+        "occasion"
+      ],
+      "question": "明天雨天通勤，只换鞋，保留其他衣物",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103",
+        "00000000-0000-4000-8000-000000000104"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "shoes"
+        ],
+        "required_target_slots": [
+          "shoes"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000104"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "layering-is-style-not-additive-slot",
+      "description": "Adding visual layering is not the same as adding a garment slot",
+      "coverage": [
+        "broad-style",
+        "false-positive-guard"
+      ],
+      "question": "保留原搭配，加一点层次",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "top",
+          "bottom",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "minimum_replacement_count": 1
+      }
+    },
+    {
+      "id": "add-one-thing-is-not-clothing",
+      "description": "A generic thing or note cannot default to outerwear",
+      "coverage": [
+        "clarification",
+        "false-positive-guard"
+      ],
+      "question": "再补充一件事",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "english-local-shoes",
+      "description": "An English slot-specific edit remains local",
+      "coverage": [
+        "local-replacement",
+        "english"
+      ],
+      "question": "Change only the shoes and keep everything else",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "shoes"
+        ],
+        "required_target_slots": [
+          "shoes"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "english-no-change",
+      "description": "An explicit English negation preserves the entire outfit",
+      "coverage": [
+        "negation",
+        "english"
+      ],
+      "question": "Don't change anything",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "new-design-empty-source",
+      "description": "A first outfit request has no source items to preserve",
+      "coverage": [
+        "first-design",
+        "full-redesign"
+      ],
+      "question": "给我一套搭配",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "full_redesign",
+        "target_slots": [
+          "top",
+          "bottom",
+          "outerwear",
+          "dress",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "broad-style-preserve-top",
+      "description": "A broad refinement cannot replace the explicitly preserved top",
+      "coverage": [
+        "broad-style",
+        "preservation"
+      ],
+      "question": "让整体更正式，保留上衣",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "bottom",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101"
+        ],
+        "flexible_item_ids": [
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "minimum_replacement_count": 1
+      }
+    },
+    {
+      "id": "selected-broad-style-narrowing",
+      "description": "Model selection may narrow a broad request to one existing slot",
+      "coverage": [
+        "broad-style",
+        "model-narrowing"
+      ],
+      "question": "让整体更正式一些",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000104",
+          "category": "outerwear"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000106",
+          "category": "bag"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000107",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "local_adjustment",
+        "target_slots": [
+          "shoes"
+        ],
+        "required_target_slots": [
+          "shoes"
+        ],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102"
+        ],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "first-design-locked-top",
+      "description": "A locked wardrobe top occupies the top slot on a first outfit request",
+      "coverage": [
+        "first-design",
+        "locked-item",
+        "slot-occupancy"
+      ],
+      "question": "给我一套通勤搭配",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [
+        "00000000-0000-4000-8000-000000000101"
+      ],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "full_redesign",
+        "target_slots": [
+          "bottom",
+          "outerwear",
+          "dress",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "full-redesign-switch-to-dress",
+      "description": "A full redesign may replace separates with a one-piece dress",
+      "coverage": [
+        "full-redesign",
+        "core-slot-transition",
+        "dress"
+      ],
+      "question": "整套重新设计",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "full_redesign",
+        "target_slots": [
+          "top",
+          "bottom",
+          "outerwear",
+          "dress",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000101",
+          "00000000-0000-4000-8000-000000000102",
+          "00000000-0000-4000-8000-000000000103"
+        ],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "full-redesign-switch-to-separates",
+      "description": "A full redesign may replace a dress with separates",
+      "coverage": [
+        "full-redesign",
+        "core-slot-transition",
+        "dress"
+      ],
+      "question": "整套重新设计",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000105",
+          "category": "dress"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000105",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": true,
+        "mode": "full_redesign",
+        "target_slots": [
+          "top",
+          "bottom",
+          "outerwear",
+          "dress",
+          "shoes"
+        ],
+        "required_target_slots": [],
+        "change_item_ids": [
+          "00000000-0000-4000-8000-000000000103",
+          "00000000-0000-4000-8000-000000000105"
+        ],
+        "preserved_item_ids": [],
+        "flexible_item_ids": [],
+        "minimum_replacement_count": 0
+      }
+    },
+    {
+      "id": "full-redesign-all-locked",
+      "description": "A full redesign cannot silently pass when every current core piece is locked",
+      "coverage": [
+        "full-redesign",
+        "locked-item",
+        "rejection"
+      ],
+      "question": "整套重新设计",
+      "wardrobe": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "category": "top"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "category": "bottom"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "category": "shoes"
+        }
+      ],
+      "current_outfit_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "selected_change_item_ids": [],
+      "locked_item_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000103"
+      ],
+      "excluded_item_ids": [],
+      "redesign_all": false,
+      "expected": {
+        "accepted": false,
+        "error_contains": "no replaceable current outfit pieces"
+      }
+    }
+  ]
+}

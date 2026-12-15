@@ -25,17 +25,14 @@ class SqlAlchemyPackingListRepository:
         return packing_list
 
     async def get_for_user(
-        self, packing_list_id: uuid.UUID, user_id: uuid.UUID
+        self, packing_list_id: uuid.UUID, user_id: uuid.UUID, *, lock: bool = False,
     ) -> PackingList | None:
-        return cast(
-            PackingList | None,
-            await self.session.scalar(
-                select(PackingList).where(
-                    PackingList.id == packing_list_id,
-                    PackingList.user_id == user_id,
-                )
-            ),
+        query = select(PackingList).where(
+            PackingList.id == packing_list_id, PackingList.user_id == user_id,
         )
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return cast(PackingList | None, await self.session.scalar(query))
 
     async def list_for_user(self, user_id: uuid.UUID) -> list[PackingList]:
         result = await self.session.scalars(
@@ -67,6 +64,7 @@ class SqlAlchemyPackingListRepository:
                 WardrobeItem.user_id == user_id,
                 WardrobeItem.deleted_at.is_(None),
                 WardrobeItem.status == "wearable",
+                WardrobeItem.fit_status != "no_longer_fits",
             )
             .order_by(
                 (WardrobeItem.fit_status == "fits_well").desc(),

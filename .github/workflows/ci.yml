@@ -30,6 +30,7 @@ jobs:
   test:
     name: Tests (testcontainers Postgres)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -45,11 +46,12 @@ jobs:
         # flaky, so it is disabled.
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
-        run: uv run pytest -q
+        run: uv run pytest -v --maxfail=1 --tb=short -o faulthandler_timeout=120 --durations=25
 
   import-pipeline:
     name: Import pipeline regressions
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -63,7 +65,7 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: "true"
           IMPORT_PIPELINE_EVIDENCE_DIR: ci-artifacts/import-pipeline
         run: |
-          uv run pytest -q \
+          uv run pytest -v --maxfail=1 --tb=short -o faulthandler_timeout=120 --durations=25 \
             tests/api/test_import_tasks.py tests/api/test_import_confirm.py tests/api/test_receipt_import.py \
             tests/api/test_first_outfit_gate.py tests/api/test_wardrobe.py tests/api/test_link_router.py \
             tests/api/test_sense_check.py tests/api/test_v3_avatar_candidate_nonblocking.py \
@@ -119,6 +121,33 @@ jobs:
         with:
           name: recommendation-eval-report
           path: evals/reports/
+          if-no-files-found: error
+
+  designer-eval:
+    name: Designer task-plan eval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install deps
+        run: uv sync --group dev --frozen
+      - name: Run deterministic Designer scenario matrix
+        run: make designer-eval
+      - name: Verify Ask corrective execution and durable commit
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: >-
+          uv run pytest -q tests/unit/test_ask_tool_loop.py tests/unit/test_openai_tool_loop.py
+          tests/durable/test_unified_ask.py
+      - name: Upload Designer evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: designer-task-plan-eval-report
+          path: evals/reports/designer-task-plan-eval.*
           if-no-files-found: error
 
   migration:

@@ -644,6 +644,21 @@ FE 已有 outfit item replacement 入口与候选接口基础；下一步不是�
 - 下一步补齐 confidence 变化、evidence count、last observed / expiry 的可验证规则；
 - 用固定 case 证明同类反馈会改变后续排序，而不是只证明 event 写入数据库。
 
+**后端实施增量 1.3（PR #243，CI 全部通过，仍为 Draft）：** PreferenceMemory 增加 evidence_count 与
+last_observed_at；Designer 证据按独立会话计数，confidence 从 0.30 起按新增独立
+证据递增并封顶 0.40；弱记忆按 last_observed_at + 14 天衰减；Profile Memory
+暴露数值置信度、证据数、最近观察和过期时间。固定 PostgreSQL case 验证三次
+Designer 颜色拒绝能够经由记忆改变后续 Today 排序。旧记录无法可靠重建的证据字段
+保持 null，不伪造历史。
+
+**后端实施增量 1.5（PR 待 CI）：** 增加跨层 PostgreSQL API 验收：三次独立 Designer 拒绝形成负向记忆；
+下一轮 Designer 通过 update_design_brief 读取记忆并改变单品选择；调用 iOS 使用的 mark-wrong
+接口后，下一轮不再收到该偏好；旧事件不能重新达到学习阈值；三次纠正后的新证据才允许重新学习。
+继续验证 clear-all 水位线能阻断全部清除前事件，且清除后的三次新证据可以重新学习。
+详见 `docs/memory-correction-e2e-v1.5.md`。
+
+**后端 / iOS 实施增量 1.6（PR 待 CI）：** 区分「这条不准」与普通删除：前者持久化为纠正限制，阻止同一全局偏好被行为信号再次推断；明确用户陈述仍可覆盖。普通删除仍允许全新证据达到阈值后重新学习；全部清空会重置旧纠正限制。iOS 不再把启发式 confidence_score 显示成概率百分比，并按明确表达、反馈、历史记录推断区分证据来源。详见 `docs/memory-correction-semantics-v1.6.md`。
+
 ### P1-3 室内 / 通勤气候
 
 BE #84 / #103 与 FE #90 已接入 `commute_exposure`、`indoor_climate_inference` 和 temperature mismatch telemetry；下一步开启 flag，以受控 case 验证阈值、可移除外层策略和误推断率。主动微问题仍只允许出现在 DepartureTime 触点，且必须可跳过。

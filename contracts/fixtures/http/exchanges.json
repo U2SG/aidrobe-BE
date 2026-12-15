@@ -1,0 +1,861 @@
+[
+  {
+    "operationId": "runStandardAgent",
+    "request": {
+      "method": "POST",
+      "path": "/agui/v1/agent",
+      "headers": {
+        "Accept": "text/event-stream",
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "threadId": "thread-1",
+        "runId": "run-1",
+        "protocolVersion": "1.0",
+        "messages": [
+          {
+            "id": "m-1",
+            "role": "user",
+            "content": "用我已有的衣物搭配上班穿的衣服。"
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 200,
+      "content_type": "text/event-stream",
+      "stream_file": "standard-complete.sse"
+    }
+  },
+  {
+    "operationId": "createThread",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "thread_id": "thread-1"
+      }
+    },
+    "response": {
+      "status": 201,
+      "json": {
+        "thread_id": "thread-1",
+        "product_code": "aidrobe",
+        "latest_seq_id": "0",
+        "home_region": "local",
+        "status": "active",
+        "thread_generation": "00000000-0000-4000-8000-000000000012"
+      }
+    }
+  },
+  {
+    "operationId": "getThread",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/threads/thread-1",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "thread_id": "thread-1",
+        "product_code": "aidrobe",
+        "latest_seq_id": "0",
+        "home_region": "local",
+        "status": "active",
+        "thread_generation": "00000000-0000-4000-8000-000000000012"
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "client-send-1",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "run-1",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "用我已有的衣物搭配上班穿的衣服。"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 202,
+      "json": {
+        "thread_id": "thread-1",
+        "run_id": "run-1",
+        "status": "accepted",
+        "accepted_seq_id": "1",
+        "events_url": "/platform/v1/threads/thread-1/events",
+        "snapshot_url": "/platform/v1/threads/thread-1/snapshot",
+        "protocol_version": "1.0",
+        "delivery_profile": "durable/1"
+      }
+    }
+  },
+  {
+    "operationId": "subscribeThread",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/threads/thread-1/events?after_seq=0",
+      "headers": {
+        "Accept": "text/event-stream",
+        "X-AGUI-Delivery-Profile": "durable/1",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      }
+    },
+    "response": {
+      "status": 200,
+      "content_type": "text/event-stream",
+      "stream_file": "admission.sse",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "X-AGUI-Delivery-Profile": "durable/1",
+        "X-AGUI-Schema-Digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a"
+      }
+    }
+  },
+  {
+    "operationId": "getSnapshot",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/threads/thread-1/snapshot",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "thread_id": "thread-1",
+        "through_seq_id": "0",
+        "state_projection": {
+          "com.example.durable": {
+            "projection_version": 1
+          },
+          "aidrobe": {
+            "item_ids": []
+          }
+        },
+        "messages_projection": [],
+        "runtime_projection": {
+          "runs": {}
+        },
+        "thread_generation": "00000000-0000-4000-8000-000000000012"
+      }
+    }
+  },
+  {
+    "operationId": "getRun",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/runs/run-1",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "run_id": "run-1",
+        "thread_id": "thread-1",
+        "status": "accepted",
+        "outcome_code": null,
+        "start_seq_id": "1",
+        "end_seq_id": null
+      }
+    }
+  },
+  {
+    "operationId": "cancelRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/runs/run-1/cancel",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      }
+    },
+    "response": {
+      "status": 202,
+      "json": {
+        "run_id": "run-1",
+        "thread_id": "thread-1",
+        "status": "cancel_requested",
+        "outcome_code": null,
+        "start_seq_id": "1",
+        "end_seq_id": null
+      }
+    }
+  },
+  {
+    "operationId": "listCheckpoints",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/runs/run-1/checkpoints",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "checkpoints": [
+          {
+            "checkpoint_id": "00000000-0000-4000-8000-000000000019",
+            "through_seq_id": "3",
+            "schema_version": "durable.ask/2",
+            "created_at": "2026-12-04T12:00:00Z"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "operationId": "getInterrupt",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/interrupts/i-1",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "thread_id": "thread-1",
+        "run_id": "run-1",
+        "interrupt_id": "i-1",
+        "reason": "revision_conflict",
+        "response_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decision"
+          ],
+          "properties": {
+            "decision": {
+              "enum": [
+                "retry_current",
+                "keep_current"
+              ]
+            }
+          }
+        },
+        "status": "pending",
+        "expires_at": "2026-12-05T12:00:00Z"
+      }
+    }
+  },
+  {
+    "operationId": "listTools",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/tools",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "tools": []
+      }
+    }
+  },
+  {
+    "operationId": "getCapabilities",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/products/aidrobe/capabilities",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "product_code": "aidrobe",
+        "protocol_version": "1.0",
+        "delivery_profile": "durable/1",
+        "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+        "bindings": [
+          "text/event-stream",
+          "application/vnd.ag-ui.event+proto",
+          "application/vnd.durable-ag-ui.event+proto"
+        ],
+        "capabilities": [
+          "observe.import",
+          "observe.tryon"
+        ]
+      }
+    }
+  },
+  {
+    "operationId": "replayThread",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/replay",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "after_seq": "0",
+        "limit": 1
+      }
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "through_seq": "1",
+        "next_after_seq": "1",
+        "has_more": false,
+        "events": [
+          {
+            "envelope_version": 1,
+            "thread_id": "thread-1",
+            "run_id": "run-1",
+            "seq_id": "1",
+            "occurred_at_unix_ms": 1796385600000,
+            "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+            "event": {
+              "type": "RUN_STARTED",
+              "threadId": "thread-1",
+              "runId": "run-1",
+              "protocolVersion": "1.0"
+            }
+          }
+        ],
+        "thread_generation": "00000000-0000-4000-8000-000000000012"
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "watch-1",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "observe-1",
+          "messages": []
+        },
+        "execution": {
+          "observe": {
+            "kind": "import",
+            "resource_id": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      }
+    },
+    "response": {
+      "status": 202,
+      "json": {
+        "thread_id": "thread-1",
+        "run_id": "observe-1",
+        "status": "accepted",
+        "accepted_seq_id": "6",
+        "events_url": "/platform/v1/threads/thread-1/events",
+        "snapshot_url": "/platform/v1/threads/thread-1/snapshot",
+        "protocol_version": "1.0",
+        "delivery_profile": "durable/1"
+      }
+    }
+  },
+  {
+    "operationId": "subscribeThread",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/threads/thread-1/events?after_seq=0",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      }
+    },
+    "response": {
+      "status": 410,
+      "json": {
+        "code": "cursor_expired",
+        "message": "Install the Thread snapshot and resume",
+        "data": {
+          "snapshot_url": "/platform/v1/threads/thread-1/snapshot"
+        }
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "client-send-1",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "different",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "用我已有的衣物搭配上班穿的衣服。"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 409,
+      "json": {
+        "code": "idempotency_conflict",
+        "message": "This key identifies a different request",
+        "data": {}
+      }
+    }
+  },
+  {
+    "operationId": "replayThread",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/replay",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000011",
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "after_seq": "0",
+        "limit": 1
+      }
+    },
+    "response": {
+      "status": 410,
+      "json": {
+        "code": "cursor_expired",
+        "message": "Install the current Thread snapshot",
+        "data": {
+          "snapshot_url": "/platform/v1/threads/thread-1/snapshot"
+        }
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "client-send-1",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000011"
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "run-1",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "用我已有的衣物搭配上班穿的衣服。"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 410,
+      "json": {
+        "code": "cursor_expired",
+        "message": "Install the current Thread snapshot",
+        "data": {
+          "snapshot_url": "/platform/v1/threads/thread-1/snapshot"
+        }
+      }
+    }
+  },
+  {
+    "operationId": "cancelRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/runs/run-1/cancel",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000011"
+      }
+    },
+    "response": {
+      "status": 410,
+      "json": {
+        "code": "cursor_expired",
+        "message": "Install the current Thread snapshot",
+        "data": {
+          "snapshot_url": "/platform/v1/threads/thread-1/snapshot"
+        }
+      }
+    }
+  },
+  {
+    "operationId": "listTools",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/tools",
+      "headers": {}
+    },
+    "response": {
+      "status": 200,
+      "json": {
+        "tools": [
+          {
+            "name": "aidrobe.ask",
+            "version": "2.1.1",
+            "product_code": "aidrobe",
+            "description": "Ask Aidrobe about the authenticated owner's wardrobe.",
+            "execution_target": "server",
+            "input_schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "question"
+              ],
+              "properties": {
+                "question": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              }
+            },
+            "output_schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "answer_id",
+                "item_ids"
+              ],
+              "properties": {
+                "answer_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "item_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            },
+            "permission_scopes": [
+              "ask:write",
+              "wardrobe:read"
+            ],
+            "side_effect_class": "write_irreversible",
+            "idempotency_policy": "required",
+            "timeout_ms": 180000,
+            "retry_policy": {
+              "max_attempts": 1,
+              "strategy": "reconcile_unknown"
+            },
+            "data_classification": "personal",
+            "audit_policy": "metadata_and_result_digest"
+          },
+          {
+            "name": "ui.focus_garment_slot",
+            "version": "1",
+            "product_code": "aidrobe",
+            "execution_target": "frontend",
+            "side_effect_class": "device_local",
+            "permission_scopes": [
+              "wardrobe:read"
+            ],
+            "idempotency_policy": "once_per_tool_call_id",
+            "timeout_ms": 8000,
+            "retry_policy": {
+              "max_attempts": 1,
+              "strategy": "return_device_error"
+            },
+            "data_classification": "personal",
+            "audit_policy": "metadata_and_result_digest",
+            "description": "Focus a verified garment in the native outfit view.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "item_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "required": [
+                "item_id"
+              ],
+              "additionalProperties": false
+            },
+            "result_schema": {
+              "type": "object",
+              "properties": {
+                "acknowledged": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "acknowledged"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "operationId": "getSnapshot",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/threads/thread-1/snapshot",
+      "headers": {}
+    },
+    "response": {
+      "status": 503,
+      "json": {
+        "code": "ledger_unavailable",
+        "message": "Event integrity check failed",
+        "data": {}
+      }
+    }
+  },
+  {
+    "operationId": "getSnapshot",
+    "request": {
+      "method": "GET",
+      "path": "/platform/v1/threads/thread-1/snapshot",
+      "headers": {}
+    },
+    "response": {
+      "status": 503,
+      "json": {
+        "code": "snapshot_unavailable",
+        "message": "Projection rebuild unavailable",
+        "data": {}
+      }
+    }
+  },
+  {
+    "operationId": "replayThread",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/replay",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "after_seq": "0",
+        "limit": 1
+      }
+    },
+    "response": {
+      "status": 503,
+      "json": {
+        "code": "ledger_unavailable",
+        "message": "Event integrity check failed",
+        "data": {}
+      }
+    }
+  },
+  {
+    "operationId": "replayThread",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/replay",
+      "headers": {
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "Content-Type": "application/json"
+      },
+      "json": {
+        "after_seq": "0",
+        "limit": 1,
+        "allow_archive": true
+      }
+    },
+    "response": {
+      "status": 503,
+      "json": {
+        "code": "archive_unavailable",
+        "message": "Verified archive unavailable",
+        "data": {}
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "edit-12",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "If-Match": "\"12\""
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "edit-12",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "沿用已保存的搭配。"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 202,
+      "json": {
+        "thread_id": "thread-1",
+        "run_id": "edit-12",
+        "status": "accepted",
+        "accepted_seq_id": "25",
+        "events_url": "/platform/v1/threads/thread-1/events",
+        "snapshot_url": "/platform/v1/threads/thread-1/snapshot",
+        "protocol_version": "1.0",
+        "delivery_profile": "durable/1"
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "edit-12",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012"
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "edit-12",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "沿用已保存的搭配。"
+            }
+          ]
+        },
+        "execution": {
+          "domain_preconditions": [
+            {
+              "aggregate_type": "ask_conversation",
+              "aggregate_id": "018e64d2-5760-71e8-912b-000000000021",
+              "expected_revision": 12
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 202,
+      "json": {
+        "thread_id": "thread-1",
+        "run_id": "edit-12",
+        "status": "accepted",
+        "accepted_seq_id": "25",
+        "events_url": "/platform/v1/threads/thread-1/events",
+        "snapshot_url": "/platform/v1/threads/thread-1/snapshot",
+        "protocol_version": "1.0",
+        "delivery_profile": "durable/1"
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "edit-other",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "If-Match": "\"11\""
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "edit-other",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "沿用已保存的搭配。"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 412,
+      "json": {
+        "code": "precondition_mismatch",
+        "message": "If-Match requires the bound conversation at this revision",
+        "data": {}
+      }
+    }
+  },
+  {
+    "operationId": "acceptRun",
+    "request": {
+      "method": "POST",
+      "path": "/platform/v1/threads/thread-1/runs",
+      "headers": {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "edit-other",
+        "X-Durable-Thread-Generation": "00000000-0000-4000-8000-000000000012",
+        "If-Match": "W/\"12\""
+      },
+      "json": {
+        "input": {
+          "threadId": "thread-1",
+          "runId": "edit-other",
+          "protocolVersion": "1.0",
+          "messages": [
+            {
+              "id": "m-1",
+              "role": "user",
+              "content": "沿用已保存的搭配。"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 412,
+      "json": {
+        "code": "precondition_mismatch",
+        "message": "If-Match requires one strong decimal revision ETag",
+        "data": {}
+      }
+    }
+  }
+]

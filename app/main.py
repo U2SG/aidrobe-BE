@@ -12,6 +12,7 @@ from app.infrastructure.cache.client import close_redis_client
 from app.infrastructure.logging.setup import setup_logging
 from app.infrastructure.persistence.session import AsyncSessionLocal
 from app.jobs.scheduler import create_scheduler
+from app.presentation.api.durable import install as install_durable
 from app.presentation.api.v1.routers import (
     account,
     admin,
@@ -77,12 +78,14 @@ def create_app() -> FastAPI:
     # CORS for browser (web) clients. Native apps are unaffected. Dev/test allow
     # any localhost origin; prod only when CORS_ALLOW_ORIGINS is configured.
     explicit_origins = [o.strip() for o in cfg.CORS_ALLOW_ORIGINS.split(",") if o.strip()]
+    delivery_headers = ["X-Durable-Thread-Generation", "X-AGUI-Delivery-Profile", "X-AGUI-Schema-Digest"]
     if cfg.APP_ENV != "prod":
         app.add_middleware(
             CORSMiddleware,
             allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
             allow_methods=["*"],
             allow_headers=["*"],
+            expose_headers=delivery_headers,
             allow_credentials=False,
         )
     elif explicit_origins:
@@ -91,6 +94,7 @@ def create_app() -> FastAPI:
             allow_origins=explicit_origins,
             allow_methods=["*"],
             allow_headers=["*"],
+            expose_headers=delivery_headers,
             allow_credentials=False,
         )
     app.add_middleware(InMemoryRateLimitMiddleware, settings=cfg)
@@ -130,6 +134,7 @@ def create_app() -> FastAPI:
     app.include_router(account.router)
     app.include_router(profile.router)
     app.include_router(ask.router)
+    install_durable(app)
     return app
 
 

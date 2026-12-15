@@ -206,7 +206,7 @@ async def test_sense_check_similar_items_include_resolved_name_and_thumbnail(
         "top",
         "white",
         title="White top",
-        object_key="users/u1/items/top-standard.jpg",
+        object_key=f"users/{user_id}/items/top-standard.jpg",
     )
     await _add_item(db_session, user_id, "bottom", "black")
     await _add_item(db_session, user_id, "shoes", "black")
@@ -226,9 +226,9 @@ async def test_sense_check_similar_items_include_resolved_name_and_thumbnail(
     assert similar[str(item.id)]["color_main"] == "white"
     assert (
         similar[str(item.id)]["thumbnail_url"]
-        == "https://signed.local/users/u1/items/top-standard.jpg?token=stub"
+        == f"https://signed.local/users/{user_id}/items/top-standard.jpg?token=stub"
     )
-    assert signing_stub.calls == ["users/u1/items/top-standard.jpg"]
+    assert signing_stub.calls == [f"users/{user_id}/items/top-standard.jpg"]
 
 
 async def test_buy_when_fills_gap(

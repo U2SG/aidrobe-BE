@@ -1,0 +1,1261 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Aidrobe Durable Agent OS",
+    "version": "2.1.0"
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "ThreadCreate": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "product_code": {
+            "const": "aidrobe"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "Thread": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "product_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "latest_seq_id": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "home_region": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "thread_generation": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+          }
+        },
+        "required": [
+          "thread_id",
+          "product_code",
+          "latest_seq_id",
+          "home_region",
+          "status",
+          "thread_generation"
+        ],
+        "additionalProperties": false
+      },
+      "DurableRunRequest": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "$ref": "../ag-ui/1.0/schema.json#RunAgentInput"
+          },
+          "execution": {
+            "type": "object",
+            "properties": {
+              "domain_preconditions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "aggregate_type": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "aggregate_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "expected_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "aggregate_type",
+                    "aggregate_id",
+                    "expected_revision"
+                  ],
+                  "additionalProperties": false
+                },
+                "description": "Aidrobe currently accepts a single ask_conversation revision."
+              },
+              "observe": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "import",
+                      "tryon"
+                    ]
+                  },
+                  "resource_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "resource_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "Accepted": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "status": {
+            "const": "accepted"
+          },
+          "events_url": {
+            "type": "string"
+          },
+          "snapshot_url": {
+            "type": "string"
+          },
+          "accepted_seq_id": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "protocol_version": {
+            "const": "1.0"
+          },
+          "delivery_profile": {
+            "const": "durable/1"
+          }
+        },
+        "required": [
+          "thread_id",
+          "run_id",
+          "status",
+          "events_url",
+          "snapshot_url",
+          "accepted_seq_id",
+          "protocol_version",
+          "delivery_profile"
+        ],
+        "additionalProperties": false
+      },
+      "Run": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "status": {
+            "enum": [
+              "accepted",
+              "running",
+              "cancel_requested",
+              "completed",
+              "interrupted",
+              "cancelled",
+              "failed"
+            ]
+          },
+          "outcome_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_seq_id": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "end_seq_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "thread_id",
+          "run_id",
+          "status",
+          "outcome_code",
+          "start_seq_id",
+          "end_seq_id"
+        ],
+        "additionalProperties": false
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "through_seq_id": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "state_projection": {
+            "$ref": "../projections/aidrobe.schema.json"
+          },
+          "messages_projection": {
+            "type": "array",
+            "items": {}
+          },
+          "runtime_projection": {
+            "$ref": "../projections/runtime.schema.json"
+          },
+          "thread_generation": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+          }
+        },
+        "required": [
+          "thread_id",
+          "through_seq_id",
+          "state_projection",
+          "messages_projection",
+          "runtime_projection",
+          "thread_generation"
+        ],
+        "additionalProperties": false
+      },
+      "Interrupt": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "interrupt_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "reason": {
+            "type": "string"
+          },
+          "response_schema": {
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread_id",
+          "run_id",
+          "interrupt_id",
+          "reason",
+          "response_schema",
+          "status",
+          "expires_at"
+        ],
+        "additionalProperties": false
+      },
+      "Checkpoint": {
+        "type": "object",
+        "properties": {
+          "checkpoint_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "through_seq_id": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkpoint_id",
+          "through_seq_id",
+          "schema_version",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "ReplayRequest": {
+        "type": "object",
+        "properties": {
+          "after_seq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "through_seq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256
+          },
+          "allow_archive": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "Replay": {
+        "type": "object",
+        "properties": {
+          "through_seq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "next_after_seq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "delivery-profile.schema.json"
+            }
+          },
+          "thread_generation": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+          }
+        },
+        "required": [
+          "through_seq",
+          "next_after_seq",
+          "has_more",
+          "events",
+          "thread_generation"
+        ],
+        "additionalProperties": false
+      },
+      "Catalog": {
+        "type": "object",
+        "properties": {
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "tool-manifest.schema.json"
+            }
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "additionalProperties": false
+      },
+      "Capabilities": {
+        "type": "object",
+        "properties": {
+          "product_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "protocol_version": {
+            "type": "string"
+          },
+          "delivery_profile": {
+            "type": "string"
+          },
+          "schema_digest": {
+            "type": "string"
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "product_code",
+          "protocol_version",
+          "delivery_profile",
+          "schema_digest",
+          "bindings",
+          "capabilities"
+        ],
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "paths": {
+    "/agui/v1/agent": {
+      "post": {
+        "operationId": "runStandardAgent",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../ag-ui/1.0/schema.json#RunAgentInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Negotiated AG-UI event stream. EOF before a terminal event is a truncated Run. Post-header integrity failures do not emit a synthetic terminal event.",
+            "content": {
+              "application/vnd.ag-ui.event+proto": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/threads": {
+      "post": {
+        "operationId": "createThread",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "createThread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/threads/{thread_id}": {
+      "get": {
+        "operationId": "getThread",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "getThread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/threads/{thread_id}/runs": {
+      "post": {
+        "operationId": "acceptRun",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"(0|[1-9][0-9]{0,15})\"(?![\\s\\S])",
+              "if": {
+                "minLength": 18
+              },
+              "then": {
+                "not": {
+                  "pattern": "^\"(9[1-9]|90[1-9]|900[8-9]|9007[2-9]|9007199[3-9]|90071992[6-9]|900719925[5-9]|9007199254[8-9]|90071992547[5-9]|900719925474[1-9]|900719925474099[2-9])"
+                }
+              }
+            },
+            "description": "A single strong ETag containing a canonical decimal revision 0..9007199254740991. With no body condition, the server resolves the authenticated Thread's bound Ask conversation. When both forms are supplied they must identify the same aggregate and revision. New requests with a missing binding or stale ETag return 412. Resource observation rejects preconditions."
+          },
+          {
+            "name": "X-Durable-Thread-Generation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+            },
+            "description": "Send the generation of the local Thread view. A different incarnation requires snapshot resync."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DurableRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "acceptRun",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The supplied generation or retained cursor is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Malformed or stale If-Match, missing conversation binding, or conflicting body precondition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "precondition_mismatch",
+                  "message": "If-Match requires the bound conversation at this revision",
+                  "data": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/threads/{thread_id}/events": {
+      "get": {
+        "operationId": "subscribeThread",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "after_seq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            }
+          },
+          {
+            "name": "X-AGUI-Delivery-Profile",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "const": "durable/1"
+            }
+          },
+          {
+            "name": "X-Durable-Thread-Generation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+            },
+            "description": "Send the generation of the local Thread view. A different incarnation requires snapshot resync."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Thread-scoped live stream. An integrity error after headers truncates delivery. Retain the applied cursor and use read-only replay or snapshot to diagnose repeated truncation.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/vnd.durable-ag-ui.event+proto": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "X-Durable-Thread-Generation": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+                }
+              },
+              "X-AGUI-Delivery-Profile": {
+                "required": true,
+                "schema": {
+                  "const": "durable/1"
+                }
+              },
+              "X-AGUI-Schema-Digest": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The supplied generation or retained cursor is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/threads/{thread_id}/snapshot": {
+      "get": {
+        "operationId": "getSnapshot",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "getSnapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger integrity failure or unavailable snapshot. Keep the last applied cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "integrity": {
+                    "value": {
+                      "code": "ledger_unavailable",
+                      "message": "Event integrity check failed",
+                      "data": {}
+                    }
+                  },
+                  "snapshot": {
+                    "value": {
+                      "code": "snapshot_unavailable",
+                      "message": "Projection rebuild unavailable",
+                      "data": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/runs/{run_id}": {
+      "get": {
+        "operationId": "getRun",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "getRun",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancelRun",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "X-Durable-Thread-Generation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+            },
+            "description": "Send the generation of the local Thread view. A different incarnation requires snapshot resync."
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "cancelRun",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The supplied generation or retained cursor is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/runs/{run_id}/checkpoints": {
+      "get": {
+        "operationId": "listCheckpoints",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "listCheckpoints",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "checkpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Checkpoint"
+                      }
+                    }
+                  },
+                  "required": [
+                    "checkpoints"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/interrupts/{interrupt_id}": {
+      "get": {
+        "operationId": "getInterrupt",
+        "parameters": [
+          {
+            "name": "interrupt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "getInterrupt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Interrupt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/tools": {
+      "get": {
+        "operationId": "listTools",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "listTools",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/products/{code}/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "getCapabilities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/platform/v1/threads/{thread_id}/replay": {
+      "post": {
+        "operationId": "replayThread",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "X-Durable-Thread-Generation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Identity of this Thread incarnation. Persist with its applied cursor."
+            },
+            "description": "Send the generation of the local Thread view. A different incarnation requires snapshot resync."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "replayThread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Replay"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request refused before a stream opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The supplied generation or retained cursor is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger integrity failure or unavailable archive. Keep the last applied cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "integrity": {
+                    "value": {
+                      "code": "ledger_unavailable",
+                      "message": "Event integrity check failed",
+                      "data": {}
+                    }
+                  },
+                  "archive": {
+                    "value": {
+                      "code": "archive_unavailable",
+                      "message": "Verified archive unavailable",
+                      "data": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

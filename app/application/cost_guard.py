@@ -53,6 +53,8 @@ def _today_window() -> tuple[datetime, datetime]:
 def _limit_for(settings: Settings, job_type: str) -> int | None:
     """Return the daily token / call limit for `job_type`, or None for
     job types that aren't gated. `None` means "no limit", not "limit=0"."""
+    if job_type == "llm_ask" and settings.APP_ENV == "dev" and settings.LLM_ASK_UNLIMITED_DEV:
+        return None
     return {
         "llm_ask": settings.LLM_DAILY_TOKEN_LIMIT,
         "ocr_receipt": settings.OCR_DAILY_CALL_LIMIT,

@@ -4086,7 +4086,7 @@ paths:
             re-attempted). Both are retryable states for the client, on different
             horizons: tomorrow, and never for this preview.'
         '503':
-          description: '`ENABLE_V3_STATIC_TRYON` is off.'
+          description: Static try-on is disabled or the production provider is unavailable.
         '422':
           description: Validation Error
           content:
@@ -5288,7 +5288,7 @@ paths:
 
         "ask_feedback" so the event stream accumulates per-session signals.
 
-        Idempotent: repeated calls append new events (same as Today feedback).'
+        Append-only: repeated calls append new events (same as Today feedback).'
       operationId: ask_feedback_v1_ask__ask_session_id__feedback_post
       parameters:
       - name: ask_session_id
@@ -5606,6 +5606,16 @@ components:
           anyOf:
           - $ref: '#/components/schemas/AskTripIntent'
           - type: 'null'
+        weather_contexts:
+          items:
+            $ref: '#/components/schemas/AskWeatherContext'
+          type: array
+          title: Weather Contexts
+        failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Reason
       type: object
       required:
       - id
@@ -5679,6 +5689,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/AskTripIntent'
           - type: 'null'
+        weather_contexts:
+          items:
+            $ref: '#/components/schemas/AskWeatherContext'
+          type: array
+          title: Weather Contexts
         question:
           type: string
           title: Question
@@ -5701,6 +5716,11 @@ components:
           type: string
           format: date-time
           title: Created At
+        failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Reason
       type: object
       required:
       - ask_session_id
@@ -5874,6 +5894,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/AskTripIntent'
           - type: 'null'
+        weather_contexts:
+          items:
+            $ref: '#/components/schemas/AskWeatherContext'
+          type: array
+          title: Weather Contexts
         used:
           items:
             $ref: '#/components/schemas/AskToolUse'
@@ -5951,6 +5976,27 @@ components:
           - type: integer
           - type: 'null'
           title: Duration Days
+        destination:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Destination
+        departure_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Departure Date
+        scene:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scene
+        single_outfit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Single Outfit
       type: object
       required:
       - is_trip
@@ -5958,6 +6004,57 @@ components:
       description: 'BE#115 — present only when the structured answer detected a multi-day
 
         trip question; the FE uses it to offer the packing-list handoff.'
+    AskWeatherContext:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        location_name:
+          type: string
+          maxLength: 120
+          minLength: 1
+          title: Location Name
+        kind:
+          type: string
+          enum:
+          - daily_forecast
+          - current
+          title: Kind
+        temperature_c:
+          type: number
+          title: Temperature C
+        condition:
+          type: string
+          maxLength: 40
+          title: Condition
+        rain_probability:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Rain Probability
+        feels_like_c:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Feels Like C
+        summary:
+          anyOf:
+          - type: string
+            maxLength: 240
+          - type: 'null'
+          title: Summary
+      type: object
+      required:
+      - date
+      - location_name
+      - kind
+      - temperature_c
+      - condition
+      - rain_probability
+      title: AskWeatherContext
+      description: Structured weather evidence used by one Ask answer; never reconstructed
+        from prose.
     AuthTokenResponse:
       properties:
         user_id:
@@ -6994,7 +7091,7 @@ components:
         expected_revision:
           anyOf:
           - type: integer
-            minimum: 1.0
+            minimum: 0.0
           - type: 'null'
           title: Expected Revision
         request_id:
@@ -7003,6 +7100,11 @@ components:
             format: uuid
           - type: 'null'
           title: Request Id
+        single_outfit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Single Outfit
       type: object
       required:
       - days
@@ -8029,6 +8131,22 @@ components:
         confidence:
           type: string
           title: Confidence
+        confidence_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Confidence Score
+        evidence_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Evidence Count
+        last_observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Observed At
         created_at:
           type: string
           title: Created At
@@ -8056,6 +8174,8 @@ components:
       - polarity
       - source
       - confidence
+      - evidence_count
+      - last_observed_at
       - created_at
       title: MemoryItemResponse
     MemoryListResponse:

@@ -114,6 +114,12 @@ _REFUSAL_RESPONSES: dict[PreviewRefusal, tuple[int, int, str, dict[str, str] | N
         "V3 static try-on is not enabled",
         None,
     ),
+    PreviewRefusal.PROVIDER_UNAVAILABLE: (
+        error_codes.FORBIDDEN,
+        503,
+        "Static try-on provider is unavailable",
+        None,
+    ),
     PreviewRefusal.DECISION_NOT_FOUND: (
         error_codes.NOT_FOUND,
         404,
@@ -160,7 +166,7 @@ _ERRORS: dict[int | str, dict[str, str]] = {
             "the client, on different horizons: tomorrow, and never for this preview."
         )
     },
-    503: {"description": "`ENABLE_V3_STATIC_TRYON` is off."},
+    503: {"description": "Static try-on is disabled or the production provider is unavailable."},
 }
 
 

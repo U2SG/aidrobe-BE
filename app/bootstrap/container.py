@@ -12,7 +12,8 @@ from app.application.ports.avatar_detection import PersonFrameDetectorPort
 from app.application.ports.avatar_preparation import AvatarPreparationPort
 from app.application.ports.embedding import EmbeddingPort
 from app.application.ports.image_cutout import ImageCutoutPort
-from app.application.ports.llm import LlmPort
+from app.application.ports.llm import LlmPort, LlmResponseRetrievalPort
+from app.application.ports.llm_context import current_ask_execution_policy
 from app.application.ports.ocr import OcrPort
 from app.application.ports.static_tryon import StaticTryOnPort
 from app.application.ports.sts_token import StsTokenPort
@@ -241,13 +242,30 @@ def llm_service() -> LlmPort:
     from app.infrastructure.llm.qwen_llm import QwenLlm
 
     settings = get_settings()
-    if settings.LLM_PROVIDER == "none":
+    policy = current_ask_execution_policy()
+    provider = policy.provider if policy is not None else settings.LLM_PROVIDER
+    model = policy.model if policy is not None else None
+    if provider == "none":
         return NoOpLlm()
-    if settings.LLM_PROVIDER == "openai":
-        return OpenAiLlm(settings)
-    if settings.LLM_PROVIDER == "qwen":
-        return QwenLlm(settings)
-    raise ValueError(f"Unsupported LLM provider: {settings.LLM_PROVIDER}")
+    if provider == "openai":
+        return OpenAiLlm(settings, model=model)
+    if provider == "qwen":
+        return QwenLlm(settings, model=model)
+    raise ValueError(f"Unsupported LLM provider: {provider}")
+
+
+def llm_response_retriever(provider: str) -> LlmResponseRetrievalPort | None:
+    """Resolve the provider's optional read-only response retrieval capability.
+
+    The durable runtime asks for a capability by the provider recorded with the
+    original request. Switching the active generation provider does not change
+    which adapter owns that response ID.
+    """
+    if provider == "openai":
+        from app.infrastructure.llm.openai_llm import OpenAiLlm
+
+        return OpenAiLlm(get_settings())
+    return None
 
 
 def embedding_service() -> EmbeddingPort:

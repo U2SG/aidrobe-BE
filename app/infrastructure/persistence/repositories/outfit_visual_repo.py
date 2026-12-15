@@ -56,21 +56,16 @@ class SqlAlchemyOutfitVisualRepository:
         object deletion is neither transactional nor reversible and must not
         run inside the request transaction.
         """
+        # Lock and capture the adopted key in the same delete. Publication may be
+        # committing a retry-specific key while the user revokes the preview.
         rows = (
             await self._session.execute(
-                select(OutfitVisualAsset.id, OutfitVisualAsset.object_key).where(
+                delete(OutfitVisualAsset).where(
                     OutfitVisualAsset.user_id == user_id,
                     OutfitVisualAsset.visual_type == VisualType.STATIC_TRYON.value,
-                )
+                ).returning(OutfitVisualAsset.id, OutfitVisualAsset.object_key)
             )
         ).all()
-        if rows:
-            await self._session.execute(
-                delete(OutfitVisualAsset).where(
-                    OutfitVisualAsset.id.in_([asset_id for asset_id, _key in rows])
-                )
-            )
-            await self._session.flush()
         return tuple((asset_id, key) for asset_id, key in rows)
 
     async def update_status(

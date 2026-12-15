@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package durable.agui.v1;
+
+// Delivery metadata for application/vnd.durable-ag-ui.event+proto.
+// A stream consists of uint32 big-endian lengths followed by these messages.
+message DurableEventFrame {
+  uint32 envelope_version = 1;
+  string thread_id = 2;
+  string run_id = 3;
+  int64 seq_id = 4;
+  int64 occurred_at_unix_ms = 5;
+  optional int64 primary_domain_revision = 6;
+  string domain_commit_id = 7;
+  bytes agui_event_protobuf = 8; // Serialized ag_ui.Event, without a frame prefix.
+  string schema_digest = 9;      // Lower-case hex SHA-256 of schema.json.
+}

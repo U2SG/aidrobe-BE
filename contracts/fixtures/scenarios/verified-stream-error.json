@@ -1,0 +1,223 @@
+{
+  "thread_id": "thread-verified",
+  "inputs": [
+    {
+      "input": {
+        "threadId": "thread-verified",
+        "runId": "run-ask",
+        "messages": [
+          {
+            "id": "m",
+            "role": "user",
+            "content": "今天怎么穿？"
+          }
+        ]
+      }
+    }
+  ],
+  "frames": [
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "1",
+      "occurred_at_unix_ms": 1796385900050,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_STARTED",
+        "threadId": "thread-verified",
+        "runId": "run-ask",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "2",
+      "occurred_at_unix_ms": 1796385900100,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_SNAPSHOT",
+        "messageId": "run-ask/activity",
+        "activityType": "agent.progress",
+        "content": {
+          "stage": "preparing"
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "3",
+      "occurred_at_unix_ms": 1796385900150,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_STARTED",
+        "subagentRunId": "68ae029a-6150-45ac-8532-a14115d6efd8",
+        "name": "aidrobe.ask"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "4",
+      "occurred_at_unix_ms": 1796385900200,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_SNAPSHOT",
+        "messageId": "run-ask/activity",
+        "activityType": "agent.progress",
+        "content": {
+          "stage": "consulting_wardrobe"
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "5",
+      "occurred_at_unix_ms": 1796385900250,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "STATE_SNAPSHOT",
+        "snapshot": {
+          "aidrobe": {
+            "answer_id": "dfa0fdff-e474-4d53-bd43-7c5daec364ce",
+            "item_ids": []
+          },
+          "com.example.durable": {
+            "projection_version": 1,
+            "domain_commit": {
+              "id": "09c013cb-b4b0-4602-9a66-70d981d68c03",
+              "status": "confirmed",
+              "domain_revisions": [
+                {
+                  "aggregate_type": "ask_session",
+                  "aggregate_id": "dfa0fdff-e474-4d53-bd43-7c5daec364ce",
+                  "revision": 1
+                }
+              ]
+            }
+          }
+        },
+        "subagentRunId": "68ae029a-6150-45ac-8532-a14115d6efd8"
+      },
+      "domain_commit_id": "09c013cb-b4b0-4602-9a66-70d981d68c03"
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "6",
+      "occurred_at_unix_ms": 1796385900300,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-verified",
+        "role": "assistant"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "7",
+      "occurred_at_unix_ms": 1796385900350,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-verified",
+        "delta": "已保存"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "8",
+      "occurred_at_unix_ms": 1796385900400,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-verified"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "9",
+      "occurred_at_unix_ms": 1796385900450,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "SUBAGENT_FINISHED",
+        "subagentRunId": "68ae029a-6150-45ac-8532-a14115d6efd8"
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "10",
+      "occurred_at_unix_ms": 1796385900500,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "ACTIVITY_SNAPSHOT",
+        "messageId": "run-ask/activity",
+        "activityType": "agent.progress",
+        "content": {
+          "stage": "failed"
+        }
+      }
+    },
+    {
+      "envelope_version": 1,
+      "thread_id": "thread-verified",
+      "run_id": "run-ask",
+      "seq_id": "11",
+      "occurred_at_unix_ms": 1796385900550,
+      "schema_digest": "4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a",
+      "event": {
+        "type": "RUN_ERROR",
+        "code": "narrative_mismatch",
+        "message": "Aidrobe could not complete this run."
+      }
+    }
+  ],
+  "expect_at_seq": [
+    {
+      "seq_id": "5",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "confirmed"
+    },
+    {
+      "seq_id": "7",
+      "pointer": "/messages_projection/0/content",
+      "value": "已保存"
+    },
+    {
+      "seq_id": "8",
+      "pointer": "/runtime_projection/runs/run-ask/openMessages",
+      "value": []
+    },
+    {
+      "seq_id": "11",
+      "pointer": "/runtime_projection/runs/run-ask/status",
+      "value": "failed"
+    },
+    {
+      "seq_id": "11",
+      "pointer": "/state_projection/com.example.durable/domain_commit/status",
+      "value": "confirmed"
+    },
+    {
+      "seq_id": "11",
+      "pointer": "/messages_projection/0/content",
+      "value": "已保存"
+    }
+  ]
+}

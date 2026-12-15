@@ -118,8 +118,14 @@ async def test_list_memory_maps_source_and_confidence(
     by_label = {p["label"]: p for p in prefs}
     assert by_label["不喜欢亮色"]["source"] == "explicit"
     assert by_label["不喜欢亮色"]["confidence"] == "high"
+    assert by_label["不喜欢亮色"]["confidence_score"] == 0.8
+    assert by_label["不喜欢亮色"]["evidence_count"] == 1
+    assert by_label["不喜欢亮色"]["last_observed_at"] is not None
     assert by_label["偏好深色"]["source"] == "feedback"
     assert by_label["偏好深色"]["confidence"] == "low"
+    assert by_label["偏好深色"]["confidence_score"] == 0.3
+    assert by_label["偏好深色"]["evidence_count"] == 1
+    assert by_label["偏好深色"]["last_observed_at"] is not None
 
 
 async def test_memory_display_text_is_localized(
@@ -181,6 +187,10 @@ async def test_delete_and_mark_wrong_remove_item_and_audit(
         listed = await client.get("/v1/profile/memory", headers={"X-User-Id": str(user_id)})
     assert del_resp.status_code == 200
     assert wrong_resp.status_code == 200
+    await db_session.refresh(row1)
+    await db_session.refresh(row2)
+    assert row1.deletion_reason == "deleted"
+    assert row2.deletion_reason == "marked_wrong"
     assert listed.json()["data"]["preferences"] == []
     actions = set(
         await db_session.scalars(select(AuditLog.action).where(AuditLog.user_id == user_id))
@@ -201,12 +211,16 @@ async def test_foreign_memory_id_is_404(db_session: AsyncSession, data_trust_on:
 
 async def test_clear_memory_only(db_session: AsyncSession, data_trust_on: None) -> None:
     user_id = await _seed_user(db_session)
-    await _seed_pref(db_session, user_id, "不喜欢亮色")
-    await _seed_pref(db_session, user_id, "不喜欢碎花", pref_type="style")
+    row1 = await _seed_pref(db_session, user_id, "不喜欢亮色")
+    row2 = await _seed_pref(db_session, user_id, "不喜欢碎花", pref_type="style")
     async with _client(db_session) as client:
         resp = await client.delete("/v1/profile/memory", headers={"X-User-Id": str(user_id)})
         listed = await client.get("/v1/profile/memory", headers={"X-User-Id": str(user_id)})
     assert resp.json()["data"]["deleted"] == 2
+    await db_session.refresh(row1)
+    await db_session.refresh(row2)
+    assert row1.deletion_reason == "cleared"
+    assert row2.deletion_reason == "cleared"
     assert listed.json()["data"]["preferences"] == []
 
 
@@ -317,3 +331,28 @@ async def test_flag_off_fails_closed(db_session: AsyncSession) -> None:
     async with _client(db_session) as client:
         resp = await client.delete("/v1/profile/data", headers={"X-User-Id": str(user_id)})
     assert resp.status_code == 403
+
+
+async def test_legacy_memory_evidence_metadata_is_reported_as_unknown(
+    db_session: AsyncSession, data_trust_on: None,
+) -> None:
+    user_id = await _seed_user(db_session)
+    db_session.add(UserPreferenceMemory(
+        user_id=user_id,
+        preference_type="style",
+        preference_value="minimal",
+        polarity="positive",
+        confidence=0.3,
+        source="feedback_signal",
+        evidence_count=None,
+        last_observed_at=None,
+    ))
+    await db_session.flush()
+    async with _client(db_session) as client:
+        response = await client.get(
+            "/v1/profile/memory", headers={"X-User-Id": str(user_id)},
+        )
+    assert response.status_code == 200
+    preference = response.json()["data"]["preferences"][0]
+    assert preference["evidence_count"] is None
+    assert preference["last_observed_at"] is None

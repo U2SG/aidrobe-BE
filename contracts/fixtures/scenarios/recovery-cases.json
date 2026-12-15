@@ -1,0 +1,211 @@
+{
+  "D-21": {
+    "input": {
+      "tokens": [
+        "衣",
+        "橱",
+        " ",
+        "🧥"
+      ],
+      "token_interval_ms": 20,
+      "flush_window_ms": 50
+    },
+    "expect": {
+      "joined_delta": "衣橱 🧥",
+      "flush_before": "TEXT_MESSAGE_END",
+      "maximum_wait_ms": 100
+    }
+  },
+  "D-22": {
+    "input": {
+      "last_seq": "40",
+      "transaction_event_counts": [
+        3
+      ]
+    },
+    "expect": {
+      "allocated": [
+        [
+          "41",
+          "42",
+          "43"
+        ]
+      ],
+      "outbox_seq": [
+        "41",
+        "42",
+        "43"
+      ]
+    }
+  },
+  "D-23": {
+    "input": {
+      "producer_batch_counts": {
+        "A": 2,
+        "B": 3
+      },
+      "rollback_then_retry": true
+    },
+    "expect": {
+      "committed_seq": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5"
+      ],
+      "allowed_orders": [
+        "AABBB",
+        "BBBAA"
+      ]
+    }
+  },
+  "D-24": {
+    "input": {
+      "signals": [
+        "stage:queued",
+        "stage:validating",
+        "progress:25",
+        "progress:90",
+        "heartbeat",
+        "stage:ready"
+      ],
+      "progress_window_ms": 500
+    },
+    "expect": {
+      "stages": [
+        "queued",
+        "validating",
+        "ready"
+      ],
+      "maximum_same_stage_deltas_per_window": 1,
+      "ledger_heartbeats": 0
+    }
+  },
+  "D-25": {
+    "input": {
+      "from_seq": "1",
+      "through_seq": "120",
+      "delete_batch": 40,
+      "legal_hold": false
+    },
+    "expect": {
+      "without_verified_archive_deleted": 0,
+      "without_verified_snapshot_deleted": 0,
+      "without_acknowledged_fanout_deleted": 0,
+      "under_legal_hold_deleted": 0,
+      "max_deleted_per_eligible_batch": 40
+    }
+  },
+  "D-26": {
+    "input": {
+      "existing_thread": true,
+      "last_applied": "8",
+      "actions": [
+        "open",
+        "send",
+        "send"
+      ]
+    },
+    "expect": {
+      "subscriptions": 1,
+      "run_posts": 2,
+      "subscription_after_seq": "8"
+    }
+  },
+  "D-27": {
+    "input": {
+      "new_thread": true,
+      "actions": [
+        "create",
+        "post_run",
+        "append_start",
+        "append_activity",
+        "subscribe_after_0"
+      ]
+    },
+    "expect": {
+      "received_seq": [
+        "1",
+        "2"
+      ],
+      "last_applied": "2"
+    }
+  },
+  "D-28": {
+    "input": {
+      "requests": [
+        [
+          "t",
+          "aidrobe",
+          "a",
+          "key",
+          "x"
+        ],
+        [
+          "t",
+          "other",
+          "a",
+          "key",
+          "x"
+        ],
+        [
+          "t",
+          "aidrobe",
+          "b",
+          "key",
+          "x"
+        ],
+        [
+          "t",
+          "aidrobe",
+          "a",
+          "key",
+          "x"
+        ],
+        [
+          "t",
+          "aidrobe",
+          "a",
+          "key",
+          "y"
+        ]
+      ]
+    },
+    "expect": {
+      "outcomes": [
+        "reserved",
+        "reserved",
+        "reserved",
+        "existing",
+        "idempotency_conflict"
+      ]
+    }
+  },
+  "D-29": {
+    "trace": "domain-commit-states.json",
+    "at_seq": "2",
+    "expect": {
+      "status": "pending_sync",
+      "saved": false
+    }
+  },
+  "D-30": {
+    "trace": "domain-commit-states.json",
+    "at_seq": [
+      "5",
+      "6"
+    ],
+    "expect": {
+      "statuses": [
+        "reconciling",
+        "failed"
+      ],
+      "saved": [
+        false,
+        false
+      ],
+      "automatic_write_retry": false
+    }
+  }
+}

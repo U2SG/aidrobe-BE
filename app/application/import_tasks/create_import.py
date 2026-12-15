@@ -8,11 +8,13 @@ from app.application.import_tasks.source import upload_key
 from app.common import error_codes
 from app.common.enums import ImportStatus
 from app.common.exceptions import FriendlyException
+from app.config.settings import get_settings
 from app.infrastructure.persistence.models.import_task import ImportTask
 from app.infrastructure.persistence.repositories.ask_conversation_repo import SqlAlchemyAskConversationRepository
 from app.infrastructure.persistence.repositories.import_task_repo import (
     SqlAlchemyImportTaskRepository,
 )
+from app.infrastructure.storage.object_key import stable_object_url
 from app.infrastructure.storage.source_image import InvalidSourceImage
 
 
@@ -60,7 +62,7 @@ class CreateImageImportTask:
         if key is not None:
             input_payload["source_object_key"] = key
             # Preserve a stable URL for old readers only. The key owns reads.
-            input_payload["image_url"] = image_url.split("?", 1)[0].split("#", 1)[0] if image_url else None
+            input_payload["image_url"] = stable_object_url(image_url, key, get_settings()) if image_url else None
         if idempotency_key:
             input_payload["idempotency_key"] = idempotency_key
 

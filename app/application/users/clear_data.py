@@ -25,6 +25,7 @@ from sqlalchemy import delete
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.users.durable_data import erase_durable_data
 from app.infrastructure.persistence.models.async_job import AsyncJob
 from app.infrastructure.persistence.models.base import Base
 
@@ -37,6 +38,7 @@ async def clear_user_data(session: AsyncSession, user_id: uuid.UUID) -> int:
     """Delete this user's rows from every users-FK'd table except `_PRESERVE`.
     Returns the number of directly deleted rows (cascade deletions not counted).
     Caller owns commit and the audit entry."""
+    await erase_durable_data(session, user_id)
     total = 0
     # Reversed FK order so children of users-FK'd tables that ALSO have their
     # own users FK are deleted before their parents.

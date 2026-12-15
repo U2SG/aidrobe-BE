@@ -206,6 +206,7 @@ class PreviewRefusal(StrEnum):
     #: Missing, or owned by someone else. Contract §3: NOT_FOUND either way, so
     #: a probe cannot learn that a decision id exists.
     DECISION_NOT_FOUND = "decision_not_found"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
     #: Contract §6.1, verbatim: avatar not `ready` / `refresh_recommended` ⇒
     #: `4091 STATE_CONFLICT`.
     AVATAR_NOT_READY = "avatar_not_ready"
@@ -323,6 +324,8 @@ class RequestStaticPreview:
         # budget is taken BEFORE the asset and the job exist, so no paid work is
         # ever created that a reservation did not admit (V3-026 acceptance 1);
         # `reserve` raises FriendlyException(429) instead of returning.
+        if self.settings.APP_ENV == "prod":
+            raise PreviewRefused(PreviewRefusal.PROVIDER_UNAVAILABLE)
         admission = await reserve(
             self.session,
             user_id=user_id,
@@ -457,7 +460,7 @@ class RequestStaticPreview:
         row = (
             await self.session.execute(
                 select(PurchaseCandidate.source_object_key, PurchaseCandidate.parsed_item).where(
-                    PurchaseCandidate.id == decision.candidate_id
+                    PurchaseCandidate.id == decision.candidate_id, PurchaseCandidate.user_id == decision.user_id
                 )
             )
         ).first()
@@ -508,8 +511,17 @@ class RequestStaticPreview:
         (V3-026 acceptance 5). A cache hit does neither, which is the ordering
         the module docstring calls load-bearing.
         """
+        if asset.user_id != user_id:
+            raise PreviewRefused(PreviewRefusal.DECISION_NOT_FOUND)
         job = await self._backing_job(asset.id)
         revivable = job is not None and job.status in (JOB_STATUS_DEAD, JOB_STATUS_FAILED)
+        if job is not None:
+            journal = job.payload or {}
+            # A fresh paid reservation cannot resolve an earlier ambiguous charge.
+            effects = journal.get("provider_effects", {}).values()
+            if (journal.get("provider_cancel_requested")
+                    or any(e["status"] in {"manual_review", "in_flight", "pending", "cancelled"} for e in effects)):
+                revivable = False
         if not revivable:
             logger.info(
                 "static_tryon.cache_hit",
@@ -523,6 +535,8 @@ class RequestStaticPreview:
                 quality_retry_count=_quality_retry_count(asset),
             )
 
+        if self.settings.APP_ENV == "prod":
+            raise PreviewRefused(PreviewRefusal.PROVIDER_UNAVAILABLE)
         assert job is not None  # narrowed by `revivable`
         # Close the books on the attempt-set that just died, BEFORE re-opening
         # the job. Both halves of why are in `settle_terminal_reservations`'s
@@ -727,6 +741,10 @@ class RequestStaticPreview:
                 .values(
                     status=JOB_STATUS_QUEUED,
                     attempts=0,
+                    payload={
+                        **(job.payload or {}), "tryon_dispatched_claims": [],
+                        "provider_generation": (job.payload or {}).get("provider_generation", 0) + 1,
+                    },
                     next_run_at=now,
                     lease_expires_at=None,
                     updated_at=now,

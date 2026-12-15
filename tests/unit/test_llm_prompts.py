@@ -16,6 +16,7 @@ from app.application.llm_prompts.preference_memory import render_preferences
 from app.application.llm_prompts.reasoning_policy import reasoning_policy
 from app.application.llm_prompts.response_contracts import (
     PREFERENCE_TYPE_VOCAB,
+    ask_butler_contract,
     ask_structured_contract,
 )
 from app.application.llm_prompts.self_critique import (
@@ -148,6 +149,28 @@ def test_ask_contract_pins_the_answer_style() -> None:
         assert token in en
 
 
+def test_single_piece_contract_is_compact_and_preserves_persisted_envelope() -> None:
+    for lang in ("zh", "en"):
+        compact = ask_structured_contract(lang, single_piece_only=True)
+        full = ask_structured_contract(lang)
+        for token in (
+            '"answer"', '"referenced_items"', '"stated_preferences"',
+            '"conversation_deltas"', '"rejected_focused_item"', '"trip_intent"', '"duration_days"',
+        ):
+            assert token in compact
+        assert "reply_kind" in compact
+        assert "evidence_text" in compact and "remember" in compact and "forget" in compact
+        assert "commute/formal/casual/date/travel" in compact if lang == "en" else "weekday/weekend" in compact
+        assert len(compact) < len(full) * 0.8
+        compact_butler = ask_butler_contract(lang, single_piece_only=True)
+        full_butler = ask_butler_contract(lang)
+        assert "exactly one" in compact_butler if lang == "en" else "只含一个" in compact_butler
+        assert len(compact_butler) < len(full_butler) * 0.5
+    assert ask_structured_contract("fr", single_piece_only=True) == ask_structured_contract(
+        "zh", single_piece_only=True
+    )
+
+
 def test_strip_ordinal_leaks_removes_positions_but_keeps_clean_text() -> None:
     assert (
         _strip_ordinal_leaks("推荐白色上衣（序号1）配米色裤子（序号2）。")
@@ -226,3 +249,15 @@ def test_negative_preference_violations_maps_types_to_attributes() -> None:
 def test_assemble_drops_blank_sections_and_preserves_order() -> None:
     out = assemble_system_prompt(["a", None, "  ", "b", ""])
     assert out == "a\n\nb"
+
+
+def test_verified_narration_contract_is_explicit_and_does_not_change_general_replies():
+    from app.application.llm_prompts.response_contracts import unified_ask_contract
+
+    for lang in ("zh", "en"):
+        original = unified_ask_contract(lang)
+        narrative = unified_ask_contract(lang, verified_narration=True)
+        assert "[[item:N]]" not in original
+        assert "[[item:N]]" in narrative
+        assert "general" in narrative and "item_advice" in narrative
+        assert "validate_outfit" in narrative

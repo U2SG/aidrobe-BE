@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.application.llm_prompts.preference_memory import render_stated_preferences
 from app.application.preferences.memory import (
     SOURCE_EXPLICIT,
     SOURCE_FEEDBACK,
@@ -258,6 +259,44 @@ async def test_forget_commits_before_an_older_turn_first_writes_memory(postgres_
         await engine.dispose()
 
 
+async def test_mark_wrong_blocks_implicit_learning_until_memory_clear(
+    db_session: AsyncSession,
+) -> None:
+    user, repo = await _setup(db_session)
+    row = await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="red",
+        polarity="negative", confidence=0.4, source=SOURCE_FEEDBACK,
+        evidence_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    assert await repo.soft_delete(user.id, row.id, deletion_reason="marked_wrong")
+    reset_at, cutoffs = await repo.learning_cutoffs(user.id)
+    assert reset_at is None
+    assert cutoffs[("color", "red")] == datetime.max.replace(tzinfo=UTC)
+
+    # Clear-all advances a user-wide watermark beyond the correction, removing
+    # its implicit-learning block while retaining the ordinary timestamp fence.
+    await repo.soft_delete_all_live(user.id)
+    reset_at, cutoffs = await repo.learning_cutoffs(user.id)
+    assert reset_at is not None
+    assert cutoffs[("color", "red")] != datetime.max.replace(tzinfo=UTC)
+    assert cutoffs[("color", "red")] == row.deleted_at
+
+
+async def test_mark_wrong_scoped_memory_does_not_block_global_behavioral_learning(
+    db_session: AsyncSession,
+) -> None:
+    user, repo = await _setup(db_session)
+    row = await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="red",
+        polarity="negative", confidence=0.9, source=SOURCE_EXPLICIT,
+        scope={"scene": "commute"},
+    )
+    assert await repo.soft_delete(user.id, row.id, deletion_reason="marked_wrong")
+    reset_at, cutoffs = await repo.learning_cutoffs(user.id)
+    assert reset_at is None
+    assert cutoffs == {}
+
+
 async def test_expired_weak_memory_does_not_reach_any_reader(db_session: AsyncSession) -> None:
     user, repo = await _setup(db_session)
     row = await record_preference(
@@ -339,3 +378,25 @@ async def test_parallel_new_conversations_can_write_memory_without_fk_lock_upgra
             assert {row.preference_value for row in rows} == {"red", "navy"}
     finally:
         await engine.dispose()
+
+
+async def test_recall_distinguishes_explicit_memory_from_inference_and_respects_forgetting(
+    db_session: AsyncSession,
+) -> None:
+    user, repo = await _setup(db_session)
+    explicit = await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="blue",
+        polarity="positive", confidence=0.4, source=SOURCE_EXPLICIT,
+    )
+    await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="red",
+        polarity="negative", confidence=0.4, source=SOURCE_FEEDBACK,
+    )
+    memory = await read_preference_memory(repo, user.id, include_provenance=True)
+    assert memory["negative"] and memory["positive"]
+    facts = render_stated_preferences(memory, "zh")
+    assert "blue" in facts and "red" not in facts
+    assert not render_stated_preferences(await read_preference_memory(repo, user.id), "en")
+    assert await repo.soft_delete(user.id, explicit.id)
+    memory = await read_preference_memory(repo, user.id, include_provenance=True)
+    assert memory["negative"] and not render_stated_preferences(memory, "zh")

@@ -493,6 +493,14 @@ async def settle_terminal_reservations(
 
     Caller owns the commit.
     """
+    # An expired final lease does not prove that a paid external render failed.
+    # Keep its quota held until a scoped provider query or operator resolves the receipt.
+    receipt_filter = []
+    if job_type == "tryon":
+        receipt_filter.append(text("""
+            NOT coalesce(jsonb_path_exists(async_jobs.payload->'provider_effects',
+                '$.* ? (@.status == "in_flight" || @.status == "pending" || @.status == "manual_review")'), false)
+        """))
     rows = (
         await session.execute(
             select(
@@ -512,6 +520,7 @@ async def settle_terminal_reservations(
                 PaidGenerationReservation.outcome.is_(None),
                 PaidGenerationReservation.job_type == job_type,
                 AsyncJob.status.in_(_TERMINAL_JOB_STATUSES),
+                *receipt_filter,
                 *(
                     [PaidGenerationReservation.target_id == target_id]
                     if target_id is not None

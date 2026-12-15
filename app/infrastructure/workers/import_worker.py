@@ -27,6 +27,7 @@ from app.infrastructure.persistence.models.import_task import ImportTask
 from app.infrastructure.persistence.models.user import UserSettings
 from app.infrastructure.persistence.repositories.import_task_repo import SqlAlchemyImportTaskRepository
 from app.infrastructure.persistence.session import AsyncSessionLocal
+from app.infrastructure.storage.object_key import stable_object_url
 from app.infrastructure.storage.source_image import (
     InvalidSourceImage,
     download_external_source_image,
@@ -141,7 +142,7 @@ async def _checkpoint_source(
     if key:
         data = await load_source_bytes(url, key, user_id=user_id)
         # Legacy references may contain expired signatures; the key is authoritative.
-        url = url.split("?", 1)[0].split("#", 1)[0]
+        url = stable_object_url(url, key, settings)
     else:
         data, mime = await download_external_source_image(url, settings)
         # A late attempt may finish writing after losing the claim. Unique

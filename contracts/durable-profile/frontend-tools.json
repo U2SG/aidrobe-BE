@@ -1,0 +1,41 @@
+[
+  {
+    "name": "ui.focus_garment_slot",
+    "product_code": "aidrobe",
+    "version": "1",
+    "execution_target": "frontend",
+    "side_effect_class": "device_local",
+    "permission_scopes": ["wardrobe:read"],
+    "idempotency_policy": "once_per_tool_call_id",
+    "timeout_ms": 8000,
+    "retry_policy": {"max_attempts": 1, "strategy": "return_device_error"},
+    "data_classification": "personal",
+    "audit_policy": "metadata_and_result_digest",
+    "description": "Focus a verified garment in the native outfit view.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "item_id"
+      ],
+      "additionalProperties": false
+    },
+    "result_schema": {
+      "type": "object",
+      "properties": {
+        "acknowledged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "acknowledged"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

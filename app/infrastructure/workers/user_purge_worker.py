@@ -31,6 +31,7 @@ import structlog
 from sqlalchemy import delete
 
 from app.application.audit import ACTION_USER_PURGE, ACTION_USER_PURGE_FAILED, record
+from app.application.users.durable_data import erase_durable_data
 from app.application.users.storage_purge import collect_user_object_keys, enqueue_storage_purge
 from app.config.settings import get_settings
 from app.infrastructure.persistence.models.async_job import AsyncJob
@@ -87,7 +88,7 @@ async def _process_one(job: AsyncJob) -> None:
             async with AsyncSessionLocal() as session:
                 # Confirm the user is still in deactivated state — a user who
                 # reactivated within grace MUST NOT be purged.
-                user = await session.get(User, user_id)
+                user = await session.get(User, user_id, with_for_update=True)
                 if user is None:
                     # Already gone; treat as success (idempotent).
                     logger.info("user_purge.already_gone", user_id=str(user_id))
@@ -109,6 +110,7 @@ async def _process_one(job: AsyncJob) -> None:
                     # Cascade-delete. FKs on user_settings / user_sessions /
                     # wardrobe_items / daily_recommendations are ON DELETE
                     # CASCADE so the children go too.
+                    await erase_durable_data(session, user_id)
                     await session.execute(delete(User).where(User.id == user_id))
                     await record(
                         session,

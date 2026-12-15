@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.common.local_time import validate_timezone_name
@@ -12,6 +12,20 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     DATABASE_URL: str = "postgresql+asyncpg://aidrobe:aidrobe@localhost:5432/aidrobe"
+    # Legacy Ask enablement must not silently activate the new execution
+    # stack in production. Explicitly opt in after the workers are ready.
+    ENABLE_DURABLE_RUNTIME: bool = False
+    DURABLE_REGION: str = "local"
+    DURABLE_NARRATIVE_MAX_STREAMS: int = Field(default=8, ge=1)
+    DURABLE_NARRATIVE_WINDOW_MS: int = Field(default=50, ge=50, le=100)
+    DURABLE_ASK_DECISION_CONNECTIONS: int = Field(default=4, ge=1, le=32)
+    DURABLE_ASK_EVIDENCE_CONNECTIONS: int = Field(default=4, ge=1, le=32)
+    DURABLE_ASK_DB_LOCK_TIMEOUT_MS: int = Field(default=5000, ge=500, le=30000)
+    DURABLE_CANONICAL_ANSWER_STREAM_ENABLED: bool = False
+    ENABLE_DURABLE_ASK_TEXT_MATERIALS: bool = False
+    ENABLE_DURABLE_ASK_MATERIAL_SCOPE: bool = False
+    ENABLE_DURABLE_ASK_IMAGE_MATERIALS: bool = False
+    ENABLE_DURABLE_ASK_MULTI_IMAGE_MATERIALS: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
     ARQ_REDIS_URL: str = "redis://localhost:6379/1"
     ARQ_JOB_TIMEOUT_SECONDS: int = 300
@@ -61,6 +75,9 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY_ID: str | None = None
     S3_SECRET_ACCESS_KEY: str | None = None
     S3_PUBLIC_BASE_URL: str | None = None
+    # Exact previous path-style public bases for the SAME migrated bucket.
+    # Parsing only: never contact these historical hosts or sign against them.
+    S3_LEGACY_PUBLIC_BASE_URLS: str = ""
     S3_PRESIGN_EXPIRES_SECONDS: int = 900
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: Literal["json", "console"] = "console"
@@ -97,8 +114,20 @@ class Settings(BaseSettings):
     # Ask butler tools are available on the structured Qwen path.
     ENABLE_ASK_TOOLS: bool = False
     ASK_TOOL_MAX_ROUNDS: int = 5
+    # One Designer Run is bounded independently of the user's daily quota.
+    ASK_TOOL_MAX_TOTAL_TOKENS: int = Field(default=16_000, ge=1_000, le=100_000)
+    ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND: int = Field(default=2_048, ge=128, le=8_192)
+    # New Durable Runs may use a separate quality-first ceiling. When unset,
+    # authorized unlimited dev uses a generous default; guarded environments
+    # keep their configured legacy limits until an operator explicitly changes them.
+    ASK_DURABLE_MAX_TOTAL_TOKENS: int | None = Field(default=None, ge=1_000, le=100_000)
+    ASK_DURABLE_MAX_ROUNDS: int | None = Field(default=None, ge=1, le=16)
+    ASK_DURABLE_MAX_OUTPUT_TOKENS_PER_ROUND: int | None = Field(default=None, ge=128, le=8_192)
     # Tool loop deadline, including model rounds and tool execution.
-    ASK_TOOL_TOTAL_TIMEOUT_SECONDS: float = 12.0
+    ASK_TOOL_TOTAL_TIMEOUT_SECONDS: float = 30.0
+    # Dynamic routing is opt-in. Static preserves LLM_PROVIDER exactly.
+    LLM_ROUTING_MODE: Literal["static", "cost_first", "quality_first"] = "static"
+    LLM_ROUTING_COMPLEXITY_THRESHOLD: int = Field(default=3, ge=1, le=8)
     EMBEDDING_PROVIDER: str = "fake"
     CLIP_EMBEDDING_API_KEY: str | None = None
     CLIP_EMBEDDING_BASE_URL: str = "https://api.openai.com/v1/embeddings"
@@ -240,6 +269,8 @@ class Settings(BaseSettings):
     ENABLE_COST_GUARD: bool = False
     # Per-user-per-day caps. Enforced only when ENABLE_COST_GUARD=True.
     LLM_DAILY_TOKEN_LIMIT: int = 50_000
+    # Explicit local-development override for paid Ask acceptance. Never effective in prod/test.
+    LLM_ASK_UNLIMITED_DEV: bool = False
     OCR_DAILY_CALL_LIMIT: int = 100
     TRYON_DAILY_CALL_LIMIT: int = 5
     OOTD_POSTER_DAILY_CALL_LIMIT: int = 5
@@ -260,6 +291,14 @@ class Settings(BaseSettings):
     ENABLE_ITEM_CUTOUT: bool = False
     IMAGE_CUTOUT_PROVIDER: str = "fake"
     OPENAI_IMAGE_MODEL: str = "gpt-image-2"
+    # Independent outfit-board renderer; does not change item cutout or review.
+    OUTFIT_IMAGE_PROVIDER: Literal["openai", "gemini"] = "openai"
+    GEMINI_API_KEY: SecretStr | None = None
+    GEMINI_OUTFIT_IMAGE_MODEL: Literal[
+        "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview",
+        "gemini-3-pro-image", "gemini-3-pro-image-preview",
+    ] = "gemini-3.1-flash-image"
+    GEMINI_OUTFIT_IMAGE_SIZE: Literal["1K", "2K"] = "1K"
     # low is the cost/quality sweet spot (~$0.024/img, ~35s) — medium/high add
     # marginal polish at 4x/14x the cost. See docs + the cutout bake-off.
     IMAGE_CUTOUT_QUALITY: str = "low"
@@ -459,8 +498,29 @@ class Settings(BaseSettings):
     def validate_default_timezone(cls, value: str) -> str:
         return validate_timezone_name(value)
 
+    @property
+    def s3_legacy_public_bases(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            base.strip().rstrip("/") for base in self.S3_LEGACY_PUBLIC_BASE_URLS.split(",") if base.strip()
+        ))
+
     @model_validator(mode="after")
     def validate_feature_dependencies(self) -> Self:
+        for base in self.s3_legacy_public_bases:
+            try:
+                parsed = urlsplit(base)
+                valid_port = parsed.port != 0
+            except ValueError as exc:
+                raise ValueError("Invalid historical S3 public base") from exc
+            schemes = {"https"} if self.APP_ENV == "prod" else {"http", "https"}
+            if (
+                self.STORAGE_PROVIDER != "s3" or not self.S3_BUCKET or parsed.scheme not in schemes
+                or not parsed.hostname or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment or parsed.path != f"/{self.S3_BUCKET}"
+                or not valid_port or any(ord(char) <= 32 or ord(char) == 127 for char in base)
+                or "\\" in base
+            ):
+                raise ValueError("Historical S3 public bases must name the configured bucket exactly")
         if self.ENABLE_CONTEXT_OVERRIDES and not self.ENABLE_TODAY_REFRESH:
             raise ValueError(
                 "ENABLE_CONTEXT_OVERRIDES requires ENABLE_TODAY_REFRESH"

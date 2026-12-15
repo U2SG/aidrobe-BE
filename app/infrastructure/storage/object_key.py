@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from urllib.parse import ParseResult, unquote, urlparse, urlsplit
+from urllib.parse import ParseResult, quote, unquote, urlparse, urlsplit
 
 from app.config.settings import Settings
 
@@ -64,19 +64,10 @@ _STATIC_PREVIEW_PREFIX = "tryon/static"
 
 
 def static_preview_object_key(user_id: uuid.UUID, asset_id: uuid.UUID) -> str:
-    """The one key a static try-on render for this asset can occupy.
+    """Canonical first-render key, also used by legacy rows and the avatar purge.
 
-    Public and shared rather than private to the worker, because two callers
-    need the same answer and they must not disagree: the worker writes here,
-    and `DeleteAvatarProfile` sweeps here when `purge_derived=true` (contract
-    §4.2). The function is total — it answers for an asset whose render has not
-    happened yet — which is what lets the deletion path cover a row the worker
-    is rendering *right now*, where `outfit_visual_assets.object_key` is still
-    NULL but an object may exist a moment later.
-
-    Derived from the asset id alone, so it is stable across attempts: a retry
-    overwrites its own render instead of leaving the previous attempt's image
-    behind under a second key nothing references.
+    Later upload attempts use independent suffixed keys, with cleanup registered
+    before each upload. The ready row names the adopted key.
     """
     return f"users/{user_id}/{_STATIC_PREVIEW_PREFIX}/{asset_id}.png"
 
@@ -156,6 +147,22 @@ def active_object_key(image_url: str | None, settings: Settings) -> str | None:
     return _key_for_provider(image_url, settings, settings.STORAGE_PROVIDER)
 
 
+def stable_object_url(url: str, key: str, settings: Settings) -> str:
+    """Persist a stable current reference for an already verified object.
+
+    The object key is the identity. S3 endpoint migration does not change
+    it, and no URL signature or historical host is retained on new writes.
+    This helper must not grant permission to a caller-supplied object key.
+    """
+    if active_object_key(url, settings) != key or not _valid_key(key):
+        raise ValueError("Storage reference does not match the verified object key")
+    if settings.STORAGE_PROVIDER == "s3" and settings.S3_PUBLIC_BASE_URL:
+        candidate = f"{settings.S3_PUBLIC_BASE_URL.rstrip('/')}/{quote(key, safe='/')}"
+        if active_object_key(candidate, settings) == key:
+            return candidate
+    return url.split("?", 1)[0].split("#", 1)[0]
+
+
 def _key_for_provider(image_url: str, settings: Settings, provider: str) -> str | None:
     if _parsed_url(image_url) is None:
         return None
@@ -163,6 +170,11 @@ def _key_for_provider(image_url: str, settings: Settings, provider: str) -> str 
         return _key_after_base_path(image_url, settings.LOCAL_STORAGE_BASE_URL, required_prefix="files")
     if provider == "s3" and settings.S3_BUCKET:
         key = _key_after_base_path(image_url, settings.S3_PUBLIC_BASE_URL)
+        if key is None:
+            for legacy in settings.s3_legacy_public_bases:
+                key = _key_after_base_path(image_url, legacy)
+                if key is not None:
+                    break
         if key is None:
             key = _key_after_endpoint_bucket(image_url, settings.S3_ENDPOINT_URL, settings.S3_BUCKET)
         if key is None:
@@ -214,7 +226,9 @@ def names_internal_storage(url: str, settings: Settings) -> bool:
     if local and host == local.hostname and parsed.path.startswith(f"{local.path.rstrip('/')}/files"):
         return True
 
-    for base_url in (settings.S3_PUBLIC_BASE_URL, settings.ALIYUN_OSS_PUBLIC_BASE_URL):
+    for base_url in (
+        settings.S3_PUBLIC_BASE_URL, settings.ALIYUN_OSS_PUBLIC_BASE_URL, *settings.s3_legacy_public_bases,
+    ):
         base = _parsed_url(base_url) if base_url else None
         if base and host == base.hostname:
             return True
@@ -243,10 +257,18 @@ def names_internal_storage(url: str, settings: Settings) -> bool:
     )
 
 
+def is_owned_item_image_key(key: str, user_id: uuid.UUID) -> bool:
+    """Current uploads and the narrowly scoped pre-users-prefix item renders."""
+    legacy_prefix = f"{user_id}/items/"
+    return is_owned_object_key(key, user_id) or (
+        key.startswith(legacy_prefix) and len(key) > len(legacy_prefix) and _valid_key(key)
+    )
+
+
 def trusted_item_image_key(url: str | None, user_id: uuid.UUID, settings: Settings) -> str | None:
     """Resolve a URL carried by a server-owned wardrobe item for this user."""
     key = active_object_key(url, settings)
-    if key and (is_owned_object_key(key, user_id) or key.startswith(f"{user_id}/items/")):
+    if key and is_owned_item_image_key(key, user_id):
         return key
     return None
 
