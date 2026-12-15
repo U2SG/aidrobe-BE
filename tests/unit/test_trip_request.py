@@ -2,6 +2,7 @@ from datetime import date
 
 import pytest
 
+from app.application.ask.answer_question import saved_trip_intent
 from app.application.ask.trip_request import (
     companion_trip_voice,
     continue_conversational_trip,
@@ -114,5 +115,7 @@ def test_specific_weekday_and_legacy_pending_trip(day: str, target: int) -> None
     pending = {"departure": "2026-12-21", "date_assumed": True, "needs_clarification": True,
                "scene": "casual", "destination": "苏州", "days": 3}
     assert restore_trip(pending, text) == trip
+    intent = saved_trip_intent({"trip_intent": {"is_trip": True}, "pending_trip": pending}, text)
+    assert intent and (intent.destination, intent.departure_date, intent.duration_days) == ("苏州", trip.departure, 3)
     followup = parse_itinerary_reply(day + "出发", DAY)
     assert followup is not None and followup.departure == trip.departure

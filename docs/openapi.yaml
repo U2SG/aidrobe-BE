@@ -7049,7 +7049,7 @@ components:
         days:
           type: integer
           maximum: 90.0
-          minimum: 0.0
+          minimum: 1.0
           title: Days
         scenes:
           items:
@@ -7076,7 +7076,7 @@ components:
         expected_revision:
           anyOf:
           - type: integer
-            minimum: 1.0
+            minimum: 0.0
           - type: 'null'
           title: Expected Revision
         request_id:
