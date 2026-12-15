@@ -501,6 +501,9 @@ class AskButler:
             and explicit_indoor_outfit_verification(question)
         )
         self._initial_items = tuple(items)
+        # Rejection details are local to this turn. Never grant outfit approval
+        # or save a design based on an incomplete candidate.
+        self._incomplete_candidate: tuple[list[int], _OutfitArgs, date] | None = None
         self._candidate_snapshot_complete = candidate_snapshot_complete and len(items) <= 12
         self._candidate_snapshot_sampled = candidate_snapshot_sampled and len(items) <= DESIGNER_SAMPLE_LIMIT
         self.current_outfit_ids = set(current_outfit_ids or [])
@@ -1097,6 +1100,7 @@ class AskButler:
         self.requested_date = candidate.target_date
         self.requested_occasion = next((scene for scene in FitScene if scene.value == candidate.scene), None)
         self._checked.clear()
+        self._incomplete_candidate = None
         self.brief_updated = True
         await report_ask_process(PLAN_ACTIVITY, public_plan_content(plan, committed=False))
         result: dict[str, Any] = {
@@ -1254,12 +1258,24 @@ class AskButler:
         material = args.material if isinstance(args, _MaterialSearchArgs) else None
         if material:
             query = query.where(func.lower(WardrobeItem.material) == material.lower())
-        if args.season:
+        # Inventory lookup remains season-independent. A design search must
+        # agree with the exact day the validator will use, before SQL LIMIT.
+        designing = self.brief_updated and self.design_constraints is not None
+        season: str | None = args.season
+        if designing and args.status == WardrobeItemStatus.WEARABLE and self.quality_execution:
+            target_season = current_season(self.requested_date or self.today)
+            if season and season != target_season:
+                return ToolResult({
+                    "items": [], "target_season": target_season,
+                    "instruction": "The requested season conflicts with the target date. Use the target season.",
+                }, "")
+            season = target_season
+        if season:
             query = query.where(or_(
                 WardrobeItem.season_tags.is_(None),
                 WardrobeItem.season_tags["tags"].is_(None),
                 WardrobeItem.season_tags["tags"] == [],
-                WardrobeItem.season_tags.contains({"tags": [args.season]}),
+                WardrobeItem.season_tags.contains({"tags": [season]}),
                 WardrobeItem.season_tags.contains({"tags": ["all_season"]}),
             ))
         if (
@@ -1336,7 +1352,7 @@ class AskButler:
         )
         filters = [
             key for key, present in (
-                ("category", args.category), ("color", args.color), ("season", args.season),
+                ("category", args.category), ("color", args.color), ("season", season),
                 ("formality", args.min_formality is not None or args.max_formality is not None),
                 ("fit", args.fit_status is not None or args.status == WardrobeItemStatus.WEARABLE),
                 ("name", args.text), ("style", search_styles or (rank_by_style and desired_styles)),
@@ -1349,6 +1365,14 @@ class AskButler:
         if args.category and args.category.lower() in _CORE_CATEGORIES:
             evidence["category"] = args.category.lower()
         await report_ask_process(EVIDENCE_ACTIVITY, evidence)
+        if designing and self.quality_execution and not results and season:
+            return ToolResult({
+                "items": [], "target_season": season,
+                "instruction": (
+                    "No eligible match for these filters. Do not reuse a season-rejected piece. "
+                    "If this slot is unavailable, give item_advice for eligible pieces only and explain the gap."
+                ),
+            }, summary)
         return ToolResult({"items": results}, summary)
 
     def _weather_key(self, args: _WeatherArgs, day: date) -> tuple[date, bool, str]:
@@ -1611,6 +1635,21 @@ class AskButler:
                 ) else "missing_piece"
             if reason is not None:
                 await report_ask_process(EVIDENCE_ACTIVITY, {"stage": "candidate_rejected", "reason": reason})
+            if self.quality_execution and reason in ("season", "missing_piece"):
+                conflicts = [
+                    pos for pos, item in zip(positions, items, strict=True)
+                    if not in_season(season_tags_of(item.season_tags), current_season(day))
+                ]
+                if conflicts:
+                    issues["out_of_season_positions"] = conflicts
+                    issues["target_season"] = current_season(day)
+                issues["repair_instruction"] = (
+                    "Replace only incompatible positions using pieces for the target season. "
+                    "If the missing slot cannot be filled, return item_advice for the wearable subset, "
+                    "state the missing category and do not claim to have saved an outfit."
+                )
+                if self.optional_design and not self.current_outfit_ids:
+                    self._incomplete_candidate = (positions, args, day)
             if self.ranked_preflight and reason == "occasion":
                 scores = [item.formality_score for item in items if item.formality_score is not None]
                 if scores:
@@ -1758,6 +1797,60 @@ class AskButler:
             "Checked outfit" if self.lang == "en" else "检查了搭配",
         )
 
+    async def partial_advice(self) -> tuple[list[WardrobeItem], str] | None:
+        """Salvage item advice only from a checked, newly requested selection.
+
+        Re-read ownership and season. A failed comparison, edit, weather
+        requirement or locked slot must never turn into a different outfit.
+        """
+        if (
+            self._incomplete_candidate is None or self._checked or self.focused_item_id
+            or self.current_outfit_ids or not self.optional_design or not self.brief_updated
+            or self.design_constraints is None or self.weather_required or self.task_plan is None
+            or self.task_plan.locked_item_ids or self.task_plan.required_target_slots
+            or self.task_plan.source_item_ids or self.task_plan.minimum_replacement_count
+        ):
+            return None
+        positions, args, day = self._incomplete_candidate
+        if not self._matches_weather(args, day) or (self.requested_date and day != self.requested_date):
+            return None
+        fresh = await self._fetch_wearable(positions)
+        if not fresh or self._task_plan_violation(fresh):
+            return None
+        kept = [
+            (pos, item) for pos, item in zip(positions, fresh, strict=True)
+            if in_season(season_tags_of(item.season_tags), current_season(day))
+        ]
+        categories = [item.category for _, item in kept]
+        gaps = missing_first_outfit_slots(categories)
+        if not kept or len(gaps) != 1 or gaps[0] not in ("shoes", "top", "bottom"):
+            return None
+        if len(categories) != len(set(categories)) or (
+            "dress" in categories and {"top", "bottom"}.intersection(categories)
+        ):
+            return None
+        if not any(slot in categories for slot in ("top", "bottom", "dress")):
+            return None
+        weather = self._checked_weather(args, day)
+        if weather and weather.feels_like_c < COLD_FEELS_LIKE_C and "outerwear" not in categories:
+            return None
+        approved = await self.resolve_reply(
+            "item_advice", [pos for pos, _ in kept], tools_completed=True, focus_rejected=False,
+        )
+        if not approved or any(
+            item.category != category or not in_season(season_tags_of(item.season_tags), current_season(day))
+            for item, category in zip(approved, categories, strict=True)
+        ) or self._task_plan_violation(approved):
+            return None
+        label = {"shoes": "鞋子", "top": "上装", "bottom": "下装"}[gaps[0]]
+        explanation = (
+            f"These pieces suit the season. I couldn't confirm a matching {gaps[0]} option, "
+            "so I haven't saved a complete outfit."
+            if self.lang == "en" else
+            f"先给你看符合当季的单品。还没选到合适的{label}，这次没有保存成套搭配。"
+        )
+        return approved, explanation
+
     async def resolve_reply(
         self, reply_kind: object, raw_positions: object, *, tools_completed: bool, focus_rejected: bool
     ) -> list[WardrobeItem] | None:
@@ -1790,6 +1883,11 @@ class AskButler:
             if self._task_plan_violation(items) is not None:
                 return None
         if reply_kind == "item_advice":
+            if self.quality_execution and self.brief_updated and self.design_constraints is not None and any(
+                not in_season(season_tags_of(item.season_tags), current_season(self.requested_date or self.today))
+                for item in items
+            ):
+                return None
             if has_first_outfit_core(item.category for item in items):
                 return None
             if len(items) <= 8:

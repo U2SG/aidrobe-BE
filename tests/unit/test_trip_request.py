@@ -145,3 +145,31 @@ def test_nearby_outing_respects_negation_constraints_and_daily_changes():
     assert daily and not daily.single_outfit
     restricted = parse_conversational_trip("附近玩两天，只带一套衣服，不穿裙子", DAY)
     assert restricted and restricted.needs_clarification
+
+
+@pytest.mark.parametrize("action", ["帮我打个包", "行李清单", "帮我理一下行李", "要带什么衣服"])
+@pytest.mark.parametrize("place", ["苏州", "南京", "成都"])
+@pytest.mark.parametrize("itinerary", ["明天去{}两天", "明天前往{}住2天", "明天去{}，三日游"])
+def test_packing_slots_are_independent_of_wording_and_order(action, place, itinerary):
+    for text in (f"{action}，{itinerary.format(place)}", f"{itinerary.format(place)}，{action}"):
+        trip = parse_conversational_trip(text, DAY)
+        assert trip and not trip.needs_clarification
+        assert (trip.destination, trip.departure) == (place, date(2026, 12, 15))
+        assert trip.days == (3 if "三日游" in itinerary else 2)
+
+
+@pytest.mark.parametrize("reply", ["附近玩两天", "在周边住2天", "本地，2天"])
+def test_nearby_reply_completes_pending_trip(reply):
+    pending = parse_conversational_trip("帮我整理行李", DAY)
+    assert pending
+    trip = continue_conversational_trip(pending, reply, DAY)
+    assert trip and trip.local_outing and trip.days == 2 and trip.departure is None
+
+
+@pytest.mark.parametrize("question", [
+    "翻译明天去苏州两天的行李清单", "明天去苏州两天，不用帮我整理行李",
+    "帮我查看之前那份行李清单", "去苏州旅游两天，打包外卖", "我明天去苏州两天，推荐一家餐厅",
+    "帮我打包衣服寄给朋友，两天能到吗", "明天出差，想穿得稳重一点", "今天去上班穿什么",
+])
+def test_non_creating_requests_do_not_plan_a_trip(question):
+    assert parse_conversational_trip(question, DAY) is None

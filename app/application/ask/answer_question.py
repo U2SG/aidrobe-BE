@@ -2292,6 +2292,16 @@ async def answer_question(
         stated_preferences = []
         parsed_deltas = ConversationDeltas(reasoning=None, applied_constraints=[])
         trip_intent = None
+    if (
+        optional_design and butler is not None and not verified_outfit and not item_refs
+        and not materials and not reference_id and not current_styling
+        and failure_reason in ("invalid_output", "unverified_outfit", "empty_response")
+    ):
+        partial = await butler.partial_advice()
+        if partial:
+            partial_items, answer_text = partial
+            item_refs = [str(item.id) for item in partial_items]
+            failure_reason = "incomplete_outfit"
     if materials:
         # Do not promote a document's claims into persistent preference or
         # conversation instructions. Preserve the canonical answer itself.

@@ -10,6 +10,7 @@ from app.application.ask.butler import AskButler, explicit_weather_requirement
 from app.application.ask.design_types import StylingConstraints
 from app.application.ports.llm_context import (
     DESIGNER_CONTEXT_POLICY_VERSION,
+    SELF_CORRECTION_POLICY_VERSION,
     AskExecutionPolicy,
     ask_execution_policy,
 )
@@ -295,3 +296,32 @@ async def test_single_piece_scope_preserves_weather_and_wearability_validation(d
         spec.max_successful_calls is None
         for name, spec in design_specs.items() if name != "update_design_brief"
     )
+
+
+async def test_design_search_and_validation_share_season_without_hiding_inventory(db_session: AsyncSession) -> None:
+    question = "给我搭一套适合散步的衣服"
+    policy = AskExecutionPolicy(
+        "qwen", "fixture", "auto", "test", 1, 6, 20000, 1000, 20, SELF_CORRECTION_POLICY_VERSION,
+    )
+    with ask_execution_policy(policy):
+        butler = await build_butler(db_session, None, question=question, design_constraints=StylingConstraints())
+        butler.optional_design = True
+        shoe = await db_session.get(WardrobeItem, butler.item_ids[2])
+        assert shoe is not None
+        shoe.season_tags = {"tags": ["summer"]}
+        await db_session.commit()
+        assert isinstance(db_session.bind, AsyncConnection)
+        await db_session.bind.commit()
+        inventory = await butler.search_wardrobe({"category": "shoes"})
+        assert len(inventory.content["items"]) == 1
+        setup = await butler.update_design_brief({"evidence_text": question, "scene": "casual"})
+        assert setup.content["updated"]
+        filtered = await butler.search_wardrobe({"category": "shoes"})
+        assert filtered.content["items"] == [] and filtered.content["target_season"] == "winter"
+        invalid = await butler.validate_outfit({"positions": [1, 2, 3]})
+        assert invalid.content["valid"] is False and invalid.content["out_of_season_positions"] == [3]
+        assert await butler.resolve_reply("outfit", [1, 2, 3], tools_completed=True, focus_rejected=False) is None
+        partial = await butler.partial_advice()
+        assert partial and [item.category for item in partial[0]] == ["top", "bottom"] and "shoes" in partial[1]
+        butler.excluded_ids.add(butler.item_ids[1])
+        assert await butler.partial_advice() is None
