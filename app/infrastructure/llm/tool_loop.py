@@ -25,6 +25,7 @@ from app.application.ports.llm_context import (
     NARRATIVE_EXECUTION_POLICY_VERSIONS,
     QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
+    SELF_CORRECTION_POLICY_VERSION,
     UNIFIED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ProviderRequestLedgerError,
@@ -152,6 +153,31 @@ _FINAL_JSON_REPAIR = (
     "wardrobe positions and tool evidence. Do not invent references or change verified outfits. "
     "Use general with an empty array if you cannot verify a recommendation."
 )
+
+
+_ResumeStage = Literal["setup", "weather", "verification"]
+
+
+def _outfit_continuation_instruction(stage: _ResumeStage) -> str:
+    # Never reuse rejected prose or its proposed item positions as instructions.
+    # The original user request and actual tool results remain authoritative.
+    if stage == "setup":
+        action = (
+            "If the original user requested a complete look or a change, call update_design_brief now. "
+            "Otherwise answer the actual question as general or item_advice, without activating design."
+        )
+    elif stage == "weather":
+        action = "Read the required actual weather using get_weather before selecting the outfit."
+    else:
+        action = (
+            "Call validate_outfit for a complete candidate that respects the existing task plan. "
+            "Use the actual wardrobe evidence and any previous rejection, not any unchecked proposal."
+        )
+    return (
+        "\nThe previous proposed outfit is UNVERIFIED, not a completed result. "
+        "Reconsider the original request and continue with the existing permitted tools. "
+        + action + " Never claim success without an exact successful verification."
+    )
 
 
 _COMPARISON_FINAL = (
@@ -456,6 +482,9 @@ async def run_ask_tool_loop(
     narrative_execution = (
         execution_policy is not None and execution_policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS
     )
+    self_correction = (
+        execution_policy is not None and execution_policy.policy_version == SELF_CORRECTION_POLICY_VERSION
+    )
     scheduled_design = (
         execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
         and setup_tool is not None and verification_tool is not None
@@ -540,6 +569,25 @@ async def run_ask_tool_loop(
     narration_original: str | None = None
     narration_repair_attempted = False
     narration_repair_succeeded = False
+    continuation_used = False
+    pending_continuation: _ResumeStage | None = None
+
+    def unfinished_stage() -> _ResumeStage | None:
+        if not (self_correction and scheduled_design and optional_setup) or verified:
+            return None
+        if not setup_done:
+            return "setup"
+        if weather_required and not weather_satisfied:
+            return None if weather_attempted else "weather"
+        return "verification"
+
+    def continuation_tool(stage: _ResumeStage) -> str | None:
+        return {"setup": setup_tool, "weather": "get_weather", "verification": verification_tool}[stage]
+
+    def continuation_rounds(stage: _ResumeStage) -> int:
+        # Setup/verification/final, weather/verification/final, or verification/final.
+        return 2 if stage == "verification" else 3
+
     response: httpx.Response | None = None
     identity: ProviderRequestIdentity | None = None
     try:
@@ -588,6 +636,46 @@ async def run_ask_tool_loop(
                     ):
                         raise ToolReplayUnsafe("Designer candidate positions changed since the original provider round")
                     stored_calls = stored_message.get("tool_calls") or []
+                    # A provider final with a categorical continuation marker
+                    # is not a terminal result. Recover it before ordinary
+                    # final-checkpoint handling, using only the replayed facts.
+                    if "execution_continuation" in stored_message:
+                        stage = unfinished_stage()
+                        offered_at_skip = stored_message.get("offered_tools")
+                        if (
+                            stage is None or stored_message["execution_continuation"] != stage
+                            or continuation_used or final_checkpoint or status != "final" or stored_calls
+                            or stored_message.get("narration_positions") is not None
+                            or not isinstance(offered_at_skip, list)
+                            or any(not isinstance(name, str) for name in offered_at_skip)
+                            or not set(offered_at_skip).issubset(tool_specs)
+                            or continuation_tool(stage) not in offered_at_skip
+                            or row_index + 1 + continuation_rounds(stage) > round_limit
+                            or tokens >= max_total_tokens
+                        ):
+                            raise ToolReplayUnsafe("invalid unfinished-outfit continuation checkpoint")
+                        if measured_budget:
+                            input_budget.observe(
+                                max(0, int(checkpoint.get("prompt_tokens") or 0)),
+                                input_budget.size(messages, [
+                                    tool for tool in tool_defs if tool["function"]["name"] in offered_at_skip
+                                ]),
+                            )
+                        continuation_used = True
+                        pending_continuation = stage
+                        messages[0] = {
+                            "role": "system", "content": effective_prompt() + _outfit_continuation_instruction(stage),
+                        }
+                        rounds = row_index + 1
+                        last_row = checkpoint
+                        last_tool_call_ids = []
+                        last_tool_message_count = 0
+                        continue
+                    if pending_continuation is not None:
+                        # A following response already consumed the corrective
+                        # request. Do not issue a second repair after recovery.
+                        pending_continuation = None
+                        messages[0] = {"role": "system", "content": effective_prompt()}
                     if status == "budget_exhausted":
                         if row_index != len(checkpoint_rounds) - 1 or stored_calls:
                             raise ToolReplayUnsafe("budget checkpoint is not terminal")
@@ -881,6 +969,11 @@ async def run_ask_tool_loop(
                 if deferred_reference and setup_done and not reference_injected:
                     messages[0] = {"role": "system", "content": effective_prompt()}
                     reference_injected = True
+                if pending_continuation is not None:
+                    messages[0] = {
+                        "role": "system",
+                        "content": effective_prompt() + _outfit_continuation_instruction(pending_continuation),
+                    }
                 rounds += 1
                 available_defs = [
                     tool for tool in tool_defs
@@ -949,6 +1042,8 @@ async def run_ask_tool_loop(
                         required_tool = setup_tool
                     elif weather_required and not weather_satisfied:
                         required_tool = "get_weather"
+                    elif pending_continuation == "verification":
+                        required_tool = verification_tool
                     elif scheduled_design and candidate_probe_ready and not probe_check_offered:
                         # A sampled closet is not exhaustive. Permit one
                         # focused evidence round ONLY if both check and final
@@ -1074,6 +1169,33 @@ async def run_ask_tool_loop(
                 data = codec.decode(raw_data) if codec is not None else raw_data
                 message = data["choices"][0]["message"]
                 calls = message.get("tool_calls") or []
+                # Consume the one corrective dispatch, including a response
+                # that again declines tools. No duplicate continuation is
+                # possible even if the provider ignores the correction.
+                if pending_continuation is not None:
+                    pending_continuation = None
+                    messages[0] = {"role": "system", "content": effective_prompt()}
+                resume_stage = unfinished_stage()
+                resume_now = False
+                if (
+                    resume_stage is not None and not continuation_used and not final and not calls and json_mode
+                    and not over_budget and continuation_tool(resume_stage) in offered_names
+                    and rounds + continuation_rounds(resume_stage) <= round_limit
+                    and (codec is None or raw_data.get("store") is True)
+                ):
+                    proposal = _valid_ask_envelope(str(message.get("content") or ""))
+                    if proposal is not None and json.loads(proposal).get("reply_kind") == "outfit":
+                        revised = [
+                            {"role": "system",
+                             "content": effective_prompt() + _outfit_continuation_instruction(resume_stage)},
+                            *messages[1:],
+                        ]
+                        # Use measured input cost only as a conservative
+                        # admission estimate; actual usage and deadline still bind.
+                        estimate = input_budget.estimate(input_budget.size(revised, available_defs))
+                        resume_now = max_total_tokens - tokens >= continuation_rounds(resume_stage) * (
+                            estimate + min(max_output_tokens, 512)
+                        )
                 if narrative_execution and json_mode and not calls and narration_selection is None and verified:
                     candidate_envelope = _valid_ask_envelope(str(message.get("content") or ""))
                     if candidate_envelope is not None:
@@ -1083,7 +1205,13 @@ async def run_ask_tool_loop(
                             if selection is not None:
                                 narration_selection = selection
                                 narration_original = candidate_envelope
-                if narration_selection is not None:
+                if resume_now and resume_stage is not None:
+                    checkpoint_message = {
+                        "role": "assistant", "content": "", "execution_continuation": resume_stage,
+                        "offered_tools": sorted(offered_names),
+                    }
+                    checkpoint_status = "final"
+                elif narration_selection is not None:
                     # A prose-only round cannot introduce tool effects. Preserve
                     # the exact verified selection even on an over-budget reply.
                     checkpoint_message = {
@@ -1113,6 +1241,10 @@ async def run_ask_tool_loop(
                     round_status=checkpoint_status, prompt_tokens=usage_prompt,
                     completion_tokens=usage_completion,
                 )
+                if resume_now and resume_stage is not None:
+                    continuation_used = True
+                    pending_continuation = resume_stage
+                    continue
                 if over_budget and calls and narration_original is None:
                     logger.warning(
                         "ask.tool_loop.budget_exhausted",
@@ -1180,6 +1312,16 @@ async def run_ask_tool_loop(
                         return ToolAskAnswer(
                             text=narration_original, tokens_used=tokens, used=used,
                             rounds=rounds, tool_trace=trace,
+                        )
+                    if (
+                        envelope is not None and self_correction and scheduled_design and optional_setup
+                        and not verified and json.loads(envelope).get("reply_kind") == "outfit"
+                    ):
+                        # A second premature answer is not a usable result.
+                        # The domain still performs its own verification at commit.
+                        return ToolAskAnswer(
+                            text="{}", tokens_used=tokens, used=used, rounds=rounds,
+                            tool_trace=trace, failure_reason="unverified_outfit",
                         )
                     if envelope is not None:
                         if over_budget:
@@ -1410,7 +1552,8 @@ async def run_ask_tool_loop(
                     scheduled_design=scheduled_design, planned_verification_rounds=scheduled_checks,
                     repeated_verification_stop=repeated_rejection_stop, reserved_final_round=reserved_final_round,
                     narration_repair_attempted=narration_repair_attempted,
-                    narration_repair_succeeded=narration_repair_succeeded)
+                    narration_repair_succeeded=narration_repair_succeeded,
+                    outfit_execution_continued=continuation_used)
 
 
 def _extract_usage(data: dict[str, Any]) -> tuple[int, int, int]:

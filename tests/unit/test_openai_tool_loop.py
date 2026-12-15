@@ -1,6 +1,7 @@
 """Native Responses tool calling shares the existing stylist policy."""
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -8,7 +9,11 @@ import pytest
 
 from app.application.ports.llm import ToolCallingLlm, ToolResult, ToolSpec
 from app.application.ports.llm_context import (
+    SELF_CORRECTION_POLICY_VERSION,
+    AskExecutionPolicy,
     ProviderRequestLedgerError,
+    ask_candidate_fingerprint,
+    ask_execution_policy,
     provider_correlation,
     provider_request_recording,
 )
@@ -276,3 +281,50 @@ async def test_responses_round_recovers_from_durable_tool_checkpoint(
     assert seen[1]["input"][0]["call_id"] == "call_1"
     assert json.loads(seen[1]["input"][0]["output"]) == {"items": [{"position": 2}]}
     assert seen[1]["input"][1]["role"] == "developer"
+
+async def test_native_responses_recovers_unfinished_outfit_with_same_response_chain(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _response("resp_1", _message(FINAL)),
+        _response("resp_2", _call(BRIEF.name, "setup")),
+        _response("resp_3", _call(VERIFY.name, "verify", '{"positions":[1,2,3]}')),
+        _response("resp_4", _message(FINAL)),
+    ], seen)
+    tools = [
+        replace(BRIEF, setup_optional=True, replay_policy="reexecute"),
+        replace(SEARCH, replay_policy="reexecute"),
+        replace(VERIFY, replay_policy="reexecute"),
+    ]
+    policy = AskExecutionPolicy(
+        provider="openai", model="gpt-5.2", route_mode="static", route_reason="test",
+        complexity_score=1, max_rounds=8, max_total_tokens=36000,
+        max_output_tokens_per_round=4096, timeout_seconds=30,
+        policy_version=SELF_CORRECTION_POLICY_VERSION,
+    )
+    recorder = _MemoryResponsesRoundRecorder()
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        if name == BRIEF.name:
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, "")
+        assert name == VERIFY.name
+        return ToolResult({"valid": True, "positions": args["positions"]}, "")
+
+    with (
+        ask_execution_policy(policy), ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("sys", "搭配一套", tools, execute, json_mode=True, max_rounds=8)
+        rows = await recorder.load_tool_rounds()
+        assert rows[0]["assistant_message"]["execution_continuation"] == "setup"
+        result = await _llm().ask_with_tools("sys", "搭配一套", tools, execute, json_mode=True, max_rounds=8)
+    assert result.text == FINAL and result.failure_reason is None and result.tokens_used == 60
+    assert executed == [BRIEF.name, VERIFY.name]
+    assert [req.get("previous_response_id") for req in seen] == [None, "resp_1", "resp_2", "resp_3"]
+    assert "UNVERIFIED" in seen[1]["instructions"]
+    assert seen[1]["tool_choice"] == "auto"
+    assert all(part.get("type") != "function_call_output" for part in seen[1]["input"])
+    assert seen[2]["input"][0]["call_id"] == "setup"
+    assert seen[3]["input"][0]["call_id"] == "verify"

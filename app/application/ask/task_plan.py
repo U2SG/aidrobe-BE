@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.application.ports.llm_context import (
     QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
-    STYLE_EVIDENCE_POLICY_VERSION,
+    STYLE_EVIDENCE_POLICY_VERSIONS,
     AskExecutionPolicy,
 )
 
@@ -505,7 +505,7 @@ def planned_layer_removal(plan: DesignerTaskPlan) -> bool:
     if is_outerwear_removal_plan(plan):
         return True
     return (
-        plan.budget is not None and plan.budget.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+        plan.budget is not None and plan.budget.policy_version in STYLE_EVIDENCE_POLICY_VERSIONS
         and plan.mode == "local_adjustment" and "outerwear" in plan.target_slots
         and "outerwear" not in plan.required_target_slots
         and not plan.minimum_replacement_count
@@ -613,7 +613,7 @@ def build_designer_task_plan(
     )
     composite = (
         _composable_layer_edit(question)
-        if layer_edit and budget is not None and budget.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+        if layer_edit and budget is not None and budget.policy_version in STYLE_EVIDENCE_POLICY_VERSIONS
         else None
     )
     if layer_edit and not explicit_full:

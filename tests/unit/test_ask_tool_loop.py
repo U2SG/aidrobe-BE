@@ -18,6 +18,7 @@ from app.application.ports.llm_context import (
     DESIGNER_SCHEDULER_POLICY_VERSION,
     NARRATIVE_EXECUTION_POLICY_VERSION,
     QUALITY_EXECUTION_POLICY_VERSION,
+    SELF_CORRECTION_POLICY_VERSION,
     UNIFIED_ASK_POLICY_VERSION,
     AskExecutionPolicy,
     ProviderRequestLedgerError,
@@ -1607,3 +1608,146 @@ async def test_narration_checkpoint_recovery_cannot_swap_verified_selection(monk
     assert json.loads(result.text) == {"answer": "", "reply_kind": "outfit", "referenced_items": [1, 2, 3]}
     assert result.failure_reason is None and len(seen) == 4
     assert "restore verified narration" in seen[-1]["messages"][0]["content"]
+
+def _self_correction_policy(*, budget=36_000, rounds=8):
+    return replace(
+        _scheduled_policy(budget=budget, version=SELF_CORRECTION_POLICY_VERSION),
+        max_rounds=rounds,
+    )
+
+
+_UNCHECKED_LOOK = json.dumps({
+    "answer": "这是我选的搭配。", "reply_kind": "outfit", "referenced_items": [1, 2, 3],
+})
+_CHECKED_LOOK = json.dumps({
+    "answer": "让[[item:1]]成为主角。", "reply_kind": "outfit", "referenced_items": [1, 2, 3],
+})
+
+
+@pytest.mark.parametrize("crash_round", [None, 1, 2, 3])
+async def test_self_correction_recovers_skipped_setup_without_repeating_provider_requests(monkeypatch, crash_round):
+    seen: list[dict[str, Any]] = []
+    _route(monkeypatch, [
+        _usage_reply(content=_UNCHECKED_LOOK, prompt=1200),
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1500),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1500),
+        _usage_reply(content=_CHECKED_LOOK, prompt=1600),
+    ], seen)
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, "")
+        assert name == "validate_outfit"
+        return ToolResult({
+            "valid": True, "positions": args["positions"], "narration_contract": "verified_names_v1",
+        }, "")
+
+    recorder = _MemoryToolRoundRecorder(crash_after_response_round=crash_round)
+    with (
+        ask_execution_policy(_self_correction_policy()), ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        if crash_round is not None:
+            with pytest.raises(ProviderRequestLedgerError):
+                await _llm().ask_with_tools("Context", "帮我搭一套", _unified_tools(), execute,
+                                             json_mode=True, max_rounds=8)
+            recorder.crash_after_response_round = None
+        result = await _llm().ask_with_tools("Context", "帮我搭一套", _unified_tools(), execute,
+                                             json_mode=True, max_rounds=8)
+    assert json.loads(result.text) == json.loads(_CHECKED_LOOK)
+    assert result.failure_reason is None and result.rounds == 4 and result.tokens_used == 6200
+    assert len(seen) == 4
+    assert seen[1]["tool_choice"] == "auto"
+    assert "UNVERIFIED" in seen[1]["messages"][0]["content"]
+    assert "Otherwise answer the actual question" in seen[1]["messages"][0]["content"]
+    assert _offered_names(seen[1]) == _offered_names(seen[0])
+    assert _offered_names(seen[2]) == {"validate_outfit"}
+    assert not _offered_names(seen[3])
+    assert executed[-2:] == ["update_design_brief", "validate_outfit"]
+    assert executed.count("validate_outfit") == 1
+    checkpoints = await recorder.load_tool_rounds()
+    assert checkpoints[0]["assistant_message"]["execution_continuation"] == "setup"
+    assert checkpoints[0]["assistant_message"]["content"] == ""
+    assert all("execution_continuation" not in row["assistant_message"] for row in checkpoints[1:])
+    assert "这是我选的搭配" not in json.dumps(checkpoints, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("stage", ["verification", "weather"])
+async def test_self_correction_resumes_only_the_missing_activated_stage(monkeypatch, stage):
+    seen: list[dict[str, Any]] = []
+    replies = [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1200),
+        _usage_reply(content=_UNCHECKED_LOOK, prompt=1300),
+    ]
+    if stage == "weather":
+        replies.append(_usage_reply(name="get_weather", call_id="weather", prompt=1400))
+    replies += [
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1500),
+        _usage_reply(content=_CHECKED_LOOK, prompt=1600),
+    ]
+    _route(monkeypatch, replies, seen)
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({
+                "updated": True, "weather_required": stage == "weather",
+                "candidate_probe": {"position_sets": [[1, 2, 3]]},
+            }, "")
+        if name == "get_weather":
+            return ToolResult({"temperature_c": 20}, "")
+        return ToolResult({"valid": True, "positions": args["positions"]}, "")
+
+    with ask_execution_policy(_self_correction_policy()), ask_candidate_fingerprint("a" * 64):
+        result = await _llm().ask_with_tools("Context", "帮我搭一套", _unified_tools(), execute,
+                                             json_mode=True, max_rounds=8)
+    assert result.text == _CHECKED_LOOK and result.failure_reason is None
+    expected = "get_weather" if stage == "weather" else "validate_outfit"
+    assert _offered_names(seen[2]) == {expected}
+    assert seen[2]["tool_choice"] == {"type": "function", "function": {"name": expected}}
+    assert executed == (
+        ["update_design_brief", "get_weather", "validate_outfit"] if stage == "weather"
+        else ["update_design_brief", "validate_outfit"]
+    )
+
+
+@pytest.mark.parametrize("mode", ["repeat", "clarify", "budget", "rounds", "old_policy", "chat", "read_only"])
+async def test_self_correction_respects_user_scope_and_execution_limits(monkeypatch, mode):
+    seen: list[dict[str, Any]] = []
+    general = json.dumps({"answer": "想问什么场合？", "reply_kind": "general", "referenced_items": []})
+    tools = _unified_tools()
+    policy = _self_correction_policy()
+    replies = [_usage_reply(content=_UNCHECKED_LOOK, prompt=4000 if mode == "budget" else 1200)]
+    if mode == "repeat":
+        replies.append(_usage_reply(content=_UNCHECKED_LOOK, prompt=1300))
+    elif mode == "clarify":
+        replies.append(_usage_reply(content=general, prompt=1300))
+    elif mode == "budget":
+        policy = _self_correction_policy(budget=10_000)
+    elif mode == "rounds":
+        policy = _self_correction_policy(rounds=3)
+    elif mode == "old_policy":
+        policy = _scheduled_policy(budget=36_000, version=NARRATIVE_EXECUTION_POLICY_VERSION)
+    elif mode == "chat":
+        replies = [_usage_reply(content=general, prompt=1200)]
+    elif mode == "read_only":
+        tools = [replace(SEARCH, replay_policy="reexecute")]
+    _route(monkeypatch, replies, seen)
+
+    async def execute(name, args):
+        raise AssertionError("No tools are needed or authorized in this test")
+
+    with ask_execution_policy(policy), ask_candidate_fingerprint("a" * 64):
+        result = await _llm().ask_with_tools("Context", "Current request", tools, execute,
+                                             json_mode=True, max_rounds=8)
+    assert len(seen) == (2 if mode in {"repeat", "clarify"} else 1)
+    if mode in {"repeat", "budget", "rounds"}:
+        assert result.failure_reason == "unverified_outfit" and result.text == "{}"
+    elif mode in {"clarify", "chat"}:
+        assert result.text == general and result.failure_reason is None
+    else:
+        # Existing domain suppression remains responsible for these routes.
+        assert result.text == _UNCHECKED_LOOK

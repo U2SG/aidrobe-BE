@@ -14,7 +14,7 @@ from app.application.ask.design_types import StylingConstraints
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolSpec
-from app.application.ports.llm_context import STYLE_EVIDENCE_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import SELF_CORRECTION_POLICY_VERSION, current_ask_execution_policy
 from app.application.ports.weather import WeatherInfo
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
@@ -73,7 +73,7 @@ async def test_saved_design_description_uses_verified_rows_not_free_form_perform
             nonlocal calls
             calls += 1
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+            assert policy is not None and policy.policy_version == SELF_CORRECTION_POLICY_VERSION
             if scenario == "conditional":
                 assert target is not None
                 assert f"resolved the user's explicit outfit date to {target.isoformat()}" in system_prompt

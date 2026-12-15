@@ -6,7 +6,7 @@ from app.application.durable.execution_policy import (
     execution_policy_from_payload,
 )
 from app.application.ports.llm_context import (
-    STYLE_EVIDENCE_POLICY_VERSION,
+    SELF_CORRECTION_POLICY_VERSION,
     AskExecutionPolicy,
     ask_execution_policy,
 )
@@ -126,7 +126,7 @@ def test_unlimited_dev_has_quality_headroom_and_preserves_pinned_budget() -> Non
         [{"aggregate_type": "ask_conversation"}], settings,
     )
     assert simple is not None and complex_ is not None
-    assert simple.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+    assert simple.policy_version == SELF_CORRECTION_POLICY_VERSION
     assert simple.max_total_tokens == 32_000 < complex_.max_total_tokens <= 64_000
     assert simple.max_rounds == 8 and simple.max_output_tokens_per_round == 4096
     assert simple.timeout_seconds >= 90

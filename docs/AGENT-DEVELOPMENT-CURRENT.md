@@ -329,3 +329,40 @@ No migration, public wire-contract change, additional tool authority or budget
 reduction. Add unit and durable regressions for combined edits, contradictory
 preservation, unknown evidence, duplicate labels, and removal narration.
 Latest CI and isolated real-provider acceptance remain the release gates.
+
+## Runtime/19 — bounded autonomous completion of unfinished outfits
+
+Runtime/18 real isolated acceptance recorded one initial premature outfit
+answer (4516 tokens, no tools, no committed styling revision), followed by
+a successful retry and two exact compound edits. The first failure was not
+a budget problem: the model returned outfit JSON without the required setup
+or validation. Do not require the user to repeat the same request.
+
+Runtime/19 recognizes a structurally valid outfit proposal before successful
+verification as an unfinished operation, not a final answer. For unified
+optional design only, and only when the required capability was actually
+offered, there is one bounded execution continuation per Run. Before
+activation the model must reconsider the original request with the same
+allowed capabilities; setup remains optional, and a genuine general/partial
+answer or clarification may finish without a write. After activation,
+the next required weather or validation tool is selected by the existing
+scheduler, subject to its original scope and rejection rules. No automatic
+approval of a proposed position list, extra authority, fresh Ask, or
+budget expansion. The policy requires sufficient remaining rounds and
+estimated token headroom; actual usage and timeout still bind. Repeated
+premature outfit finals fail closed, as do unavailable required weather
+or exhausted resources. General replies do not trigger a continuation.
+
+The existing private provider ledger records a categorical continuation
+stage plus offered tool names, never the rejected prose or proposal. Recovery
+recognizes that checkpoint before a true terminal response, rebuilds from
+the pinned original request and actual tool receipts, and permits at most
+one corrective dispatch; no additional persistence table or wire contract
+change. The native Responses codec continues the same stored chain.
+Existing Runtime/18 receipts and execution behavior remain unchanged.
+Unit regressions cover skipped setup, skipped verification/weather,
+interrupted checkpoint recovery, no second correction, budget/round limits,
+normal chat, read-only tools and native Responses continuation. Full CI
+and isolated real-provider acceptance remain release gates. This does
+not repair every possible semantic error or authorize changes inferred
+solely from an ambiguous user message.

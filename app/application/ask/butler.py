@@ -52,7 +52,7 @@ from app.application.ports.llm_context import (
     RANKED_OUTFIT_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
-    STYLE_EVIDENCE_POLICY_VERSION,
+    STYLE_EVIDENCE_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
@@ -514,7 +514,7 @@ class AskButler:
         )
         self.quality_execution = policy is not None and policy.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS
         self.narrative_execution = policy is not None and policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS
-        self.style_evidence = policy is not None and policy.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+        self.style_evidence = policy is not None and policy.policy_version in STYLE_EVIDENCE_POLICY_VERSIONS
         self.ranked_preflight = policy is not None and policy.policy_version in RANKED_OUTFIT_POLICY_VERSIONS
         self.soft_casual = self.ranked_preflight and optional_design
         self.weather_required = (
