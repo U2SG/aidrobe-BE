@@ -10,10 +10,12 @@ from app.application.ask.task_plan import (
     explicit_no_design_mutation,
     explicit_outerwear_edit,
     is_outerwear_removal_plan,
+    planned_layer_removal,
 )
 from app.application.ports.llm_context import (
     DESIGNER_SCHEDULER_POLICY_VERSION,
     QUALITY_EXECUTION_POLICY_VERSION,
+    STYLE_EVIDENCE_POLICY_VERSION,
     AskExecutionPolicy,
 )
 
@@ -919,3 +921,39 @@ def test_optional_layer_removal_requires_no_replacement_and_keeps_core(outfit) -
 ])
 def test_optional_layer_edit_does_not_authorize_hypothetical_or_negative_addition(question) -> None:
     assert explicit_outerwear_edit(question) is None
+
+@pytest.mark.parametrize("operation", ["add", "remove"])
+def test_combined_edit_composes_independent_clauses_and_preserves_core(outfit, operation):
+    current, categories = outfit
+    top, bottom, shoes = current
+    outer = uuid4()
+    categories[outer] = "outerwear"
+    if operation == "add":
+        question = "把鞋换成白鞋，再加一件棕色棉质外套，上衣和裤子保持不变。"
+        expected_changed = {str(shoes)}
+        expected_required = {"shoes", "outerwear"}
+    else:
+        current = [*current, outer]
+        question = "去掉外套，把鞋换成白鞋，上衣和裤子保持不变。"
+        expected_changed = {str(shoes), str(outer)}
+        expected_required = {"shoes"}
+    plan = _plan(question, current, categories, selected=[shoes], policy_version=STYLE_EVIDENCE_POLICY_VERSION)
+    assert plan.mode == "local_adjustment"
+    assert set(plan.target_slots) == {"shoes", "outerwear"}
+    assert set(plan.required_target_slots) == expected_required
+    assert set(plan.change_item_ids) == expected_changed
+    assert set(plan.preserved_item_ids) == {str(top), str(bottom)}
+    assert planned_layer_removal(plan) is (operation == "remove")
+    with pytest.raises(ValueError):
+        _plan(question, current, categories, selected=[top], policy_version=STYLE_EVIDENCE_POLICY_VERSION)
+    with pytest.raises(ValueError, match="locked"):
+        _plan(question, current, categories, locked=[shoes], policy_version=STYLE_EVIDENCE_POLICY_VERSION)
+    with pytest.raises(ValueError):
+        _plan(question, current, categories, policy_version=QUALITY_EXECUTION_POLICY_VERSION)
+
+
+def test_combined_edit_rejects_contradictory_preservation(outfit):
+    current, categories = outfit
+    with pytest.raises(ValueError):
+        _plan("换鞋，鞋子保持不变，再加一件外套。", current, categories,
+              policy_version=STYLE_EVIDENCE_POLICY_VERSION)

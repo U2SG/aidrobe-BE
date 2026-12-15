@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.application.ports.llm_context import (
     QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
+    STYLE_EVIDENCE_POLICY_VERSION,
     AskExecutionPolicy,
 )
 
@@ -499,6 +500,50 @@ def is_outerwear_removal_plan(plan: DesignerTaskPlan) -> bool:
     )
 
 
+def planned_layer_removal(plan: DesignerTaskPlan) -> bool:
+    """Derive the optional-layer operation from the pinned scope, not provider prose."""
+    if is_outerwear_removal_plan(plan):
+        return True
+    return (
+        plan.budget is not None and plan.budget.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+        and plan.mode == "local_adjustment" and "outerwear" in plan.target_slots
+        and "outerwear" not in plan.required_target_slots
+        and not plan.minimum_replacement_count
+        and not plan.flexible_item_ids
+        and any(plan.source_item_categories[item] == "outerwear" for item in plan.change_item_ids)
+    )
+
+
+def _composable_layer_edit(question: str) -> tuple[Literal["add", "remove"], set[Slot]] | None:
+    """Compose independently authorized clauses without granting model-selected scope.
+
+    Reuse the existing action and preservation grammar. A second independently
+    expressed change must be supported by its own clause; neither a quoted
+    example nor an ambiguous sentence grants new edit authority.
+    """
+    layer = explicit_outerwear_edit(question)
+    if layer is None or _FULL_REDESIGN.search(question):
+        return None
+    replacements: set[Slot] = set()
+    layer_count = 0
+    for raw_clause in _CLAUSE_BOUNDARY.split(question):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        if explicit_outerwear_edit(clause) is not None:
+            if _requested_slots(clause, clause_scoped=True) - {"outerwear"}:
+                return None
+            layer_count += 1
+            continue
+        slots = _requested_slots(clause, clause_scoped=True)
+        if "outerwear" in slots or (_ADDITIVE_VERBS.search(clause) and slots):
+            return None
+        replacements.update(slots)
+    if layer_count != 1 or not replacements or "dress" in replacements:
+        return None
+    return layer, replacements
+
+
 def _policy_budget(policy: AskExecutionPolicy | None) -> DesignerPlanBudget | None:
     if policy is None:
         return None
@@ -566,10 +611,17 @@ def build_designer_task_plan(
         if budget is not None and budget.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS and current
         else None
     )
+    composite = (
+        _composable_layer_edit(question)
+        if layer_edit and budget is not None and budget.policy_version == STYLE_EVIDENCE_POLICY_VERSION
+        else None
+    )
     if layer_edit and not explicit_full:
-        if requested - {"outerwear"}:
+        if requested - {"outerwear"} and composite is None:
             raise ValueError("a layer edit cannot implicitly change other outfit slots")
         requested.add("outerwear")
+        if composite is not None:
+            requested.update(composite[1])
     preserved_categories = _preserved_slots(question, clause_scoped=clause_scoped)
     broad_style_intent = bool(_BROAD_STYLE_INTENT.search(question)) or (
         bool(_NEXT_OUTFIT_INTENT.search(question))
@@ -639,6 +691,33 @@ def build_designer_task_plan(
         targets = set(_SLOT_ORDER) - preserved_categories - blocked_locked_categories
         changed = set()
         required_targets = set(requested)
+    elif composite is not None:
+        operation, replacements = composite
+        mode = "local_adjustment"
+        # The existing dress/separates transition is handled by the original
+        # path; do not silently reinterpret it as an optional layer edit.
+        if not replacements.issubset(current_categories):
+            raise ValueError("each replacement must identify a current outfit slot")
+        if "outerwear" in locked_categories or replacements & locked_categories:
+            raise ValueError("a requested slot contains a locked item")
+        if excluded_categories - (replacements | {"outerwear"}):
+            raise ValueError("the combined edit cannot exclude another current slot")
+        changed = {item for item in current if item_categories[item] in replacements}
+        targets = set(replacements)
+        required_targets = set(replacements)
+        if operation == "add":
+            if "outerwear" in current_categories:
+                raise ValueError("an additive refinement cannot duplicate an occupied layer")
+            targets.add("outerwear")
+            required_targets.add("outerwear")
+        else:
+            removed = {item for item in current if item_categories[item] == "outerwear"}
+            if removed:
+                changed.update(removed)
+                targets.add("outerwear")
+            implicit_replacement_slots.add("outerwear")
+        if selected - changed:
+            raise ValueError("the model selected a slot the user did not ask to change")
     elif layer_edit:
         # A single optional layer may be added or removed without redesigning
         # the three core pieces. Explicit exclusions/locks still bind.

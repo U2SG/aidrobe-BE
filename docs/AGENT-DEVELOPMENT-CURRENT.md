@@ -298,3 +298,34 @@ CI coverage: marker diagnostics, bilingual contract, normal no-extra-round
 response, failed/altered/malformed/tool-calling repair, recovery with an
 alternative selection, and prior Runtime/16 regressions. Fresh real
 acceptance required; preserve self-use deployment until release gates pass.
+
+## Runtime/18 — compose scoped edits and supply verified styling evidence
+
+Runtime/17 d6bb432 passed all 12 CI checks. Real isolated acceptance completed
+five conversational tasks: four outfits, all exact requested IDs on the three
+specified edits; an open-ended look and a non-mutating chat. Three of four
+outfits used provider narration, one retained the factual fallback.
+Repeated labels, overconfident fit/body claims and unselected garment advice
+were still visible. Open-ended design required six calls and 28.94s.
+
+Runtime/18 composes independently authorized replacement clauses with one
+optional outerwear addition or removal. It retains the pinned source IDs,
+locked and preserved slots, explicit exclusions, required replacement slots,
+and existing commit/replay checks. The model still chooses the actual garment
+set. This extends clear compound requests, not arbitrary ambiguous semantic
+planning. Old policies retain the original parser and receipts.
+
+The provider-facing checked receipt now includes the recorded palette,
+materials, known fit intent/status, canonical style tags, formality, and
+rendered garment labels for the exact selected set. Unknown attributes remain
+null/empty, not inferred; garment construction, actual comfort and body
+proportions are not established. Alternative evidence stays associated with
+its own verified set. The model makes its own aesthetic judgment, not a fixed
+beauty score. Narration repair detects adjacent duplicate garment labels and
+attributes using the actual checked names. This is a bounded formatting and
+grounding check, not semantic proof of all prose. The factual fallback now
+describes a verified removal accurately even if no new garment was added.
+No migration, public wire-contract change, additional tool authority or budget
+reduction. Add unit and durable regressions for combined edits, contradictory
+preservation, unknown evidence, duplicate labels, and removal narration.
+Latest CI and isolated real-provider acceptance remain the release gates.

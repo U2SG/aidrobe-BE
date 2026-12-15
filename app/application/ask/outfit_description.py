@@ -12,7 +12,8 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from app.common.enums import FitScene
+from app.common.enums import FitIntent, FitScene, FitStatus
+from app.common.style_tags import normalize_style_tags
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
 # Broad performance-related terms determine whether to disclose limitations,
@@ -66,6 +67,49 @@ def _piece(item: WardrobeItem, *, english: bool) -> str:
     # Never render arbitrary titles, raw model strings or unknown material
     # aliases as if these were verified textile specifications.
     return (" " if english else "").join(part for part in parts if part)
+
+
+def verified_style_evidence(
+    items_by_position: Mapping[int, WardrobeItem], *, locale: str,
+) -> dict[str, Any]:
+    """Recorded design evidence, not an aesthetic score or a body assessment."""
+    english = locale == "en"
+    pieces: list[dict[str, Any]] = []
+    palette: dict[str, list[int]] = {}
+    known_materials: dict[str, list[int]] = {}
+    known_styles = {"minimal", "classic", "formal", "professional", "casual", "sporty", "street",
+                    "elegant", "vintage", "soft", "tailored", "layered"}
+    for position, item in sorted(items_by_position.items()):
+        color = item.color_main.casefold() if isinstance(item.color_main, str) else ""
+        material = item.material.casefold() if isinstance(item.material, str) else ""
+        fit = item.fit_intent
+        status = item.fit_status
+        tags = sorted(set(normalize_style_tags(item.style_tags)) & known_styles)
+        if color == "grey":
+            color = "gray"
+        if color in _COLORS:
+            palette.setdefault(color, []).append(position)
+        if material in _MATERIALS:
+            known_materials.setdefault(material, []).append(position)
+        pieces.append({
+            "position": position, "name": _piece(item, english=english),
+            "slot": _label(item.category, _SLOTS, int(english)) or ("garment" if english else "单品"),
+            "primary_color": color if color in _COLORS else None,
+            "material": material if material in _MATERIALS else None,
+            "fit_intent": fit if fit in {value.value for value in FitIntent} else None,
+            "fit_status": status if status in {value.value for value in FitStatus} - {"unknown"} else None,
+            "recorded_styles": tags,
+            "formality": item.formality_score
+            if type(item.formality_score) is int and 0 <= item.formality_score <= 100 else None,
+        })
+    return {
+        "pieces": pieces, "palette": palette, "recorded_materials": known_materials,
+        "limits": (
+            "Null/empty means unrecorded. Fit intent is not proof of actual fit. "
+            "Body proportions, garment construction, thickness and physical comfort are not established. "
+            "The supplied selection does not establish what else the user owns."
+        ),
+    }
 
 
 def describe_climate_outfit(
@@ -172,6 +216,7 @@ def describe_verified_outfit(
     items: Sequence[WardrobeItem], *, locale: str, previous_item_ids: set[UUID],
     previous_categories: Mapping[str, str], comparison: Mapping[str, Any] | None,
     preferences: Mapping[str, list[dict[str, Any]]], target_date: date | None = None,
+    describe_removal: bool = False,
 ) -> str:
     """Natural, grounded wording for a verified ordinary outfit.
 
@@ -215,6 +260,18 @@ def describe_verified_outfit(
             f"I'd use {new} and keep {old} from the previous look."
             if english else f"这次选{new}，保留之前的{old}。"
         )
+    elif describe_removal and kept and removed and not added:
+        slots = [
+            _label(slot, _SLOTS, int(english))
+            for slot in sorted({previous_categories.get(str(item_id), "") for item_id in removed})
+        ]
+        removed_names = ", ".join(slot for slot in slots if slot) if english else "、".join(
+            slot for slot in slots if slot
+        )
+        result = (
+            f"I'd remove the {removed_names} and keep {labels}."
+            if english else f"去掉{removed_names}，保留原来的{labels}。"
+        ) if removed_names else (f"I'd keep {labels}." if english else f"保留{labels}。")
     elif kept and not added and not removed:
         result = f"I'd keep this look: {labels}." if english else f"这套我会保留：{labels}。"
     else:
@@ -266,7 +323,9 @@ _PERFORMANCE_CLAIM = re.compile(
 )
 
 
-def verified_narration_issue(text: object, positions: set[int]) -> str | None:
+def verified_narration_issue(
+    text: object, positions: set[int], *, style_evidence: Mapping[str, Any] | None = None,
+) -> str | None:
     """Mechanical reference/claim check, not a semantic assessment of prose."""
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
         return "invalid_length"
@@ -275,6 +334,28 @@ def verified_narration_issue(text: object, positions: set[int]) -> str | None:
         return "missing_garment_markers"
     if any(int(match.group(1)) not in positions for match in matches):
         return "unknown_garment_marker"
+    if style_evidence is not None:
+        raw_pieces = style_evidence.get("pieces")
+        labels = {
+            piece["position"]: piece["name"] for piece in (raw_pieces if isinstance(raw_pieces, list) else [])
+            if isinstance(piece, dict) and type(piece.get("position")) is int and isinstance(piece.get("name"), str)
+        }
+        for match in matches:
+            label = labels.get(int(match.group(1)), "")
+            if not label:
+                continue
+            left = text[max(0, match.start() - 40):match.start()].rstrip().casefold()
+            right = text[match.end():match.end() + 40].lstrip().casefold()
+            # Check only direct duplicated labels/attributes at a marker
+            # boundary. Do not ban ordinary colour discussion elsewhere.
+            prefixes = {label.casefold()}
+            for zh, en in (*_COLORS.values(), *_MATERIALS.values()):
+                prefixes.update(value.casefold() for value in (zh, en) if label.casefold().startswith(value.casefold()))
+            if any(
+                left.endswith(prefix) or right.startswith(prefix) or right.startswith("的" + prefix)
+                for prefix in prefixes if prefix
+            ):
+                return "duplicated_garment_label"
     prose = _ITEM_REFERENCE.sub("", text)
     if "[[" in prose or "]]" in prose:
         return "malformed_garment_marker"
@@ -284,14 +365,18 @@ def verified_narration_issue(text: object, positions: set[int]) -> str | None:
 
 
 def render_verified_narration(
-    text: object, items_by_position: Mapping[int, WardrobeItem], *, locale: str,
+    text: object, items_by_position: Mapping[int, WardrobeItem], *, locale: str, style_aware: bool = False,
 ) -> str | None:
     """Render only authorized reference markers; retain the existing safe fallback.
 
     This is not semantic verification of arbitrary prose. Unknown or malformed
     markers and recognizable unsupported performance claims fail closed.
     """
-    if verified_narration_issue(text, set(items_by_position)) is not None or not isinstance(text, str):
+    evidence = verified_style_evidence(items_by_position, locale=locale) if style_aware else None
+    if (
+        verified_narration_issue(text, set(items_by_position), style_evidence=evidence) is not None
+        or not isinstance(text, str)
+    ):
         return None
     return _ITEM_REFERENCE.sub(
         lambda match: _piece(items_by_position[int(match.group(1))], english=locale == "en"),

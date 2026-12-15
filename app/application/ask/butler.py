@@ -27,13 +27,14 @@ from app.application.ask.outfit_description import (
     describe_climate_outfit,
     describe_verified_outfit,
     render_verified_narration,
+    verified_style_evidence,
 )
 from app.application.ask.task_plan import (
     DesignerPlanBudget,
     DesignerTaskPlan,
     build_designer_task_plan,
     explicit_outerwear_edit,
-    is_outerwear_removal_plan,
+    planned_layer_removal,
 )
 from app.application.ask.tools import AskTool, ToolRegistry
 from app.application.durable.ask_process import EVIDENCE_ACTIVITY, PLAN_ACTIVITY, public_plan_content
@@ -46,11 +47,12 @@ from app.application.ports.llm_context import (
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_OUTFIT_POLICY_VERSIONS,
-    NARRATIVE_EXECUTION_POLICY_VERSION,
+    NARRATIVE_EXECUTION_POLICY_VERSIONS,
     QUALITY_EXECUTION_POLICY_VERSIONS,
     RANKED_OUTFIT_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
+    STYLE_EVIDENCE_POLICY_VERSION,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ToolReplayUnsafe,
     current_ask_execution_policy,
@@ -511,7 +513,8 @@ class AskButler:
             compact and policy is not None and policy.policy_version in GROUNDED_OUTFIT_POLICY_VERSIONS
         )
         self.quality_execution = policy is not None and policy.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS
-        self.narrative_execution = policy is not None and policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
+        self.narrative_execution = policy is not None and policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS
+        self.style_evidence = policy is not None and policy.policy_version == STYLE_EVIDENCE_POLICY_VERSION
         self.ranked_preflight = policy is not None and policy.policy_version in RANKED_OUTFIT_POLICY_VERSIONS
         self.soft_casual = self.ranked_preflight and optional_design
         self.weather_required = (
@@ -894,7 +897,18 @@ class AskButler:
                     "The server will describe the selected garments and real changes using recorded facts. "
                     "Do not invent performance claims or add other garments. General replies stay conversational."
                 )
-        if self.narrative_execution and self.optional_design:
+        if self.style_evidence and self.optional_design:
+            details += (
+                " Make a deliberate style choice based on purpose, palette, recorded fit intent, "
+                "materials and style tags. "
+                "Explain the visual relationship or trade-off that matters, not the list of items. "
+                "One or two useful observations are often enough; expand only when the request benefits. "
+                "Use garment names sparingly and don't repeat attributes adjacent to a name marker. "
+                "Unknown fit, cut, closure, body shape and comfort remain unknown; if a styling technique depends on "
+                "them, make it conditional. Do not claim the user lacks or owns other pieces from a sample. "
+                "For mixed edits, use the independently authorized scope in the returned task plan."
+            )
+        elif self.narrative_execution and self.optional_design:
             details += (
                 " The garment marker is the name, not a suffix: write [[item:2]], not 'white [[item:2]]'. "
                 "Give your own styling judgment connected to this person's purpose: why the colors or style "
@@ -1112,7 +1126,7 @@ class AskButler:
                 "verification_required": plan.verification_required,
             },
         }
-        if self.quality_execution and is_outerwear_removal_plan(plan):
+        if self.quality_execution and planned_layer_removal(plan):
             result["task_plan"]["remove_without_replacement"] = ["outerwear"]
         if self.weather_required:
             result["weather_required"] = True
@@ -1476,7 +1490,7 @@ class AskButler:
         if selected_ids & {uuid.UUID(item_id) for item_id in plan.change_item_ids}:
             return "replace the pieces marked for change"
         target_slots = set(plan.target_slots)
-        if is_outerwear_removal_plan(plan) and any(item.category == "outerwear" for item in items):
+        if planned_layer_removal(plan) and any(item.category == "outerwear" for item in items):
             return "remove the outerwear without a replacement"
         if any(item.id not in required_ids and item.category not in target_slots for item in items):
             return "only planned wardrobe slots may change"
@@ -1699,6 +1713,10 @@ class AskButler:
             # This private receipt opts into prose-only repair after a valid
             # checked selection. Climate descriptions keep their existing path.
             result["narration_contract"] = "verified_names_v1"
+            if self.style_evidence:
+                result["style_evidence"] = verified_style_evidence(
+                    dict(zip(positions, items, strict=True)), locale=self.lang,
+                )
         if args.alternative_positions is not None:
             other_positions = _positions(args.alternative_positions, len(self.item_ids), limit=8)
             if other_positions is None or frozenset(other_positions) == key:
@@ -1706,14 +1724,20 @@ class AskButler:
             else:
                 try:
                     async with asyncio.timeout(2):
-                        _, other, other_issues = await self._validate_candidate(other_positions, args, day, weather)
+                        other_items, other, other_issues = await self._validate_candidate(
+                            other_positions, args, day, weather,
+                        )
                 except (TimeoutError, SQLAlchemyError):
                     self._checked.pop(frozenset(other_positions), None)
-                    other, other_issues = None, {"error": "alternative verification unavailable"}
+                    other_items, other, other_issues = None, None, {"error": "alternative verification unavailable"}
                 result["alternative"] = (
                     {"valid": True, "positions": other_positions} if other is not None
                     else {"valid": False, **other_issues}
                 )
+                if self.style_evidence and "style_evidence" in result and other_items is not None:
+                    result["alternative"]["style_evidence"] = verified_style_evidence(
+                        dict(zip(other_positions, other_items, strict=True)), locale=self.lang,
+                    )
         for alternative_positions, alternative in self._comparable_candidates(key, approval):
             comparison = compare_outfit_evidence(
                 approval.evidence, alternative.evidence, stage="candidate_comparison",
@@ -1810,11 +1834,12 @@ class AskButler:
                 items, locale=self.lang, previous_item_ids=self.current_outfit_ids,
                 previous_categories=self.task_plan.source_item_categories,
                 comparison=self.selected_comparison, preferences=self.effective_preferences,
-                target_date=self.authoritative_date,
+                target_date=self.authoritative_date, describe_removal=self.style_evidence,
             )
         return items
 
     def render_verified_narration(self, text: object, items: list[WardrobeItem]) -> str | None:
         return render_verified_narration(
             text, {self._known_positions[item.id]: item for item in items}, locale=self.lang,
+            style_aware=self.style_evidence,
         )

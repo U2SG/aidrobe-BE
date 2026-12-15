@@ -8,6 +8,7 @@ from app.application.ask.outfit_description import (
     describe_verified_outfit,
     render_verified_narration,
     verified_narration_issue,
+    verified_style_evidence,
 )
 from app.common.enums import FitScene
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -141,3 +142,45 @@ def test_narration_issue_distinguishes_format_from_grounded_reference_errors():
     assert verified_narration_issue("[[item:1]]配[[item:bad]]。", {1, 2, 3}) == "malformed_garment_marker"
     assert verified_narration_issue("[[item:1]]保证舒服。", {1, 2, 3}) == "unsupported_climate_or_performance_wording"
     assert verified_narration_issue("让[[item:1]]做主角，和[[item:2]]形成深浅对比。", {1, 2, 3}) is None
+
+def test_style_evidence_contains_known_attributes_without_guessing():
+    top = piece("top", "green", "linen", 45)
+    top.fit_intent = "relaxed"
+    top.fit_status = "unknown"
+    top.style_tags = ["minimal", "untrusted free text"]
+    bottom = piece("bottom", "beige", "cotton", 40)
+    evidence = verified_style_evidence({1: top, 3: bottom}, locale="zh")
+    assert evidence["palette"] == {"green": [1], "beige": [3]}
+    assert evidence["recorded_materials"] == {"linen": [1], "cotton": [3]}
+    assert evidence["pieces"][0]["name"] == "绿色亚麻上衣"
+    assert evidence["pieces"][0]["fit_intent"] == "relaxed"
+    assert evidence["pieces"][0]["fit_status"] is None
+    assert evidence["pieces"][0]["recorded_styles"] == ["minimal"]
+    assert evidence["pieces"][1]["fit_intent"] is None
+    assert "Body proportions" in evidence["limits"]
+
+
+def test_style_aware_narration_repairs_duplicate_names_without_disallowing_color_analysis():
+    items = {1: piece("top", "green", "linen"), 2: piece("bottom", "beige", "cotton")}
+    duplicate = "[[item:1]] 的绿色亚麻与米色很协调。"
+    assert verified_narration_issue(duplicate, {1, 2}) is None
+    evidence = verified_style_evidence(items, locale="zh")
+    assert verified_narration_issue(duplicate, {1, 2}, style_evidence=evidence) == "duplicated_garment_label"
+    assert render_verified_narration(duplicate, items, locale="zh", style_aware=True) is None
+    good = "让[[item:1]]做主角，下半身用米色承接。"
+    assert render_verified_narration(good, items, locale="zh", style_aware=True) == (
+        "让绿色亚麻上衣做主角，下半身用米色承接。"
+    )
+
+
+def test_style_aware_fallback_describes_actual_removal():
+    items = [piece("top", "white", "cotton"), piece("bottom", "black", "wool"),
+             piece("shoes", "black", "leather")]
+    coat = piece("outerwear", "navy", "wool")
+    previous = [*items, coat]
+    result = describe_verified_outfit(
+        items, locale="zh", previous_item_ids={item.id for item in previous},
+        previous_categories={str(item.id): item.category for item in previous},
+        comparison=None, preferences={}, describe_removal=True,
+    )
+    assert "去掉外套" in result and "保留原来的" in result

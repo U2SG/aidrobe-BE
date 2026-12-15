@@ -22,7 +22,7 @@ from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
-    NARRATIVE_EXECUTION_POLICY_VERSION,
+    NARRATIVE_EXECUTION_POLICY_VERSIONS,
     QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
@@ -210,6 +210,28 @@ def _narration_positions(raw: object, trace: Sequence[ToolTrace]) -> list[int] |
             and sorted(values) == sorted(raw) for values in sets
         ):
             return list(raw)
+    return None
+
+
+def _narration_style_evidence(positions: list[int], trace: Sequence[ToolTrace]) -> dict[str, Any] | None:
+    """Find style evidence for this exact checked set, never a different alternative."""
+    for entry in reversed(trace):
+        if entry.tool == "update_design_brief" and entry.status == "success":
+            break
+        if entry.tool != "validate_outfit" or entry.result.get("valid") is not True:
+            continue
+        alternative = entry.result.get("alternative")
+        candidates = [entry.result]
+        if isinstance(alternative, dict) and alternative.get("valid") is True:
+            candidates.append(alternative)
+        for candidate in candidates:
+            values = candidate.get("positions")
+            evidence = candidate.get("style_evidence")
+            if (
+                isinstance(values, list) and all(type(pos) is int for pos in values)
+                and sorted(values) == sorted(positions) and isinstance(evidence, dict)
+            ):
+                return evidence
     return None
 
 
@@ -432,7 +454,7 @@ async def run_ask_tool_loop(
         execution_policy is not None and execution_policy.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS
     )
     narrative_execution = (
-        execution_policy is not None and execution_policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
+        execution_policy is not None and execution_policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS
     )
     scheduled_design = (
         execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
@@ -1128,7 +1150,10 @@ async def run_ask_tool_loop(
                             and set(candidate["referenced_items"]) == set(narration_selection)
                         )
                         issue = (
-                            verified_narration_issue(candidate.get("answer"), set(narration_selection))
+                            verified_narration_issue(
+                                candidate.get("answer"), set(narration_selection),
+                                style_evidence=_narration_style_evidence(narration_selection, trace),
+                            )
                             if same_selection else "preserve the verified selection"
                         )
                         if issue is None:

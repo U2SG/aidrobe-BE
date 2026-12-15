@@ -11,7 +11,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import NARRATIVE_EXECUTION_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import STYLE_EVIDENCE_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -29,6 +29,9 @@ TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣�
 EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
 ADD = "在刚才那套上加一件棕色棉质外套，其他都不动。"
 REMOVE = "外套不用了，原来的上衣、裤子和鞋子保持不变。"
+MIX_ADD = "把鞋换成白鞋，再加一件棕色棉质外套，上衣和裤子保持不变。"
+MIX_REMOVE = "去掉外套，把鞋换成黑鞋，上衣和裤子保持不变。"
+DESIGN_TURNS = (DESIGN, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE)
 
 
 async def test_single_thread_switches_capabilities_without_changing_prior_design(postgres_url, monkeypatch):
@@ -56,7 +59,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
+            assert policy is not None and policy.policy_version == STYLE_EVIDENCE_POLICY_VERSION
             names = {tool.name for tool in tools}
             if question in (CHAT, PREFERENCE):
                 assert not names
@@ -76,8 +79,10 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 if question == DESIGN:
                     assert "change_positions" not in properties and "redesign_all" not in properties
                 else:
-                    assert question in (EDIT, ADD, REMOVE)
-                    assert len(properties["change_positions"]["items"]["enum"]) == (4 if question == REMOVE else 3)
+                    assert question in DESIGN_TURNS
+                    assert len(properties["change_positions"]["items"]["enum"]) == (
+                        4 if question in (REMOVE, MIX_REMOVE) else 3
+                    )
                 assert "optional context, NOT a mode" in system_prompt
             if question == CHAT:
                 return answer("今天辛苦了，衣服的事先放一放。")
@@ -93,7 +98,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 positions = [item["position"] for item in result.content["items"]]
                 assert len(positions) == 1
                 return answer("有一件灰色上衣。", "item_advice", positions)
-            assert question in (DESIGN, EDIT, ADD, REMOVE), question
+            assert question in DESIGN_TURNS, question
             found = await execute("search_wardrobe", {})
             positions = {(i["category"], i["color_main"]): i["position"] for i in found.content["items"]}
             if question == DESIGN:
@@ -129,8 +134,44 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     "positions": [*primary, positions["outerwear", "navy"]],
                 })
                 assert denied.content["valid"] is False
+            if question in (MIX_ADD, MIX_REMOVE):
+                assert set(setup.content["task_plan"]["target_slots"]) == {"outerwear", "shoes"}
+                assert set(setup.content["task_plan"]["required_target_slots"]) == (
+                    {"outerwear", "shoes"} if question == MIX_ADD else {"shoes"}
+                )
+                if question == MIX_ADD:
+                    primary = [*primary[:2], positions["shoes", "white"], positions["outerwear", "brown"]]
+                    denied = await execute("validate_outfit", {"positions": primary[:-1]})
+                    assert denied.content["valid"] is False
+                    denied = await execute("validate_outfit", {
+                        "positions": [*primary[:2], positions["shoes", "black"], primary[-1]],
+                    })
+                    assert denied.content["valid"] is False
+                else:
+                    assert setup.content["task_plan"]["remove_without_replacement"] == ["outerwear"]
+                    denied = await execute("validate_outfit", {
+                        "positions": [*primary, positions["outerwear", "navy"]],
+                    })
+                    assert denied.content["valid"] is False
+                denied = await execute("validate_outfit", {
+                    "positions": [positions["top", "white"], *primary[1:]],
+                })
+                assert denied.content["valid"] is False
             checked = await execute("validate_outfit", {"positions": primary})
             assert checked.content["valid"] is True
+            facts = checked.content["style_evidence"]
+            assert {piece["position"] for piece in facts["pieces"]} == set(primary)
+            assert all(piece["fit_intent"] is None and piece["fit_status"] is None for piece in facts["pieces"])
+            if question == MIX_ADD:
+                return answer(
+                    f"换成[[item:{primary[2]}]]，再加上[[item:{primary[3]}]]，原来的上衣和裤子照旧。",
+                    "outfit", primary,
+                )
+            if question == MIX_REMOVE:
+                return answer(
+                    f"去掉外套，换成[[item:{primary[2]}]]，上衣和裤子保留。",
+                    "outfit", primary,
+                )
             if question == ADD:
                 assert checked.content["actual_changes"]["added_positions"] == [positions["outerwear", "brown"]]
                 assert not checked.content["actual_changes"]["removed_positions"]
@@ -160,7 +201,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             for slot, color in (
                 ("top", "white"), ("top", "blue"), ("top", "gray"),
                 ("bottom", "black"), ("shoes", "black"), ("outerwear", "navy"), ("outerwear", "gray"),
-                ("outerwear", "brown"),
+                ("outerwear", "brown"), ("shoes", "white"),
             ):
                 ident = uuid4()
                 ids[slot, color] = str(ident)
@@ -187,7 +228,9 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         revision = 0
         first_state = None
         saved_trip = None
-        for question in (DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT, ADD, REMOVE):
+        for question in (
+            DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE,
+        ):
             run = str(uuid4())
             async with factory.begin() as db:
                 await admit(db, owner, thread, {
@@ -204,7 +247,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
             assert await env.run(runtime.decide, ref) == "committed"
             assert await env.run(runtime.narrate, ref) == "committed"
             assert await env.run(runtime.settle, ref, "committed") == "completed"
-            revision += int(question in (DESIGN, EDIT, ADD, REMOVE))
+            revision += int(question in DESIGN_TURNS)
             async with runtime.transaction(ref) as db:
                 actual = (await db.execute(text("""
                     SELECT styling_revision,design_constraints FROM ask_conversations WHERE id=:conv
@@ -224,7 +267,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     assert saved["context"]["narration_source"] == "verified_fallback"
                     assert set(saved["item_refs"]) == {ids["top", "white"], ids["bottom", "black"],
                                                         ids["shoes", "black"]}
-                elif question not in (EDIT, ADD, REMOVE):
+                elif question not in DESIGN_TURNS:
                     assert (
                         actual["design_constraints"], state["last_outfit"], state["active_constraints"],
                     ) == first_state
@@ -269,13 +312,14 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                             "这次就换成蓝色羊毛上衣吧，正好也是你喜欢的颜色。"
                             "原来的下装和鞋子不动，整体还是之前的感觉。"
                         )
-                    elif question == ADD:
+                    elif question in (ADD, MIX_ADD):
                         assert "棕色棉质外套" in saved["answer"]
                     else:
                         assert "去掉外套" in saved["answer"]
                     assert "不会太闷" not in saved["answer"] and "红色腰带" not in saved["answer"]
-                    expected = {ids["top", "blue"], ids["bottom", "black"], ids["shoes", "black"]}
-                    if question == ADD:
+                    shoe_color = "white" if question == MIX_ADD else "black"
+                    expected = {ids["top", "blue"], ids["bottom", "black"], ids["shoes", shoe_color]}
+                    if question in (ADD, MIX_ADD):
                         expected.add(ids["outerwear", "brown"])
                     assert set(saved["item_refs"]) == expected
                     assert (await db.execute(text("""
@@ -284,6 +328,6 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 assert await db.scalar(text("""
                     SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
                 """), {"conv": conv}) == revision
-        assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT, ADD, REMOVE]
+        assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE]
     finally:
         await engine.dispose()

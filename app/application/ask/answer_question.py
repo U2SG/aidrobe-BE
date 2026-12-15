@@ -104,7 +104,7 @@ from app.application.ports.llm_context import (
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_LOOKUP_POLICY_VERSIONS,
-    NARRATIVE_EXECUTION_POLICY_VERSION,
+    NARRATIVE_EXECUTION_POLICY_VERSIONS,
     QUALITY_EXECUTION_POLICY_VERSIONS,
     RANKED_OUTFIT_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
@@ -1899,7 +1899,7 @@ async def answer_question(
         efficient=efficient,
         conversation_only=conversation_only,
         verified_narration=(
-            optional_design and policy is not None and policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
+            optional_design and policy is not None and policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS
         ),
     )
     system_prompt += purchase_context.prompt()
@@ -2197,11 +2197,11 @@ async def answer_question(
                         natural_reply = butler.render_verified_narration(data.get("answer"), referenced_items)
                         if natural_reply is not None:
                             answer_text = natural_reply
-                        if policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION:
+                        if policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS:
                             narration_source = (
                                 "provider_narration" if natural_reply is not None else "verified_fallback"
                             )
-                    elif policy is not None and policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION:
+                    elif policy is not None and policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS:
                         narration_source = (
                             "climate_description" if butler.selected_climate_description else "verified_fallback"
                         )
