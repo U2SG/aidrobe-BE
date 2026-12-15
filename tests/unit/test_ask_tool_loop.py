@@ -16,6 +16,7 @@ from app.application.ports.llm_context import (
     DESIGNER_CANDIDATE_POLICY_VERSION,
     DESIGNER_CONTEXT_POLICY_VERSION,
     DESIGNER_SCHEDULER_POLICY_VERSION,
+    NARRATIVE_EXECUTION_POLICY_VERSION,
     QUALITY_EXECUTION_POLICY_VERSION,
     UNIFIED_ASK_POLICY_VERSION,
     AskExecutionPolicy,
@@ -1478,3 +1479,131 @@ async def test_quality_execution_reserves_a_final_round_when_more_tools_would_co
         )
     assert answer.failure_reason is None and answer.text == final
     assert len(seen) == 2 and not _offered_names(seen[-1])
+
+@pytest.mark.parametrize("repair_result", ["valid", "changed_selection", "malformed", "new_tool"])
+async def test_narration_repair_changes_only_prose_and_preserves_the_checked_selection(monkeypatch, repair_result):
+    seen: list[dict[str, Any]] = []
+    original = {
+        "answer": "绿色上衣配米色下装，保证舒服。",
+        "reply_kind": "outfit", "referenced_items": [1, 2, 3],
+        "stated_preferences": [],
+    }
+    repair = {
+        "answer": "让[[item:1]]成为主角，和[[item:2]]形成柔和的配色。",
+        "reply_kind": "outfit", "referenced_items": [1, 2, 3],
+        "stated_preferences": [{"type": "color", "value": "red", "polarity": "positive"}],
+    }
+    if repair_result == "changed_selection":
+        repair["referenced_items"] = [1, 2, 4]
+    last = _usage_reply(content=json.dumps(repair), prompt=1500)
+    if repair_result == "malformed":
+        last = _usage_reply(content="not JSON", prompt=1500)
+    if repair_result == "new_tool":
+        last = _usage_reply(name="validate_outfit", args={"positions": [1, 2, 4]}, call_id="unwanted")
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1000),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1200),
+        _usage_reply(content=json.dumps(original), prompt=1400), last,
+    ], seen)
+    executed = []
+
+    async def execute(name, args):
+        executed.append(name)
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, "")
+        assert name == "validate_outfit"
+        return ToolResult({
+            "valid": True, "positions": args["positions"], "narration_contract": "verified_names_v1",
+        }, "")
+
+    recorder = _MemoryToolRoundRecorder()
+    with (
+        ask_execution_policy(_scheduled_policy(budget=36_000, version=NARRATIVE_EXECUTION_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        result = await _llm().ask_with_tools("User context", "A suitable look", _unified_tools(), execute,
+                                             json_mode=True)
+    expected = dict(original)
+    if repair_result == "valid":
+        expected["answer"] = repair["answer"]
+    assert json.loads(result.text) == expected
+    assert result.failure_reason is None and result.rounds == 4
+    assert executed == ["update_design_brief", "validate_outfit"]
+    assert not _offered_names(seen[-1])
+    assert "missing_garment_markers" in seen[-1]["messages"][0]["content"]
+    checkpoints = await recorder.load_tool_rounds()
+    assert checkpoints[2]["assistant_message"]["narration_positions"] == [1, 2, 3]
+    assert checkpoints[3]["assistant_message"]["narration_positions"] == [1, 2, 3]
+    assert checkpoints[2]["assistant_message"]["content"] == ""
+
+
+@pytest.mark.parametrize("mode", ["valid", "climate"])
+async def test_narration_no_extra_round_for_valid_prose_or_climate_description(monkeypatch, mode):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({
+        "answer": "选[[item:1]]来做视觉重点。" if mode == "valid" else "参考天气安排衣物。",
+        "reply_kind": "outfit", "referenced_items": [1, 2, 3],
+    })
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1000),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1200),
+        _usage_reply(content=final, prompt=1400),
+    ], seen)
+
+    async def execute(name, args):
+        if name == "update_design_brief":
+            return ToolResult({"updated": True, "candidate_probe": {"position_sets": [[1, 2, 3]]}}, "")
+        result = {"valid": True, "positions": args["positions"]}
+        if mode == "valid":
+            result["narration_contract"] = "verified_names_v1"
+        return ToolResult(result, "")
+
+    with (
+        ask_execution_policy(_scheduled_policy(budget=36_000, version=NARRATIVE_EXECUTION_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+    ):
+        result = await _llm().ask_with_tools("User context", "A suitable look", _unified_tools(), execute,
+                                             json_mode=True)
+    assert json.loads(result.text) == json.loads(final)
+    assert result.failure_reason is None and len(seen) == 3
+
+
+async def test_narration_checkpoint_recovery_cannot_swap_verified_selection(monkeypatch):
+    seen: list[dict[str, Any]] = []
+    final = json.dumps({
+        "answer": "搭配三个单品。", "reply_kind": "outfit", "referenced_items": [1, 2, 3],
+    })
+    changed = json.dumps({
+        "answer": "换成[[item:4]]。", "reply_kind": "outfit", "referenced_items": [1, 2, 4],
+    })
+    _route(monkeypatch, [
+        _usage_reply(name="update_design_brief", call_id="setup", prompt=1000),
+        _usage_reply(name="validate_outfit", args={"positions": [1, 2, 3]}, call_id="check", prompt=1200),
+        _usage_reply(content=final, prompt=1400),
+        _usage_reply(content=changed, prompt=1500),
+    ], seen)
+
+    async def execute(name, args):
+        if name == "update_design_brief":
+            return ToolResult({"updated": True}, "")
+        assert name == "validate_outfit"
+        return ToolResult({
+            "valid": True, "positions": [1, 2, 3], "alternative": {"valid": True, "positions": [1, 2, 4]},
+            "narration_contract": "verified_names_v1",
+        }, "")
+
+    recorder = _MemoryToolRoundRecorder(crash_after_response_round=3)
+    with (
+        ask_execution_policy(_scheduled_policy(budget=36_000, version=NARRATIVE_EXECUTION_POLICY_VERSION)),
+        ask_candidate_fingerprint("a" * 64),
+        provider_correlation("test-execution"), provider_request_recording(recorder),
+    ):
+        with pytest.raises(ProviderRequestLedgerError):
+            await _llm().ask_with_tools("User context", "A suitable look", _unified_tools(), execute, json_mode=True)
+        recorder.crash_after_response_round = None
+        result = await _llm().ask_with_tools("User context", "A suitable look", _unified_tools(), execute,
+                                             json_mode=True)
+    assert json.loads(result.text) == {"answer": "", "reply_kind": "outfit", "referenced_items": [1, 2, 3]}
+    assert result.failure_reason is None and len(seen) == 4
+    assert "restore verified narration" in seen[-1]["messages"][0]["content"]

@@ -249,3 +249,15 @@ def test_negative_preference_violations_maps_types_to_attributes() -> None:
 def test_assemble_drops_blank_sections_and_preserves_order() -> None:
     out = assemble_system_prompt(["a", None, "  ", "b", ""])
     assert out == "a\n\nb"
+
+
+def test_verified_narration_contract_is_explicit_and_does_not_change_general_replies():
+    from app.application.llm_prompts.response_contracts import unified_ask_contract
+
+    for lang in ("zh", "en"):
+        original = unified_ask_contract(lang)
+        narrative = unified_ask_contract(lang, verified_narration=True)
+        assert "[[item:N]]" not in original
+        assert "[[item:N]]" in narrative
+        assert "general" in narrative and "item_advice" in narrative
+        assert "validate_outfit" in narrative

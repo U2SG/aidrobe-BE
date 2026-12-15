@@ -266,6 +266,23 @@ _PERFORMANCE_CLAIM = re.compile(
 )
 
 
+def verified_narration_issue(text: object, positions: set[int]) -> str | None:
+    """Mechanical reference/claim check, not a semantic assessment of prose."""
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
+        return "invalid_length"
+    matches = list(_ITEM_REFERENCE.finditer(text))
+    if not matches:
+        return "missing_garment_markers"
+    if any(int(match.group(1)) not in positions for match in matches):
+        return "unknown_garment_marker"
+    prose = _ITEM_REFERENCE.sub("", text)
+    if "[[" in prose or "]]" in prose:
+        return "malformed_garment_marker"
+    if _CLIMATE_CONTEXT.search(prose) or _PERFORMANCE_CLAIM.search(prose):
+        return "unsupported_climate_or_performance_wording"
+    return None
+
+
 def render_verified_narration(
     text: object, items_by_position: Mapping[int, WardrobeItem], *, locale: str,
 ) -> str | None:
@@ -274,13 +291,7 @@ def render_verified_narration(
     This is not semantic verification of arbitrary prose. Unknown or malformed
     markers and recognizable unsupported performance claims fail closed.
     """
-    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
-        return None
-    matches = list(_ITEM_REFERENCE.finditer(text))
-    if not matches or any(int(match.group(1)) not in items_by_position for match in matches):
-        return None
-    prose = _ITEM_REFERENCE.sub("", text)
-    if "[[" in prose or "]]" in prose or _CLIMATE_CONTEXT.search(prose) or _PERFORMANCE_CLAIM.search(prose):
+    if verified_narration_issue(text, set(items_by_position)) is not None or not isinstance(text, str):
         return None
     return _ITEM_REFERENCE.sub(
         lambda match: _piece(items_by_position[int(match.group(1))], english=locale == "en"),

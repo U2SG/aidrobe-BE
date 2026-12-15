@@ -264,3 +264,37 @@ including checkpoint recovery; distinct candidate repair; final budget reserve;
 named layer addition and removal, exact IDs, denied unauthorized replacement,
 unchanged saved trip. No migration or public contract change. Latest CI and
 fresh isolated paid-provider acceptance are required before personal deployment.
+
+## Runtime/17 — verified selection, independent natural narration
+
+Runtime/16 868acc9 completed 12/12 CI. Real isolated Runtime/16 design/add/remove
+accepted all exact requested IDs in one conversation, revisions 0->1->2->3,
+with 8902/9547/9588 tokens and 8.77/10.07/6.60s. The first two answers
+still appeared to use the deterministic factual fallback.
+
+The new Runtime/17 removes contradictory natural-name vs reference-marker
+instructions from the unified outfit response contract. Only ordinary
+implicit outfit narration uses the checked-name protocol; general replies
+and individual item advice retain natural names. Existing climate-evidence
+descriptions remain conservative. The model is responsible for its own
+styling judgment, explanation and tone rather than repeating the cards.
+
+When the exact selected set is already verified, an opted-in receipt can
+trigger one prose-only repair within the same pinned Run/deadline/budget.
+The original selection and all structured business/preference fields remain
+fixed; a repair cannot dispatch another tool or swap even a verified
+alternative. If repair fails, the original selection stays subject to
+normal final domain rechecks and the factual fallback. Private final
+checkpoints store only the checked positions, no provider prose; recovery
+revalidates the selection against replayed receipts before regenerating
+narration. No schema migration or public wire contract change.
+A narration_source field in the saved private Ask context distinguishes
+provider narration, verified fallback, and climate description. This
+measures actual user-visible behavior; marker validation still does not
+prove the truth of arbitrary model prose. No claim that natural-language
+scope planning or all factual narration is solved.
+
+CI coverage: marker diagnostics, bilingual contract, normal no-extra-round
+response, failed/altered/malformed/tool-calling repair, recovery with an
+alternative selection, and prior Runtime/16 regressions. Fresh real
+acceptance required; preserve self-use deployment until release gates pass.

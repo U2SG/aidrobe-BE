@@ -11,7 +11,7 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import QUALITY_EXECUTION_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import NARRATIVE_EXECUTION_POLICY_VERSION, current_ask_execution_policy
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
@@ -56,7 +56,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+            assert policy is not None and policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
             names = {tool.name for tool in tools}
             if question in (CHAT, PREFERENCE):
                 assert not names
@@ -221,6 +221,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     first_state = (actual["design_constraints"], state["last_outfit"], state["active_constraints"])
                     assert "白色羊毛上衣" in saved["answer"] and "黑白对比" in saved["answer"]
                     assert "保证" not in saved["answer"] and "红色腰带" not in saved["answer"]
+                    assert saved["context"]["narration_source"] == "verified_fallback"
                     assert set(saved["item_refs"]) == {ids["top", "white"], ids["bottom", "black"],
                                                         ids["shoes", "black"]}
                 elif question not in (EDIT, ADD, REMOVE):
@@ -263,6 +264,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                         assert len(saved_trip["plan_json"]["daily_outfits"]) == 5
                 else:
                     if question == EDIT:
+                        assert saved["context"]["narration_source"] == "provider_narration"
                         assert saved["answer"] == (
                             "这次就换成蓝色羊毛上衣吧，正好也是你喜欢的颜色。"
                             "原来的下装和鞋子不动，整体还是之前的感觉。"

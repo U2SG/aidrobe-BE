@@ -46,7 +46,8 @@ from app.application.ports.llm_context import (
     DESIGNER_DATE_POLICY_VERSIONS,
     EFFICIENT_ASK_POLICY_VERSIONS,
     GROUNDED_OUTFIT_POLICY_VERSIONS,
-    QUALITY_EXECUTION_POLICY_VERSION,
+    NARRATIVE_EXECUTION_POLICY_VERSION,
+    QUALITY_EXECUTION_POLICY_VERSIONS,
     RANKED_OUTFIT_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     SCOPED_ASK_POLICY_VERSIONS,
@@ -509,7 +510,8 @@ class AskButler:
         self.grounded_voice = (
             compact and policy is not None and policy.policy_version in GROUNDED_OUTFIT_POLICY_VERSIONS
         )
-        self.quality_execution = policy is not None and policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+        self.quality_execution = policy is not None and policy.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS
+        self.narrative_execution = policy is not None and policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
         self.ranked_preflight = policy is not None and policy.policy_version in RANKED_OUTFIT_POLICY_VERSIONS
         self.soft_casual = self.ranked_preflight and optional_design
         self.weather_required = (
@@ -892,7 +894,16 @@ class AskButler:
                     "The server will describe the selected garments and real changes using recorded facts. "
                     "Do not invent performance claims or add other garments. General replies stay conversational."
                 )
-        if self.quality_execution and self.optional_design:
+        if self.narrative_execution and self.optional_design:
+            details += (
+                " The garment marker is the name, not a suffix: write [[item:2]], not 'white [[item:2]]'. "
+                "Give your own styling judgment connected to this person's purpose: why the colors or style "
+                "work together, what you changed and why, and useful ways to wear the selected pieces. "
+                "The cards already show the items; don't merely list them. Don't assert unmeasured comfort "
+                "or performance, or present an unselected item as part of the look. Match the user's language "
+                "and level of detail. Use ordinary conversation for general replies."
+            )
+        elif self.quality_execution and self.optional_design:
             details += (
                 " Write idiomatic Chinese if the user writes Chinese. For a garment marker [[item:N]], "
                 "do not repeat its color, material or name outside the marker. Explain changes based on "
@@ -1678,6 +1689,16 @@ class AskButler:
                         if item_id in self._known_positions
                     ),
                 }
+        if (
+            self.narrative_execution and self.optional_design and self.design_constraints is not None
+            and not climate_description_needed(
+                " ".join([self.question, self.design_constraints.goal or "", *self.design_constraints.notes]),
+                weather_checked=weather is not None,
+            )
+        ):
+            # This private receipt opts into prose-only repair after a valid
+            # checked selection. Climate descriptions keep their existing path.
+            result["narration_contract"] = "verified_names_v1"
         if args.alternative_positions is not None:
             other_positions = _positions(args.alternative_positions, len(self.item_ids), limit=8)
             if other_positions is None or frozenset(other_positions) == key:

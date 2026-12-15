@@ -7,6 +7,7 @@ from app.application.ask.outfit_description import (
     describe_climate_outfit,
     describe_verified_outfit,
     render_verified_narration,
+    verified_narration_issue,
 )
 from app.common.enums import FitScene
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -133,3 +134,10 @@ def test_natural_narration_renders_only_verified_positions():
         "[[item:2]]保证舒服。",
     ):
         assert render_verified_narration(invalid, items, locale="zh") is None
+
+def test_narration_issue_distinguishes_format_from_grounded_reference_errors():
+    assert verified_narration_issue("白色上衣配黑裤。", {1, 2, 3}) == "missing_garment_markers"
+    assert verified_narration_issue("选[[item:4]]。", {1, 2, 3}) == "unknown_garment_marker"
+    assert verified_narration_issue("[[item:1]]配[[item:bad]]。", {1, 2, 3}) == "malformed_garment_marker"
+    assert verified_narration_issue("[[item:1]]保证舒服。", {1, 2, 3}) == "unsupported_climate_or_performance_wording"
+    assert verified_narration_issue("让[[item:1]]做主角，和[[item:2]]形成深浅对比。", {1, 2, 3}) is None

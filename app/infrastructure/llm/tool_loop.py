@@ -16,12 +16,14 @@ from typing import Any, Literal, NoReturn, Protocol
 import httpx
 
 from app.application.ask.material_scope import current_deferred_material_prompt
+from app.application.ask.outfit_description import verified_narration_issue
 from app.application.ports.llm import ToolAskAnswer, ToolExecutor, ToolResult, ToolSpec, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
-    QUALITY_EXECUTION_POLICY_VERSION,
+    NARRATIVE_EXECUTION_POLICY_VERSION,
+    QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
@@ -178,6 +180,48 @@ def _has_verified_comparison(content: dict[str, Any]) -> bool:
     ):
         return False
     return set(primary) != set(other)
+
+
+def _narration_positions(raw: object, trace: Sequence[ToolTrace]) -> list[int] | None:
+    """Only an exact selection in an opted-in successful receipt can be pinned."""
+    if (
+        not isinstance(raw, list) or not 2 <= len(raw) <= 8
+        or any(type(pos) is not int or pos <= 0 for pos in raw)
+        or len(raw) != len(set(raw))
+    ):
+        return None
+    for entry in reversed(trace):
+        if entry.tool == "update_design_brief" and entry.status == "success":
+            break
+        result = entry.result
+        if (
+            entry.tool != "validate_outfit" or result.get("valid") is not True
+            or result.get("narration_contract") != "verified_names_v1"
+        ):
+            continue
+        sets = [result.get("positions")]
+        alternative = result.get("alternative")
+        if isinstance(alternative, dict) and alternative.get("valid") is True:
+            sets.append(alternative.get("positions"))
+        if _has_verified_comparison(result):
+            sets.append(result["comparison"]["other_positions"])
+        if any(
+            isinstance(values, list) and all(type(pos) is int for pos in values)
+            and sorted(values) == sorted(raw) for values in sets
+        ):
+            return list(raw)
+    return None
+
+
+def _narration_instruction(positions: list[int], issue: str) -> str:
+    return (
+        "\nThe outfit has already been checked. Do NOT select again or call tools. "
+        f"Keep reply_kind outfit and referenced_items exactly {json.dumps(positions)}. "
+        f"Revise ONLY the answer: {issue}. Write a natural, specific stylist explanation for this user's request. "
+        "Refer to named selected garments with [[item:N]] only; the marker already includes the name, color "
+        "and material. Do not repeat these attributes around it or claim unmeasured physical performance. "
+        "Explain the actual style choice, not merely a list. Return one JSON object."
+    )
 
 
 def _valid_ask_envelope(raw: str) -> str | None:
@@ -385,7 +429,10 @@ async def run_ask_tool_loop(
         else settings.ASK_TOOL_MAX_OUTPUT_TOKENS_PER_ROUND
     )
     quality_execution = (
-        execution_policy is not None and execution_policy.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+        execution_policy is not None and execution_policy.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS
+    )
+    narrative_execution = (
+        execution_policy is not None and execution_policy.policy_version == NARRATIVE_EXECUTION_POLICY_VERSION
     )
     scheduled_design = (
         execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
@@ -467,6 +514,10 @@ async def run_ask_tool_loop(
     call_limit_rejections = 0
     repeated_rejection_stop = False
     reserved_final_round = False
+    narration_selection: list[int] | None = None
+    narration_original: str | None = None
+    narration_repair_attempted = False
+    narration_repair_succeeded = False
     response: httpx.Response | None = None
     identity: ProviderRequestIdentity | None = None
     try:
@@ -525,6 +576,19 @@ async def run_ask_tool_loop(
                             else "budget_exhausted",
                         )
                     if status == "final":
+                        if narrative_execution and "narration_positions" in stored_message:
+                            selection = _narration_positions(stored_message["narration_positions"], trace)
+                            if selection is None or (
+                                narration_selection is not None and narration_selection != selection
+                            ):
+                                raise ToolReplayUnsafe("checkpointed narration selection is not the checked outfit")
+                            narration_selection = selection
+                            # No provider prose or preference payload is stored
+                            # in the private checkpoint. On recovery retain the
+                            # checked IDs and let the domain render a safe fallback.
+                            narration_original = json.dumps({
+                                "answer": "", "reply_kind": "outfit", "referenced_items": selection,
+                            })
                         if weather_required and not weather_satisfied:
                             if row_index != len(checkpoint_rounds) - 1 or stored_calls:
                                 raise ToolReplayUnsafe("required weather failure must terminate the design")
@@ -761,6 +825,9 @@ async def run_ask_tool_loop(
                         _FINAL_JSON_REPAIR if json_mode
                         else "\nFinish the answer using the existing evidence. Do not call tools."
                     )
+                    if narration_selection is not None:
+                        recovery_instruction = _narration_instruction(narration_selection, "restore verified narration")
+                        narration_repair_attempted = True
                     messages[0] = {"role": "system", "content": effective_prompt() + recovery_instruction}
                     reference_injected = setup_done
                     last_tool_call_ids = []
@@ -910,6 +977,11 @@ async def run_ask_tool_loop(
                 elif scheduled_design and not quality_execution and not final and required_tool is not None:
                     output_allowance = min(output_allowance, 512 if required_tool == verification_tool else 1024)
                 if remaining_tokens <= 0 or (measured_budget and output_allowance < 128):
+                    if narration_original is not None:
+                        return ToolAskAnswer(
+                            text=narration_original, tokens_used=tokens, used=used,
+                            rounds=rounds - 1, tool_trace=trace,
+                        )
                     # Do not issue an obviously unaffordable paid request.
                     # A forecast is approximate; report budget exhaustion, not
                     # a fabricated answer or an unverified outfit.
@@ -980,7 +1052,23 @@ async def run_ask_tool_loop(
                 data = codec.decode(raw_data) if codec is not None else raw_data
                 message = data["choices"][0]["message"]
                 calls = message.get("tool_calls") or []
-                if over_budget:
+                if narrative_execution and json_mode and not calls and narration_selection is None and verified:
+                    candidate_envelope = _valid_ask_envelope(str(message.get("content") or ""))
+                    if candidate_envelope is not None:
+                        candidate = json.loads(candidate_envelope)
+                        if candidate.get("reply_kind") == "outfit":
+                            selection = _narration_positions(candidate.get("referenced_items"), trace)
+                            if selection is not None:
+                                narration_selection = selection
+                                narration_original = candidate_envelope
+                if narration_selection is not None:
+                    # A prose-only round cannot introduce tool effects. Preserve
+                    # the exact verified selection even on an over-budget reply.
+                    checkpoint_message = {
+                        "role": "assistant", "content": "", "narration_positions": narration_selection,
+                    }
+                    checkpoint_status = "final"
+                elif over_budget:
                     checkpoint_message = {"role": "assistant", "content": ""}
                     checkpoint_status = "budget_exhausted"
                 elif final or not calls:
@@ -1003,7 +1091,7 @@ async def run_ask_tool_loop(
                     round_status=checkpoint_status, prompt_tokens=usage_prompt,
                     completion_tokens=usage_completion,
                 )
-                if over_budget and calls:
+                if over_budget and calls and narration_original is None:
                     logger.warning(
                         "ask.tool_loop.budget_exhausted",
                         budget_tokens=max_total_tokens,
@@ -1032,6 +1120,42 @@ async def run_ask_tool_loop(
                         return ToolAskAnswer(text=raw, tokens_used=tokens, used=used,
                                              rounds=rounds, tool_trace=trace)
                     envelope = _valid_ask_envelope(raw) if not calls else None
+                    if narration_selection is not None and narration_original is not None:
+                        candidate = json.loads(envelope) if envelope is not None else {}
+                        same_selection = (
+                            candidate.get("reply_kind") == "outfit"
+                            and _narration_positions(candidate.get("referenced_items"), trace) is not None
+                            and set(candidate["referenced_items"]) == set(narration_selection)
+                        )
+                        issue = (
+                            verified_narration_issue(candidate.get("answer"), set(narration_selection))
+                            if same_selection else "preserve the verified selection"
+                        )
+                        if issue is None:
+                            # A repair may change only prose, not the underlying
+                            # business selection or preference/delta write intent.
+                            original = json.loads(narration_original)
+                            original["answer"] = candidate["answer"]
+                            narration_repair_succeeded = narration_repair_attempted
+                            return ToolAskAnswer(
+                                text=json.dumps(original, ensure_ascii=False), tokens_used=tokens,
+                                used=used, rounds=rounds, tool_trace=trace,
+                            )
+                        if not final_repair_attempted and not over_budget and rounds < round_limit:
+                            instruction = _narration_instruction(narration_selection, issue)
+                            revised = [{"role": "system", "content": effective_prompt() + instruction}, *messages[1:]]
+                            estimate = input_budget.estimate(input_budget.size(revised, []))
+                            if max_total_tokens - tokens >= estimate + min(max_output_tokens, 512):
+                                final_repair_attempted = True
+                                narration_repair_attempted = True
+                                messages[0] = revised[0]
+                                continue
+                        # The verified outfit is still useful even if the prose
+                        # repair failed. Domain rechecks the IDs and renders.
+                        return ToolAskAnswer(
+                            text=narration_original, tokens_used=tokens, used=used,
+                            rounds=rounds, tool_trace=trace,
+                        )
                     if envelope is not None:
                         if over_budget:
                             logger.warning(
@@ -1235,6 +1359,11 @@ async def run_ask_tool_loop(
             reason = "provider_timeout" if phase == "provider" else "tool_timeout"
         if weather_required and not weather_satisfied:
             reason = "weather_context_unavailable"
+        if narration_original is not None and narration_repair_attempted and phase == "provider":
+            return ToolAskAnswer(
+                text=narration_original, tokens_used=tokens, used=used,
+                rounds=rounds, tool_trace=trace,
+            )
         return ToolAskAnswer(
             # A native Responses failure may follow a billable dispatch or
             # refusal. Do not escape into a fresh plain Ask generation.
@@ -1254,7 +1383,9 @@ async def run_ask_tool_loop(
                     call_limit_rejections=call_limit_rejections, invalid_final_count=invalid_final_count,
                     final_repair_attempted=final_repair_attempted,
                     scheduled_design=scheduled_design, planned_verification_rounds=scheduled_checks,
-                    repeated_verification_stop=repeated_rejection_stop, reserved_final_round=reserved_final_round)
+                    repeated_verification_stop=repeated_rejection_stop, reserved_final_round=reserved_final_round,
+                    narration_repair_attempted=narration_repair_attempted,
+                    narration_repair_succeeded=narration_repair_succeeded)
 
 
 def _extract_usage(data: dict[str, Any]) -> tuple[int, int, int]:

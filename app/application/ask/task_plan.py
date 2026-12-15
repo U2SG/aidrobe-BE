@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.ports.llm_context import (
-    QUALITY_EXECUTION_POLICY_VERSION,
+    QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
     AskExecutionPolicy,
 )
@@ -492,7 +492,7 @@ def is_outerwear_removal_plan(plan: DesignerTaskPlan) -> bool:
     No extra serialized fields: historical plan digests and replay stay unchanged.
     """
     return (
-        plan.budget is not None and plan.budget.policy_version == QUALITY_EXECUTION_POLICY_VERSION
+        plan.budget is not None and plan.budget.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS
         and plan.mode == "local_adjustment" and plan.target_slots == ["outerwear"]
         and not plan.required_target_slots and bool(plan.change_item_ids)
         and all(plan.source_item_categories[item] == "outerwear" for item in plan.change_item_ids)
@@ -563,7 +563,7 @@ def build_designer_task_plan(
     requested = _requested_slots(question, clause_scoped=clause_scoped)
     layer_edit = (
         explicit_outerwear_edit(question)
-        if budget is not None and budget.policy_version == QUALITY_EXECUTION_POLICY_VERSION and current
+        if budget is not None and budget.policy_version in QUALITY_EXECUTION_POLICY_VERSIONS and current
         else None
     )
     if layer_edit and not explicit_full:

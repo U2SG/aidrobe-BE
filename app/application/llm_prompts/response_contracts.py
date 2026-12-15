@@ -260,7 +260,9 @@ def efficient_ask_guidance(lang: str) -> str:
     )
 
 
-def unified_ask_contract(lang: str, *, single_piece_only: bool = False, read_only: bool = False) -> str:
+def unified_ask_contract(
+    lang: str, *, single_piece_only: bool = False, read_only: bool = False, verified_narration: bool = False,
+) -> str:
     kinds = "general or item_advice" if single_piece_only or read_only else "general, item_advice or outfit"
     if lang == "en":
         return (
@@ -274,7 +276,12 @@ def unified_ask_contract(lang: str, *, single_piece_only: bool = False, read_onl
             "validate_outfit receipt. Never invent weather, item facts, counts, or verification. Season and date "
             "are not live weather. If needed, call get_weather for the requested place/date; otherwise omit "
             "current weather claims. Use the supplied item attributes first; search only for missing information. "
-            "Use natural names, not position numbers. If a complete look isn't possible, offer useful partial advice "
+            + (
+                "For an outfit, write each selected garment's name as [[item:N]], using its exact checked position; "
+                "the server renders the natural name. General and item_advice replies use natural names. "
+                if verified_narration else "Use natural names, not position numbers. "
+            )
+            + "If a complete look isn't possible, offer useful partial advice "
             "and explain the specific gap. Only explicit current-message lasting preferences enter stated_preferences: "
             '{"operation":"remember","type":"color","value":"blue","polarity":"positive",'
             '"evidence_text":"exact quote of current user message","scope":{}}. '
@@ -296,7 +303,12 @@ def unified_ask_contract(lang: str, *, single_piece_only: bool = False, read_onl
         f"每次都必须填写 reply_kind（{kinds}）。闲聊、情绪交流和偏好确认用 general、空引用，先接住用户的话，"
         "不用强行聊穿搭、天气或给生活建议。单品建议用 item_advice，引用真实可穿单品；整套必须先通过 "
         "validate_outfit，outfit 只能引用完全一致的核实序号。衣物不足就先给可行部分，具体说明缺口。"
-        "用自然的衣物名称，不出现序号。优先使用已有属性，只在缺信息时查询；不编造衣物、数量、核实结果或天气。"
+        + (
+            "整套搭配的正文中，选中衣物的名称用 [[item:N]] 引用其已校验序号，由服务端替换为自然名称；"
+            "general 和 item_advice 仍使用自然名称，不出现序号。"
+            if verified_narration else "用自然的衣物名称，不出现序号。"
+        )
+        + "优先使用已有属性，只在缺信息时查询；不编造衣物、数量、核实结果或天气。"
         "季节和日期不等于实时天气，不要主动断言天气冷暖；有必要才查指定日期和地点的 get_weather。"
         "只有本轮明确表达的长期偏好才写 stated_preferences："
         '{"operation":"remember","type":"color","value":"blue","polarity":"positive",'
