@@ -1670,7 +1670,8 @@ class AskButler:
                         pos for pos, item in zip(positions, items, strict=True) if item.id in self.current_outfit_ids
                     ],
                     "added_positions": [
-                        pos for pos, item in zip(positions, items, strict=True) if item.id not in self.current_outfit_ids
+                        pos for pos, item in zip(positions, items, strict=True)
+                        if item.id not in self.current_outfit_ids
                     ],
                     "removed_positions": sorted(
                         self._known_positions[item_id] for item_id in self.current_outfit_ids - selected_ids

@@ -903,7 +903,9 @@ async def run_ask_tool_loop(
                     # Allocate final narration headroom before allowing another
                     # provider/tool round. This remains an estimate, never a
                     # substitute for actual provider usage accounting.
-                    reserve = input_budget.estimate(input_budget.size(messages, [])) + min(max_output_tokens, 2048) + 512
+                    reserve = (
+                        input_budget.estimate(input_budget.size(messages, [])) + min(max_output_tokens, 2048) + 512
+                    )
                     output_allowance = min(output_allowance, max(128, remaining_tokens - estimated_input - reserve))
                 elif scheduled_design and not quality_execution and not final and required_tool is not None:
                     output_allowance = min(output_allowance, 512 if required_tool == verification_tool else 1024)

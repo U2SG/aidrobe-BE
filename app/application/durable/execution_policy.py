@@ -71,7 +71,10 @@ def choose_ask_execution_policy(
     unlimited_dev = settings.APP_ENV == "dev" and settings.LLM_ASK_UNLIMITED_DEV
     ceiling = settings.ASK_DURABLE_MAX_TOTAL_TOKENS
     if ceiling is None:
-        ceiling = max(64_000, settings.ASK_TOOL_MAX_TOTAL_TOKENS) if unlimited_dev else settings.ASK_TOOL_MAX_TOTAL_TOKENS
+        ceiling = (
+            max(64_000, settings.ASK_TOOL_MAX_TOTAL_TOKENS) if unlimited_dev
+            else settings.ASK_TOOL_MAX_TOTAL_TOKENS
+        )
     total_tokens = min(ceiling, max(settings.ASK_TOOL_MAX_TOTAL_TOKENS, 32_000 + 4_000 * score))
     rounds = settings.ASK_DURABLE_MAX_ROUNDS
     if rounds is None:
