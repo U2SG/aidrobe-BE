@@ -33,7 +33,7 @@ LOOKUP = "衣橱里有灰色棉质上衣吗？只告诉我有没有，不用改�
 LOOKUP_MIXED = "衣橱里有灰色棉质上衣吗？不用改刚才的搭配。"
 LOOKUP_MISS = "我衣橱里有红色羊毛上衣吗？"
 PREFERENCE = "我以后更喜欢蓝色，记住就好，先不改这套衣服。"
-TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
+TRIP = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物，这趟不要灰色"
 EDIT = "只把上衣换成蓝色上衣，其他衣物全部保持不变。"
 ADD = "在刚才那套上加一件棕色棉质外套，其他都不动。"
 REMOVE = "外套不用了，原来的上衣、裤子和鞋子保持不变。"
@@ -77,6 +77,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 assert {"plan_packing", "update_design_brief"}.issubset(names)
                 result = await execute("plan_packing", {
                     "action": "draft", "destination": "苏州", "days": 5, "departure": "下周",
+                    "excluded_colors": ["gray"],
                 })
                 assert result.content["selected"] == "draft"
                 return ToolAskAnswer("", 21)
@@ -324,6 +325,8 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                             WHERE user_id=:owner AND conversation_id=:conv
                         """), {"owner": owner, "conv": conv})).mappings().one()
                         assert len(saved_trip["plan_json"]["daily_outfits"]) == 5
+                        assert saved_trip["plan_json"]["_exclusions"] == {"colors": ["gray"]}
+                        assert all(row["item_id"] != ids["top", "gray"] for row in saved_trip["items"])
                 else:
                     if question == EDIT:
                         assert saved["context"]["narration_source"] == "provider_narration"

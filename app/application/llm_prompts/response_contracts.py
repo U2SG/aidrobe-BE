@@ -211,6 +211,20 @@ def ask_butler_contract(lang: str, *, single_piece_only: bool = False) -> str:
     return contracts.get(lang, contracts[_DEFAULT_LANG])
 
 
+def agent_reply_contract(contract: str, lang: str) -> str:
+    """Extend only the current response envelope, keeping pinned runs unchanged."""
+    choices = "chat, question, preference, wardrobe_lookup, design"
+    instruction = (
+        f"First choose turn_kind for this message from {choices}. "
+        "Separate social conversation from questions. Only use preference for lasting memory changes. "
+        if lang == "en" else
+        f"先根据本轮真实意图填写 turn_kind，必须从 {choices} 中选一个。"
+        "闲聊用 chat，普通问答用 question，明确修改长期偏好用 preference，查衣橱用 wardrobe_lookup，"
+        "设计或修改穿搭用 design。不要沿用上一轮的意图。"
+    )
+    return instruction + contract.replace('{"answer":', '{"turn_kind":"question","answer":', 1)
+
+
 def conversation_only_contract(lang: str) -> str:
     if lang == "en":
         return (

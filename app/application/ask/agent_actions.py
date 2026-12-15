@@ -27,6 +27,20 @@ class PackingChoice(BaseModel):
     single_outfit: bool = Field(False, description="One shared outfit for the entire trip, not one per day")
     clarification: str | None = Field(None, max_length=150, description="One question in the user's language")
     arrival_period: str | None = Field(None, max_length=10)
+    excluded_categories: list[Literal["top", "bottom", "dress", "outerwear", "shoes"]] = Field(
+        default_factory=list, max_length=5, description="Trip-only excluded categories. Skirt or dress: dress.",
+    )
+    excluded_colors: list[str] = Field(
+        default_factory=list, max_length=12, description="Trip-only excluded primary colors, canonical English.",
+    )
+
+    def exclusions(self) -> dict[str, list[str]]:
+        fields: dict[str, list[str]] = {
+            "categories": sorted(set(self.excluded_categories)),
+            "colors": sorted({color.strip().lower() for color in self.excluded_colors if color.strip()}),
+        }
+        return {key: values for key, values in fields.items() if values}
+
 
     def resolve(self, today: date, evidence: list[str]) -> TripRequest:
         # Calendar arithmetic is deterministic. Intent, duration, local scope,
@@ -99,6 +113,8 @@ class AgentActions:
                 "including when one outfit is shared. Do not search or design a single outfit first. "
                 "The tool handles the wardrobe. Continue pending itineraries from recent user turns. "
                 "Use draft when ready. Dates are optional for nearby outings. Never invent facts. "
+                "Preserve all exclusions in excluded_categories or excluded_colors. "
+                "Never turn trip-only exclusions into permanent memory. Never silently drop a requirement. "
                 "Use clarify only for an essential missing fact or unsupported constraints, "
                 "and ask just that question. Use read for the existing list. "
                 "No tool for negation, hypotheticals or translation. "
@@ -126,6 +142,8 @@ class AgentActions:
             return ToolResult({"error": "incompatible action"}, "")
         try:
             choice = PackingChoice.model_validate(raw)
+            if any(not (1 <= len(c.strip()) <= 32 and c.strip().isascii()) for c in choice.excluded_colors):
+                raise ValueError("invalid color")
             trip = choice.resolve(self.today, self.evidence) if choice.action != "read" else None
         except ValueError:
             return ToolResult({"error": "Use supported fields and exact place/date quotes, omit unknowns."}, "")

@@ -41,3 +41,15 @@ async def test_invalid_agent_arguments_remain_side_effect_free(invalid):
 
 def test_internal_garment_markers_do_not_leak_to_chat():
     assert _strip_ordinal_leaks("用[[item:12]] 的灰色上衣配[[item:2]]米色裤子") == "用灰色上衣配米色裤子"
+
+
+async def test_trip_exclusions_do_not_change_preferences_or_another_turn():
+    action = AgentActions(DAY, ["两天，不穿裙子和蓝色"], packing=True, exact=False)
+    await action.plan({
+        "action": "draft", "nearby": True, "days": 2, "excluded_categories": ["dress"],
+        "excluded_colors": ["blue", "Blue"],
+    })
+    assert action.choice and action.choice.exclusions() == {"categories": ["dress"], "colors": ["blue"]}
+    other = AgentActions(DAY, ["下周去北京"], packing=True, exact=False)
+    await other.plan({"action": "draft", "destination": "北京", "days": 3})
+    assert other.choice and not other.choice.exclusions()

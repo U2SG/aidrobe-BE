@@ -143,7 +143,10 @@ class GeneratePackingList:
         prepare_only: bool = False,
         single_outfit: bool = False,
         season_reference: date | None = None,
+        trip_exclusions: dict[str, list[str]] | None = None,
     ) -> PackingList:
+        if trip_exclusions and not prepare_only:
+            raise ValueError("Per-turn exclusions require detached trip planning")
         if not 1 <= days <= 90:
             raise FriendlyException(
                 error_codes.VALIDATION_ERROR, "days must be between 1 and 90", status_code=422
@@ -212,7 +215,17 @@ class GeneratePackingList:
         anchor = departure_date or season_reference or date.today()
         since = anchor - timedelta(days=RECENT_WEAR_DAYS)
         recently_worn = await self.repository.recent_worn_item_ids(user_id, since, until=anchor)
-        candidates = [item for item in candidates if item.id not in recently_worn]
+        blocked_categories = set((trip_exclusions or {}).get("categories", []))
+        blocked_colors = set((trip_exclusions or {}).get("colors", []))
+        candidates = [
+            item for item in candidates
+            if item.id not in recently_worn and item.category.lower() not in blocked_categories
+            and (item.color_main or "").casefold() not in blocked_colors
+            and not (
+                "dress" in blocked_categories
+                and any(tag in (item.sub_category or "").casefold() for tag in ("skirt", "裙"))
+            )
+        ]
 
         # BE#68 — when the planner is on, build the rich per-day plan (engine +
         # preferences + graph), persist it, and derive the flat checklist from it
