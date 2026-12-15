@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from app.application.ports.llm_context import SELF_CORRECTION_POLICY_VERSION, AskExecutionPolicy
+from app.application.ports.llm_context import AGENT_ROUTING_POLICY_VERSION, AskExecutionPolicy
 from app.config.settings import Settings
 
 
@@ -98,7 +98,7 @@ def choose_ask_execution_policy(
             max(90.0, settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS) if unlimited_dev
             else settings.ASK_TOOL_TOTAL_TIMEOUT_SECONDS
         ),
-        policy_version=SELF_CORRECTION_POLICY_VERSION,
+        policy_version=AGENT_ROUTING_POLICY_VERSION,
     )
 
 

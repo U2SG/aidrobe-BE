@@ -25,7 +25,7 @@ from app.application.ports.llm_context import (
     NARRATIVE_EXECUTION_POLICY_VERSIONS,
     QUALITY_EXECUTION_POLICY_VERSIONS,
     SCHEDULED_DESIGN_POLICY_VERSIONS,
-    SELF_CORRECTION_POLICY_VERSION,
+    SELF_CORRECTION_POLICY_VERSIONS,
     UNIFIED_ASK_POLICY_VERSIONS,
     WEATHER_EVIDENCE_POLICY_VERSIONS,
     ProviderRequestLedgerError,
@@ -456,6 +456,14 @@ async def run_ask_tool_loop(
         if tool.max_successful_calls is not None
     }
     successful_calls: dict[str, int] = {}
+
+    def domain_selection() -> ToolAskAnswer | None:
+        # These tools only propose a domain action. Return after journaling
+        # its receipts; the owning transaction alone can execute and save it.
+        if successful_calls.get("plan_packing") or successful_calls.get("lookup_exact"):
+            return ToolAskAnswer(text="", tokens_used=tokens, used=used, rounds=rounds, tool_trace=trace)
+        return None
+
     verification_tool = next((tool.name for tool in tools if tool.stage == "verification"), None)
     outfit_check = next((tool.name for tool in tools if tool.name == "validate_outfit"), None)
     evidence_tools = {tool.name for tool in tools if tool.stage is None} & _READ_ONLY_EVIDENCE_TOOLS
@@ -483,7 +491,7 @@ async def run_ask_tool_loop(
         execution_policy is not None and execution_policy.policy_version in NARRATIVE_EXECUTION_POLICY_VERSIONS
     )
     self_correction = (
-        execution_policy is not None and execution_policy.policy_version == SELF_CORRECTION_POLICY_VERSION
+        execution_policy is not None and execution_policy.policy_version in SELF_CORRECTION_POLICY_VERSIONS
     )
     scheduled_design = (
         execution_policy is not None and execution_policy.policy_version in SCHEDULED_DESIGN_POLICY_VERSIONS
@@ -910,6 +918,10 @@ async def run_ask_tool_loop(
                     await complete_provider_tool_round(checkpoint["request_attempt_id"])
                     rounds = row_index + 1
                     last_row = checkpoint
+                    if selected_action := domain_selection():
+                        if row_index != len(checkpoint_rounds) - 1:
+                            raise ToolReplayUnsafe("unexpected provider rounds after domain selection")
+                        return selected_action
                     if weather_required and offered_names == {"get_weather"} and not weather_satisfied:
                         if row_index != len(checkpoint_rounds) - 1:
                             raise ToolReplayUnsafe("required weather failure must terminate the design")
@@ -981,6 +993,11 @@ async def run_ask_tool_loop(
                         or successful_calls.get(tool["function"]["name"], 0)
                         < max_successful_calls[tool["function"]["name"]])
                 ]
+                if setup_done and setup_tool is not None:
+                    available_defs = [
+                        tool for tool in available_defs
+                        if tool["function"]["name"] not in {"plan_packing", "lookup_exact"}
+                    ]
                 if optional_setup and not setup_done:
                     # Chat and factual reads do not activate or validate a design.
                     available_defs = [
@@ -1474,6 +1491,8 @@ async def run_ask_tool_loop(
                     )
                     phase = "provider"
                 await complete_provider_tool_round(identity.request_attempt_id)
+                if selected_action := domain_selection():
+                    return selected_action
                 if weather_required and offered_names == {"get_weather"} and not weather_satisfied:
                     return ToolAskAnswer(
                         text="", tokens_used=tokens, used=used, rounds=rounds,

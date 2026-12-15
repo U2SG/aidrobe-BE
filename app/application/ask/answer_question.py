@@ -29,6 +29,7 @@ from sqlalchemy import case, func, nulls_last, or_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ask.agent_actions import AgentActions
 from app.application.ask.butler import (
     AskButler,
     explicit_indoor_design,
@@ -98,6 +99,7 @@ from app.application.packing.generate import GeneratePackingList, load_conversat
 from app.application.ports.ask_process import report_ask_process
 from app.application.ports.llm import LlmAnswer, LlmPort, ToolCallingLlm, ToolTrace, ToolUse
 from app.application.ports.llm_context import (
+    AGENT_ROUTING_POLICY_VERSION,
     CANDIDATE_IDENTITY_POLICY_VERSIONS,
     COMPACT_ASK_POLICY_VERSIONS,
     COMPANION_POLICY_VERSIONS,
@@ -273,7 +275,8 @@ def _butler_failure_copy(
 
 def _strip_ordinal_leaks(text: str) -> str:
     """Remove leaked list-position references from a user-facing answer."""
-    cleaned = _PAREN_ORDINAL_RE.sub("", text)
+    cleaned = re.sub(r"\[\[\s*item\s*:\s*\d+\s*\]\]\s*(?:的\s*)?", "", text, flags=re.I)
+    cleaned = _PAREN_ORDINAL_RE.sub("", cleaned)
     cleaned = _BARE_ORDINAL_RE.sub("", cleaned)
     if cleaned != text:
         logger.warning("ask.answer.ordinal_leak_stripped")
@@ -990,8 +993,9 @@ async def _answer_exact_wardrobe_turn(
     session: AsyncSession, user_id: uuid.UUID, conversation: AskConversation, *,
     lookup: ExactWardrobeLookup, question: str, locale: str | None,
     request_id: uuid.UUID, request_hash: str, observed_revision: int, turn_started_at: datetime,
+    tokens_used: int = 0,
 ) -> AskResult:
-    """Read exact recorded attributes and publish matching IDs, without a provider.
+    """Read exact recorded attributes and publish matching IDs.
 
     Use the same User -> Conversation commit fence as other Durable Ask
     answers. Do not re-save an old outfit or treat a factual query as a
@@ -1056,13 +1060,14 @@ async def _answer_exact_wardrobe_turn(
         "answer_kind": "wardrobe_lookup", "lookup_filters": asdict(lookup),
     }
     ask_row = await SqlAlchemyAskRepository(session).create(
-        user_id=user_id, question=question, answer=answer_text, item_refs=item_refs, context=context, tokens_used=0,
+        user_id=user_id, question=question, answer=answer_text, item_refs=item_refs,
+        context=context, tokens_used=tokens_used,
     )
     ask_row.client_request_id = request_id
     ask_row.request_fingerprint = request_hash
     session.add(AsyncJob(
         job_type=_JOB_TYPE, idempotency_key=f"{_JOB_TYPE}:{ask_row.id}",
-        user_id=user_id, target_id=ask_row.id, status="succeeded", attempts=1, cost_tokens=0,
+        user_id=user_id, target_id=ask_row.id, status="succeeded", attempts=1, cost_tokens=tokens_used,
     ))
     for role, content in (("user", question), ("assistant", answer_text)):
         await repo.append_message(
@@ -1072,7 +1077,7 @@ async def _answer_exact_wardrobe_turn(
     await session.flush()
     return AskResult(
         ask_session_id=ask_row.id, conversation_id=conversation.id, answer=answer_text,
-        item_refs=item_refs, has_wardrobe_context=has_wardrobe, tokens_used=0,
+        item_refs=item_refs, has_wardrobe_context=has_wardrobe, tokens_used=tokens_used,
         deltas=ConversationDeltas(reasoning=None, applied_constraints=[]), effective_locale=effective_locale,
     )
 
@@ -1082,9 +1087,9 @@ async def _answer_trip_turn(
     question: str, locale: str | None, weather: WeatherPort | None,
     request_id: uuid.UUID | None, request_hash: str, observed_revision: int,
     turn_started_at: datetime, request_created_at: datetime | None,
-    durable_commit: bool,
+    durable_commit: bool, agent: AgentActions | None = None, tokens_used: int = 0,
 ) -> AskResult | None:
-    """Answer explicit multi-day packing before any provider dispatch.
+    """Commit the selected packing action, or replay the legacy rule route.
 
     The prepared draft is attached under the usual User -> conversation
     fence. Never attach a historical single outfit to a new travel request.
@@ -1097,86 +1102,99 @@ async def _answer_trip_turn(
     today = local_datetime(turn_started_at, timezone, settings.DEFAULT_TIMEZONE).date()
     admission_day = local_datetime(request_created_at or turn_started_at, timezone, settings.DEFAULT_TIMEZONE).date()
     reset_at = await session.scalar(select(User.memory_context_reset_at).where(User.id == user_id))
-    previous = None
-    previous_day = None
-    if settings.ENABLE_ASK_CONVERSATIONS and is_trip_continuation(question):
-        messages = await repo.list_messages(user_id, conversation.id, limit=6, after=reset_at, latest=True)
-        # Walk only consecutive completed turns and skip short continuations.
-        # An intervening substantive topic or incomplete pair stops inheritance.
-        for index in range(len(messages) - 1, 0, -2):
-            user_message, assistant_message = messages[index - 1:index + 1]
-            if (
-                user_message.role != "user" or assistant_message.role != "assistant"
-                or user_message.ask_session_id is None
-                or user_message.ask_session_id != assistant_message.ask_session_id
-            ):
-                break
-            if not is_trip_continuation(user_message.content):
-                previous = user_message.content
-                previous_day = local_datetime(user_message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
-                break
-    trip = parse_trip_request(question, admission_day, previous, previous_day)
-    policy = current_ask_execution_policy()
-    conversational_trip = policy is not None and policy.policy_version in CONVERSATIONAL_TRIP_POLICY_VERSIONS
-    if conversational_trip:
-        fresh_trip = parse_conversational_trip(question, admission_day)
-        if not is_trip_continuation(question):
-            trip = None
-        if fresh_trip is not None:
-            trip = fresh_trip
-        elif is_trip_continuation(question) or parse_itinerary_reply(question, admission_day) is not None:
-            # Recover only consecutive completed user/assistant pairs from
-            # this conversation, after the user's memory reset fence.
-            recent = await repo.list_messages(user_id, conversation.id, limit=6, after=reset_at, latest=True)
-            pairs = []
-            for index in range(len(recent) - 1, 0, -2):
-                user_message, assistant_message = recent[index - 1:index + 1]
+    message_count = conversation.message_count
+    choice = agent.choice if agent else None
+    if choice is not None and agent is not None:
+        if reset_at is not None and reset_at > turn_started_at:
+            raise conflict("The conversation changed while deciding how to pack.")
+        conversational_trip = True
+        trip = agent.trip
+        saved_answer = None
+        if choice.action == "read":
+            saved_answer = await read_saved_packing_answer(
+                session, user_id, conversation.id, "read saved packing list", effective_locale,
+            ) or ("No saved packing list in this chat." if lang_subtag(effective_locale) == "en"
+                  else "这段对话里还没有行李清单。")
+    else:
+        previous = None
+        previous_day = None
+        if settings.ENABLE_ASK_CONVERSATIONS and is_trip_continuation(question):
+            messages = await repo.list_messages(user_id, conversation.id, limit=6, after=reset_at, latest=True)
+            # Walk only consecutive completed turns and skip short continuations.
+            # An intervening substantive topic or incomplete pair stops inheritance.
+            for index in range(len(messages) - 1, 0, -2):
+                user_message, assistant_message = messages[index - 1:index + 1]
                 if (
                     user_message.role != "user" or assistant_message.role != "assistant"
                     or user_message.ask_session_id is None
                     or user_message.ask_session_id != assistant_message.ask_session_id
                 ):
                     break
-                pairs.append(user_message)
-            prior_rows = {
-                row.id: row for row in await session.scalars(select(AskSession).where(
-                    AskSession.user_id == user_id,
-                    AskSession.id.in_([message.ask_session_id for message in pairs]),
-                ))
-            }
-            pending = None
-            for message in reversed(pairs):
-                if message.ask_session_id is None:
-                    pending = None
-                    continue
-                row = prior_rows.get(message.ask_session_id)
-                prior_context = (row.context or {}) if row is not None else {}
-                pending_state = restore_trip(prior_context.get("pending_trip"), message.content)
-                if pending_state is None and is_trip_continuation(question):
-                    pending_state = trip_from_context(prior_context.get("resolved_trip"))
-                if pending_state is not None:
-                    pending = pending_state
-                elif prior_context.get("failure_reason"):
-                    # Older clients may already have hit the single-outfit
-                    # fallback. Reconstruct from user messages, not assistant
-                    # assertions; never cross an unrelated completed turn.
-                    day = local_datetime(message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
-                    recovered = parse_conversational_trip(message.content, day)
-                    pending = recovered or (
-                        continue_conversational_trip(pending, message.content, day) if pending is not None else None
-                    )
-                else:
-                    pending = None
-            if pending is not None:
-                trip = continue_conversational_trip(pending, question, admission_day) or trip
-    message_count = conversation.message_count
-    # A new explicit itinerary wins over a generic "what to pack" read.
-    saved_answer = (
-        await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
-        if trip is None else None
-    )
-    if trip is None and saved_answer is None:
-        return None
+                if not is_trip_continuation(user_message.content):
+                    previous = user_message.content
+                    previous_day = local_datetime(user_message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
+                    break
+        trip = parse_trip_request(question, admission_day, previous, previous_day)
+        policy = current_ask_execution_policy()
+        conversational_trip = policy is not None and policy.policy_version in CONVERSATIONAL_TRIP_POLICY_VERSIONS
+        if conversational_trip:
+            fresh_trip = parse_conversational_trip(question, admission_day)
+            if not is_trip_continuation(question):
+                trip = None
+            if fresh_trip is not None:
+                trip = fresh_trip
+            elif is_trip_continuation(question) or parse_itinerary_reply(question, admission_day) is not None:
+                # Recover only consecutive completed user/assistant pairs from
+                # this conversation, after the user's memory reset fence.
+                recent = await repo.list_messages(user_id, conversation.id, limit=6, after=reset_at, latest=True)
+                pairs = []
+                for index in range(len(recent) - 1, 0, -2):
+                    user_message, assistant_message = recent[index - 1:index + 1]
+                    if (
+                        user_message.role != "user" or assistant_message.role != "assistant"
+                        or user_message.ask_session_id is None
+                        or user_message.ask_session_id != assistant_message.ask_session_id
+                    ):
+                        break
+                    pairs.append(user_message)
+                prior_rows = {
+                    row.id: row for row in await session.scalars(select(AskSession).where(
+                        AskSession.user_id == user_id,
+                        AskSession.id.in_([message.ask_session_id for message in pairs]),
+                    ))
+                }
+                pending = None
+                for message in reversed(pairs):
+                    if message.ask_session_id is None:
+                        pending = None
+                        continue
+                    row = prior_rows.get(message.ask_session_id)
+                    prior_context = (row.context or {}) if row is not None else {}
+                    pending_state = restore_trip(prior_context.get("pending_trip"), message.content)
+                    if pending_state is None and is_trip_continuation(question):
+                        pending_state = trip_from_context(prior_context.get("resolved_trip"))
+                    if pending_state is not None:
+                        pending = pending_state
+                    elif prior_context.get("failure_reason"):
+                        # Older clients may already have hit the single-outfit
+                        # fallback. Reconstruct from user messages, not assistant
+                        # assertions; never cross an unrelated completed turn.
+                        day = local_datetime(message.created_at, timezone, settings.DEFAULT_TIMEZONE).date()
+                        recovered = parse_conversational_trip(message.content, day)
+                        pending = recovered or (
+                            continue_conversational_trip(pending, message.content, day) if pending is not None else None
+                        )
+                    else:
+                        pending = None
+                if pending is not None:
+                    trip = continue_conversational_trip(pending, question, admission_day) or trip
+        # A new explicit itinerary wins over a generic "what to pack" read.
+        saved_answer = (
+            await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
+            if trip is None else None
+        )
+        if trip is None and saved_answer is None:
+            return None
     packing_repo = SqlAlchemyPackingListRepository(session)
     draft: PackingList | None = None
     intent: TripIntent | None = None
@@ -1200,7 +1218,7 @@ async def _answer_trip_turn(
                 session, user_id, conversation.id, "read saved packing list", effective_locale,
             ) or ("Your existing packing list is below." if english else "原来的行李清单就在下面。")
         elif trip.needs_clarification or trip.days is None or trip.destination is None or (
-            (trip.departure is None and not trip.local_outing)
+            (trip.departure is None and not trip.local_outing and choice is None)
             or (trip.departure is not None and trip.departure < today)
         ):
             # Ask just for genuinely missing/conflicting fields; retain known duration.
@@ -1208,7 +1226,9 @@ async def _answer_trip_turn(
                 is_trip=True, duration_days=trip.days, destination=trip.destination, scene=trip.scene,
                 departure_date=None if trip.date_assumed else trip.departure, single_outfit=trip.single_outfit or None,
             )
-            if trip.needs_clarification or (trip.departure is not None and trip.departure < today):
+            if choice and choice.action == "clarify" and choice.clarification:
+                answer_text = _strip_ordinal_leaks(choice.clarification)
+            elif trip.needs_clarification or (trip.departure is not None and trip.departure < today):
                 answer_text = (
                     "I've got the trip in mind. Let's confirm the itinerary and special requirements "
                     "in the packing form."
@@ -1220,7 +1240,7 @@ async def _answer_trip_turn(
                     missing_fields.append("where you're going" if english else "去哪儿")
                 if trip.days is None:
                     missing_fields.append("how long you'll be away" if english else "去几天")
-                if trip.departure is None and not trip.local_outing:
+                if trip.departure is None and not trip.local_outing and choice is None:
                     missing_fields.append("when you're leaving" if english else "什么时候出发")
                 answer_text = (
                     "Sure, I'll help you pack. Tell me " + ", and ".join(missing_fields) + "."
@@ -1247,7 +1267,7 @@ async def _answer_trip_turn(
             draft = await GeneratePackingList(packing_repo, weather).execute(
                 user_id, trip.destination, trip.days, [trip.scene], None, trip.departure,
                 effective_locale, prepare_only=True, single_outfit=trip.single_outfit,
-                season_reference=today if trip.local_outing and trip.departure is None else None,
+                season_reference=today if trip.departure is None else None,
             )
             plan = draft.plan_json or {}
             selected = plan.get("packing_items") or []
@@ -1310,6 +1330,8 @@ async def _answer_trip_turn(
         "response_locale": effective_locale, "has_wardrobe_context": has_wardrobe,
         "failure_reason": None, "answer_feedback_scope": "response_quality", "answer_kind": "packing",
     }
+    if choice:
+        context["agent_action"] = "packing_" + choice.action
     if intent is not None:
         context["trip_intent"] = {"is_trip": True, "duration_days": intent.duration_days}
     if conversational_trip and trip is not None:
@@ -1325,14 +1347,14 @@ async def _answer_trip_turn(
                   if english else "行李草稿在下面，出发日期和缺少的衣物还请确认。"),
     )
     ask_row = await SqlAlchemyAskRepository(session).create(
-        user_id=user_id, question=question, answer=answer_text, item_refs=[], context=context, tokens_used=0,
+        user_id=user_id, question=question, answer=answer_text, item_refs=[], context=context, tokens_used=tokens_used,
     )
     if request_id is not None:
         ask_row.client_request_id = request_id
         ask_row.request_fingerprint = request_hash
     session.add(AsyncJob(
         job_type=_JOB_TYPE, idempotency_key=f"{_JOB_TYPE}:{ask_row.id}",
-        user_id=user_id, target_id=ask_row.id, status="succeeded", attempts=1, cost_tokens=0,
+        user_id=user_id, target_id=ask_row.id, status="succeeded", attempts=1, cost_tokens=tokens_used,
     ))
     for role, content in (("user", question), ("assistant", answer_text)):
         await repo.append_message(
@@ -1342,7 +1364,7 @@ async def _answer_trip_turn(
     await session.flush()
     return AskResult(
         ask_session_id=ask_row.id, conversation_id=conversation.id, answer=answer_text,
-        item_refs=[], has_wardrobe_context=has_wardrobe, tokens_used=0,
+        item_refs=[], has_wardrobe_context=has_wardrobe, tokens_used=tokens_used,
         deltas=ConversationDeltas(reasoning=None, applied_constraints=[]),
         effective_locale=effective_locale, trip_intent=intent,
     )
@@ -1471,7 +1493,11 @@ async def answer_question(
         and settings.ENABLE_ASK_CONVERSATIONS and settings.ENABLE_DESIGNER_SESSIONS
         and not design_requested and not materials and not inspiration_only and focused_item_id is None
     )
-    if unified_implicit and policy is not None and policy.policy_version in GROUNDED_LOOKUP_POLICY_VERSIONS:
+    agent_routing = unified_implicit and policy is not None and policy.policy_version == AGENT_ROUTING_POLICY_VERSION
+    if (
+        not agent_routing and unified_implicit and policy is not None
+        and policy.policy_version in GROUNDED_LOOKUP_POLICY_VERSIONS
+    ):
         lookup = parse_exact_wardrobe_lookup(question)
         if lookup is not None:
             assert request_id is not None
@@ -1481,7 +1507,7 @@ async def answer_question(
                 turn_started_at=turn_started_at,
             )
     if (
-        companion and settings.ENABLE_DESIGNER_SESSIONS and settings.ENABLE_ASK_CONVERSATIONS
+        not agent_routing and companion and settings.ENABLE_DESIGNER_SESSIONS and settings.ENABLE_ASK_CONVERSATIONS
         and settings.ENABLE_PACKING_LIST and settings.ENABLE_PACKING_PLANNER
         and not materials and not inspiration_only and not design_requested and focused_item_id is None
     ):
@@ -1534,7 +1560,7 @@ async def answer_question(
     ).date()
     packing_answer = (
         await read_saved_packing_answer(session, user_id, conversation.id, question, effective_locale)
-        if designing and conversation_id is not None and settings.ENABLE_PACKING_LIST else None
+        if not agent_routing and designing and conversation_id is not None and settings.ENABLE_PACKING_LIST else None
     )
     date_policy = (
         designing and packing_answer is None and not inspiration_only
@@ -1884,6 +1910,18 @@ async def answer_question(
             for entry in behavior_signals.modified_categories
         ]
 
+    agent = None
+    exact = parse_exact_wardrobe_lookup(question) if agent_routing else None
+    if agent_routing and not conversation_only:
+        agent = AgentActions(
+            local_datetime(
+                request_created_at or turn_started_at, user_settings.timezone if user_settings else None,
+                settings.DEFAULT_TIMEZONE,
+            ).date(),
+            [question, *(m.content for m in recent_messages if m.role == "user")],
+            packing=settings.ENABLE_PACKING_LIST and settings.ENABLE_PACKING_PLANNER and not read_only,
+            exact=exact is not None,
+        )
     butler = None
     if tooling and not inspiration_only and packing_answer is None:
         butler = AskButler(
@@ -1918,6 +1956,7 @@ async def answer_question(
             read_only=read_only,
             compact=compact,
             conversation_only=conversation_only,
+            agent_actions=agent,
         )
     system_prompt = _build_system_prompt(
         user_id,
@@ -2064,6 +2103,8 @@ async def answer_question(
         answer = LlmAnswer(response, 0)
     elif butler is not None and isinstance(llm, ToolCallingLlm):
         composed_prompt = system_prompt + butler.prompt_context
+        if agent is not None:
+            composed_prompt += "\n" + agent.prompt
         prompt_state = conversation_context
         logger.info(
             "ask.prompt.composed",
@@ -2122,6 +2163,22 @@ async def answer_question(
                 json_mode=structured,
                 max_rounds=min(2, round_cap) if butler.direct_material_verification else round_cap,
             )
+        if agent is not None and tool_answer.failure_reason is None:
+            if agent.lookup and exact is not None and request_id is not None:
+                return await _answer_exact_wardrobe_turn(
+                    session, user_id, conversation, lookup=exact, question=question, locale=locale,
+                    request_id=request_id, request_hash=request_hash, observed_revision=observed_revision,
+                    turn_started_at=turn_started_at, tokens_used=tool_answer.tokens_used,
+                )
+            if agent.choice is not None and not butler.brief_updated:
+                picked = await _answer_trip_turn(
+                    session, user_id, conversation, question=question, locale=locale, weather=weather,
+                    request_id=request_id, request_hash=request_hash, observed_revision=observed_revision,
+                    turn_started_at=turn_started_at, request_created_at=request_created_at,
+                    durable_commit=durable_commit, agent=agent, tokens_used=tool_answer.tokens_used,
+                )
+                if picked is not None:
+                    return picked
         used_tools = tool_answer.used
         tool_trace = tool_answer.tool_trace
         failure_reason = tool_answer.failure_reason
@@ -2179,6 +2236,7 @@ async def answer_question(
     # than guess from substrings.
     focus_is_rejection = False
     trip_intent: TripIntent | None = None
+    turn_kind = None
     suppressed_reply = False
     if packing_answer is not None or inspiration_only:
         item_refs = [str(item.id) for item in inspired_outfit]
@@ -2210,6 +2268,10 @@ async def answer_question(
             data = cast(dict[str, Any], parsed_data)
             parsed_deltas = _extract_conversation_deltas(data)
             trip_intent = _extract_trip_intent(data)
+            if agent_routing and data.get("turn_kind") in (
+                "chat", "question", "wardrobe_lookup", "preference", "design",
+            ):
+                turn_kind = str(data["turn_kind"])
             if butler is not None:
                 verified = await butler.resolve_reply(
                     data.get("reply_kind"),
@@ -2299,6 +2361,21 @@ async def answer_question(
     ):
         partial = await butler.partial_advice()
         if partial:
+            partial_items, answer_text = partial
+            item_refs = [str(item.id) for item in partial_items]
+            failure_reason = "incomplete_outfit"
+    if (
+        agent_routing and not verified_outfit and item_refs and butler is not None and butler.brief_updated
+        and "[[item:" in answer_text.lower() and not materials
+    ):
+        # Garment markers are private to verified outfit narration. Partial
+        # suggestions must not leak positions or name unselected pieces.
+        answer_text = (
+            "These are individual suggestions. I haven't saved a complete outfit."
+            if ctx.locale == "en" else "先给你看这几件可以考虑的单品，还没有保存成套搭配。"
+        )
+        partial = await butler.partial_advice()
+        if partial is not None:
             partial_items, answer_text = partial
             item_refs = [str(item.id) for item in partial_items]
             failure_reason = "incomplete_outfit"
@@ -2428,6 +2505,7 @@ async def answer_question(
         "failure_reason": failure_reason,
         **({"narration_source": narration_source} if narration_source is not None else {}),
         **({"prompt_scope": "conversation_only"} if conversation_only else {}),
+        **({"agent_intent": turn_kind} if turn_kind else {}),
         **({"answer_feedback_scope": "response_quality"}
            if failure_reason or packing_answer is not None or (unified_implicit and not item_refs) else {}),
     }

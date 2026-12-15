@@ -14,7 +14,7 @@ from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
 from app.application.ports.llm_context import (
-    SELF_CORRECTION_POLICY_VERSION,
+    AGENT_ROUTING_POLICY_VERSION,
     ProviderRequestLedgerError,
     current_ask_execution_policy,
 )
@@ -67,8 +67,19 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
         async def ask_with_tools(self, system_prompt, question, tools, execute, **kwargs):
             calls.append(question)
             policy = current_ask_execution_policy()
-            assert policy is not None and policy.policy_version == SELF_CORRECTION_POLICY_VERSION
+            assert policy is not None and policy.policy_version == AGENT_ROUTING_POLICY_VERSION
             names = {tool.name for tool in tools}
+            if question in (LOOKUP, LOOKUP_MISS):
+                assert "lookup_exact" in names
+                assert (await execute("lookup_exact", {})).content["selected"] == "lookup"
+                return ToolAskAnswer("", 21)
+            if question == TRIP:
+                assert {"plan_packing", "update_design_brief"}.issubset(names)
+                result = await execute("plan_packing", {
+                    "action": "draft", "destination": "苏州", "days": 5, "departure": "下周",
+                })
+                assert result.content["selected"] == "draft"
+                return ToolAskAnswer("", 21)
             if question in (CHAT, PREFERENCE):
                 assert not names
                 assert "Wardrobe evidence is intentionally omitted" in system_prompt
@@ -285,7 +296,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                         assert saved["context"]["answer_feedback_scope"] == "response_quality"
                     if question == LOOKUP:
                         assert saved["item_refs"] == [ids["top", "gray"]]
-                        assert saved["tokens_used"] == 0
+                        assert saved["tokens_used"] == 21
                         assert saved["context"]["answer_kind"] == "wardrobe_lookup"
                         assert "灰色棉质上衣" in saved["answer"]
                         assert saved["context"]["answer_feedback_scope"] == "response_quality"
@@ -293,7 +304,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                             SELECT count(*) FROM agent_provider_requests WHERE run_id=:run
                         """), {"run": run}) == 0
                     if question == LOOKUP_MISS:
-                        assert saved["item_refs"] == [] and saved["tokens_used"] == 0
+                        assert saved["item_refs"] == [] and saved["tokens_used"] == 21
                         assert saved["context"]["answer_kind"] == "wardrobe_lookup"
                         assert "没找到红色羊毛上衣" in saved["answer"]
                         assert await db.scalar(text("""
@@ -307,7 +318,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                               AND preference_type='color' AND preference_value='blue' AND polarity='positive'
                         """), {"owner": owner}) == 1
                     if question == TRIP:
-                        assert saved["tokens_used"] == 0
+                        assert saved["tokens_used"] == 21 and saved["context"]["agent_action"] == "packing_draft"
                         saved_trip = (await db.execute(text("""
                             SELECT id,items,plan_json FROM packing_lists
                             WHERE user_id=:owner AND conversation_id=:conv
@@ -336,7 +347,9 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 assert await db.scalar(text("""
                     SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
                 """), {"conv": conv}) == revision
-        assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE]
+        assert calls == [
+            DESIGN, CHAT, LOOKUP, LOOKUP_MISS, LOOKUP_MIXED, PREFERENCE, TRIP, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE,
+        ]
     finally:
         await engine.dispose()
 

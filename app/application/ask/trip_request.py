@@ -8,24 +8,16 @@ _PACK = re.compile(
     r"打包|行李清单|打包清单|带些什么|带什么衣服|带哪些衣服|packing list|pack (?:my|some|clothes|for)", re.I,
 )
 LOCAL_DESTINATIONS = frozenset({"附近", "周边", "本地", "近郊", "周围", "周遭"})
-_LOCAL_OUTING = re.compile(
-    r"(?:附近|周边|周围|本地|近郊|周遭)\s*(?:游|走走|逛|玩|转|度假|散心|待|短途|旅行|出行|住|过夜)"
-)
-_LOCAL_REPLY = re.compile(r"(?:(?:我想|就)?(?:去|在))?(?:附近|周边|周围|本地|近郊|周遭)(?:玩|逛|住|待|游)?")
-_BAG = re.compile(r"(?:行李|衣物|衣服|行囊|行装|旅行箱|换洗)(?:清单|怎么带|带什么|带哪些|怎么收拾|怎么打包)")
-_BAG_ACTION = re.compile(r"(?:列|理|整理|收拾|准备|安排|带|备|装|打包).{0,6}(?:行李|行囊|行装|旅行箱|换洗|衣物|衣服清单)")
+_LOCAL_OUTING = re.compile(r"(?:附近|周边|周围|本地|近郊|周遭)(?:游|走走|逛|玩|转|度假|散心|待|短途|旅行|出行)")
 _CLOTHES = re.compile(r"(?:衣服|衣物|行李|穿搭|换洗|衣裤|外套|带什么穿)")
 _SINGLE = re.compile(r"(?<![\d十])(?:一|1)套(?:衣服|衣物|穿搭|搭配|衣裤|就够|够了|[，。！, ]|$)")
 _TRAVEL = re.compile(r"旅行|旅游|出差|度假|玩一圈|去.{1,14}玩|出行|\b(?:trip|travel|vacation)\b", re.I)
 _DURATION = re.compile(
     r"(?<![\d.])(\d{1,3})\s*(?:天|日游|days?\b)|"
-    r"(?<![一二两三四五六七八九十])([一二两三四五六七八九十]{1,3})(?:天|日游)", re.I,
+    r"(?<![一二两三四五六七八九十])([一二两三四五六七八九十]{1,3})天", re.I,
 )
 _ZH_DAYS = {word: i for i, word in enumerate("一二三四五六七八九十", start=1)} | {"两": 2}
-_CITY = re.compile(
-    r"(?:去|到|前往)([\u4e00-\u9fff]{1,12}?)(?=玩|旅游|旅行|出差|度假|[，。！、,]|$|"
-    r"(?:待|住|呆|停留)?\s*(?:\d{1,3}|[一二两三四五六七八九十]{1,3})(?:天|日游))"
-)
+_CITY = re.compile(r"(?:去|到)([\u4e00-\u9fff]{1,12}?)(?:玩(?:一圈)?|旅游|旅行|出差|度假|[，。！、,]|$)")
 _EN_CITY = re.compile(r"\b(?:to|in) ([A-Za-z][A-Za-z -]{0,40}?)(?= for | on | next |[,.!?]|$)", re.I)
 _NEXT_WEEKDAY = re.compile(r"(?<!下)下(?:周|星期|礼拜)([一二三四五六日天])")
 _WEEKDAYS = "一二三四五六日天"
@@ -97,25 +89,15 @@ def parse_trip_request(
         local_day = previous_day or local_day
         inherited = True
     nearby = _LOCAL_OUTING.search(question)
-    # Identify the action independently of a travel verb. A packing list
-    # with an itinerary is actionable even when phrased as a terse noun phrase.
-    luggage = _BAG.search(question) or _BAG_ACTION.search(question)
-    packing = luggage or _PACK.search(question) or re.search(
+    packing = _PACK.search(question) or re.search(
         r"(?:带|装|备)(?:上|好)?(?:一|1)套(?:衣服|衣物|穿搭|[，。！, ]|$)", question,
     )
     if _COMPLEX.search(question) or not packing:
         return None
-    duration = _DURATION.search(question)
-    has_place = _CITY.search(question) or _EN_CITY.search(question)
-    itinerary = _TRAVEL.search(question) or nearby or (duration and (has_place or _CLOTHES.search(question)))
-    if not itinerary and not (luggage and (duration or has_place or _BAG_ACTION.search(question))):
+    # Explicit packing + clothing + duration also works without a formal trip keyword.
+    if not (_TRAVEL.search(question) or nearby or (_DURATION.search(question) and _CLOTHES.search(question))):
         return None
-    if re.search(
-        r"快递|外卖|寄出|寄给|搬家|退货|打包带走|压缩包|(?:不想|别|不用)带|"
-        r"(?:不要|不必|不用|别|取消|无需)(?:帮我)?(?:列|整理|收拾|准备|安排|打包)|"
-        r"查看|翻看|查一下|上次的|之前的|之前那|上次那|原来的|刚才|这份|[「」『』“”]",
-        question,
-    ):
+    if re.search(r"快递|外卖|寄出|寄给|搬家|退货|打包带走|压缩包|(?:不想|别|不用)带", question):
         return None
     single = bool(_SINGLE.search(question)) and not re.search(
         r"每天|一天一套|各一套|再带|另带|[2-9两二三四五六七八九十]套", question,
@@ -131,7 +113,6 @@ def parse_trip_request(
     durations = {
         int(match.group(1)) if match.group(1) else _duration(match.group(2))
         for match in _DURATION.finditer(question)
-        if not question[match.end():].startswith(("后", "前"))
     }
     days = next(iter(durations)) if len(durations) == 1 else None
     if days is not None and not 2 <= days <= 90:
@@ -143,9 +124,7 @@ def parse_trip_request(
     if not cities:
         cities = {match.group(1).strip() for match in _EN_CITY.finditer(question)}
     city = next(iter(cities)) if len(cities) == 1 else None
-    if not cities and (nearby or any(
-        part.strip() in LOCAL_DESTINATIONS for part in re.split(r"[，,。；;、]", question)
-    )):
+    if nearby and not cities:
         city = "附近"
     dates: set[date] = set()
     invalid_date = False
@@ -220,21 +199,7 @@ def parse_itinerary_reply(question: str, local_day: date) -> TripRequest | None:
     arrival: str | None = None
     unmatched: list[str] = []
     for part in parts:
-        # Keep a destination and a duration together when punctuation is omitted.
-        duration_match = _DURATION.search(part)
-        if (
-            duration_match and duration_match.end() == len(part)
-            and _LOCAL_REPLY.fullmatch(part[:duration_match.start()])
-        ):
-            if city is not None:
-                return None
-            city = "附近"
-            part = duration_match.group()
-        if _LOCAL_REPLY.fullmatch(part):
-            if city is not None:
-                return None
-            city = "附近"
-        elif match := _REPLY_DURATION.fullmatch(part):
+        if match := _REPLY_DURATION.fullmatch(part):
             if days is not None:
                 return None
             raw = match.group(1)
@@ -273,7 +238,7 @@ def parse_itinerary_reply(question: str, local_day: date) -> TripRequest | None:
         city = unmatched[0]
     if not any((city, days, departure, arrival)):
         return None
-    if city is not None and city not in LOCAL_DESTINATIONS and days is None and departure is None and arrival is None:
+    if city is not None and days is None and departure is None and arrival is None:
         if not re.search(r"旅游|旅行|度假|出差|玩$|(?:市|县|区|省|国)$", question):
             return None
     return TripRequest(
@@ -330,7 +295,7 @@ def trip_from_context(raw: object) -> TripRequest | None:
         (city is not None and (not isinstance(city, str) or not 1 <= len(city) <= 120))
         or (days is not None and (type(days) is not int or not 1 <= days <= 90))
         or (departure is not None and not isinstance(departure, str))
-        or scene not in ("casual", "business")
+        or scene not in ("casual", "business", "sport", "dinner", "beach", "formal")
         or (arrival is not None and arrival not in ("早上", "上午", "中午", "下午", "晚上", "晚间", "凌晨"))
     ):
         return None

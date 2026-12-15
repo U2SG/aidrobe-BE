@@ -1,5 +1,6 @@
 """Actual natural-language travel request and follow-up through Durable Ask."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -8,8 +9,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from temporalio.testing import ActivityEnvironment
 
+from app.application.durable.execution_policy import choose_ask_execution_policy
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
+from app.application.ports.llm_context import SELF_CORRECTION_POLICY_VERSION
 from app.common.season import current_season
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
@@ -20,6 +23,17 @@ from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 
 QUESTION = "我打算下周去苏州玩一圈，去5天吧，帮我打包一份衣物"
+
+
+@pytest.fixture(autouse=True)
+def legacy_pinned_trip_policy(monkeypatch):
+    """Old runs must replay without a model charge. V20 is covered in test_unified_ask."""
+    def pinned(*args, **kwargs):
+        original = choose_ask_execution_policy(*args, **kwargs)
+        assert original is not None
+        return replace(original, policy_version=SELF_CORRECTION_POLICY_VERSION)
+
+    monkeypatch.setattr("app.infrastructure.durable.runtime_effects.choose_ask_execution_policy", pinned)
 
 
 class NoModel:

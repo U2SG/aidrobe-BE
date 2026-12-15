@@ -18,6 +18,7 @@ from sqlalchemy import Select, func, nulls_last, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.application.ask.agent_actions import AgentActions
 from app.application.ask.candidate_search import DESIGNER_SAMPLE_LIMIT, plan_feasible_sets, position_fingerprint
 from app.application.ask.design_date import contains_conflicting_iso_date
 from app.application.ask.design_types import PreferenceOverride, StylingConstraints
@@ -479,6 +480,7 @@ class AskButler:
         read_only: bool = False,
         compact: bool = False,
         conversation_only: bool = False,
+        agent_actions: AgentActions | None = None,
     ) -> None:
         self.session = session
         self.user_id = user_id
@@ -702,6 +704,9 @@ class AskButler:
                 spec=replace(brief_spec, max_successful_calls=1, setup_optional=optional_design),
                 handler=self.update_design_brief,
             ))
+        self.agent_actions = agent_actions
+        if agent_actions is not None:
+            tools = [*agent_actions.tools(), *tools]
         self.registry = ToolRegistry(
             [] if self.conversation_only else tools,
             timeout_ms=max(1, int(get_settings().ASK_TOOL_TOTAL_TIMEOUT_SECONDS * 1000)),
@@ -948,6 +953,8 @@ class AskButler:
         return details
 
     async def update_design_brief(self, raw: dict[str, Any]) -> ToolResult:
+        if self.agent_actions and (self.agent_actions.choice or self.agent_actions.lookup):
+            return ToolResult({"error": "another action selected"}, "")
         if self.design_constraints is None:
             return ToolResult({"error": "no design session"}, "")
         try:
