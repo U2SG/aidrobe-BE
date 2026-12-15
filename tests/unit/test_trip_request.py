@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -119,3 +119,29 @@ def test_specific_weekday_and_legacy_pending_trip(day: str, target: int) -> None
     assert intent and (intent.destination, intent.departure_date, intent.duration_days) == ("苏州", trip.departure, 3)
     followup = parse_itinerary_reply(day + "出发", DAY)
     assert followup is not None and followup.departure == trip.departure
+
+
+@pytest.mark.parametrize("question", [
+    "我想在附近玩两天，打包一套衣服", "去周边玩2天，只带一套", "在附近逛两天，帮我准备一套衣服",
+])
+def test_nearby_single_outfit_needs_neither_calendar_date_nor_location(question):
+    trip = parse_conversational_trip(question, DAY)
+    assert trip and trip.local_outing and trip.days == 2 and trip.single_outfit
+    assert not trip.needs_clarification and trip.departure is None and not trip.date_assumed
+    restored = trip_from_context(pending_trip_context(trip))
+    assert restored and restored.single_outfit
+    failed = {"failure_reason": "invalid_output"}
+    stamp = datetime(2026, 12, 15, tzinfo=UTC)
+    intent = saved_trip_intent(failed, question, stamp)
+    assert intent and intent.single_outfit and intent.duration_days == 2 and intent.departure_date is None
+    assert saved_trip_intent({}, question, stamp) is None
+    assert saved_trip_intent(failed, "明天" + question, stamp) is None
+
+
+def test_nearby_outing_respects_negation_constraints_and_daily_changes():
+    for question in ("在附近玩两天，不要打包衣服", "去附近玩两天打包外卖", "附近玩两天穿什么"):
+        assert parse_conversational_trip(question, DAY) is None
+    daily = parse_conversational_trip("在附近玩两天，帮我打包，每天一套衣服", DAY)
+    assert daily and not daily.single_outfit
+    restricted = parse_conversational_trip("附近玩两天，只带一套衣服，不穿裙子", DAY)
+    assert restricted and restricted.needs_clarification

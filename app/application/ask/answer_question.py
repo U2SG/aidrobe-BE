@@ -384,6 +384,7 @@ class TripIntent:
     destination: str | None = None
     departure_date: date | None = None
     scene: str | None = None
+    single_outfit: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -936,15 +937,26 @@ def _summarize_old_messages(messages: list[AskMessage]) -> str | None:
     return " | ".join(reversed(parts)) or None
 
 
-def saved_trip_intent(context: dict[str, Any] | None, question: str) -> TripIntent | None:
+def saved_trip_intent(
+    context: dict[str, Any] | None, question: str, created_at: datetime | None = None,
+) -> TripIntent | None:
     intent = _extract_trip_intent(context or {})
+    # Offer a user-triggered recovery for failed, undated nearby outings.
+    # Read only the original question, never rebase a historical departure.
+    if intent is None and created_at and (context or {}).get("failure_reason") in (
+        "invalid_output", "unverified_outfit", "budget_exhausted",
+    ):
+        trip = parse_conversational_trip(question, created_at.date())
+        if trip and trip.local_outing and trip.days and trip.departure is None and not trip.needs_clarification:
+            return TripIntent(True, trip.days, trip.destination, None, trip.scene, trip.single_outfit or None)
     if intent is None:
         return None
     pending = restore_trip((context or {}).get("pending_trip"), question)
     if pending is None:
         return intent
     return TripIntent(True, pending.days, pending.destination,
-                      None if pending.date_assumed else pending.departure, pending.scene)
+                      None if pending.date_assumed else pending.departure, pending.scene,
+                      pending.single_outfit or None)
 
 
 async def _replay_ask(service: StylingService, saved: AskSession) -> AskResult:
@@ -963,7 +975,7 @@ async def _replay_ask(service: StylingService, saved: AskSession) -> AskResult:
         tokens_used=saved.tokens_used or 0,
         deltas=ConversationDeltas(raw_deltas.get("reasoning"), raw_deltas.get("applied_constraints", [])),
         effective_locale=str(context.get("response_locale", "zh-CN")),
-        trip_intent=saved_trip_intent(context, saved.question),
+        trip_intent=saved_trip_intent(context, saved.question, saved.created_at),
         used=[ToolUse(str(entry["tool"]), str(entry["summary"])) for entry in used if isinstance(entry, dict)],
         tool_trace=[ToolTrace(**{key: entry[key] for key in trace_fields})
                     for entry in context.get("tool_trace", [])
@@ -1178,6 +1190,7 @@ async def _answer_trip_turn(
         existing = await load_conversation_packing_list(session, user_id, conversation.id)
         if (
             not trip.needs_clarification and existing is not None
+            and (existing.plan_json or {}).get("_single_outfit", False) == trip.single_outfit
             and existing.destination == trip.destination and existing.days == trip.days
             and existing.departure_date == trip.departure and existing.scenes
             and all(scene == trip.scene for scene in existing.scenes)
@@ -1187,12 +1200,13 @@ async def _answer_trip_turn(
                 session, user_id, conversation.id, "read saved packing list", effective_locale,
             ) or ("Your existing packing list is below." if english else "原来的行李清单就在下面。")
         elif trip.needs_clarification or trip.days is None or trip.destination is None or (
-            trip.departure is None or trip.departure < today
+            (trip.departure is None and not trip.local_outing)
+            or (trip.departure is not None and trip.departure < today)
         ):
             # Ask just for genuinely missing/conflicting fields; retain known duration.
             intent = TripIntent(
                 is_trip=True, duration_days=trip.days, destination=trip.destination, scene=trip.scene,
-                departure_date=None if trip.date_assumed else trip.departure,
+                departure_date=None if trip.date_assumed else trip.departure, single_outfit=trip.single_outfit or None,
             )
             if trip.needs_clarification or (trip.departure is not None and trip.departure < today):
                 answer_text = (
@@ -1206,7 +1220,7 @@ async def _answer_trip_turn(
                     missing_fields.append("where you're going" if english else "去哪儿")
                 if trip.days is None:
                     missing_fields.append("how long you'll be away" if english else "去几天")
-                if trip.departure is None:
+                if trip.departure is None and not trip.local_outing:
                     missing_fields.append("when you're leaving" if english else "什么时候出发")
                 answer_text = (
                     "Sure, I'll help you pack. Tell me " + ", and ".join(missing_fields) + "."
@@ -1232,7 +1246,8 @@ async def _answer_trip_turn(
             # single-outfit verification loop, no invented substitute forecast.
             draft = await GeneratePackingList(packing_repo, weather).execute(
                 user_id, trip.destination, trip.days, [trip.scene], None, trip.departure,
-                effective_locale, prepare_only=True,
+                effective_locale, prepare_only=True, single_outfit=trip.single_outfit,
+                season_reference=today if trip.local_outing and trip.departure is None else None,
             )
             plan = draft.plan_json or {}
             selected = plan.get("packing_items") or []
@@ -1279,9 +1294,9 @@ async def _answer_trip_turn(
             ).with_for_update(read=True).execution_options(populate_existing=True)))
             by_id = {item.id: item for item in owned}
             if set(by_id) != item_ids or any(
-                draft.departure_date is not None and not in_season(
+                not in_season(
                     season_tags_of(by_id[uuid.UUID(str(row["item_id"]))].season_tags),
-                    current_season(draft.departure_date + timedelta(days=int(row["day"]) - 1)),
+                    current_season((draft.departure_date or today) + timedelta(days=int(row["day"]) - 1)),
                 )
                 for row in rows
             ):

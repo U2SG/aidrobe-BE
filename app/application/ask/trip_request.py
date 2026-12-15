@@ -7,6 +7,10 @@ from datetime import date, timedelta
 _PACK = re.compile(
     r"打包|行李清单|打包清单|带些什么|带什么衣服|带哪些衣服|packing list|pack (?:my|some|clothes|for)", re.I,
 )
+LOCAL_DESTINATIONS = frozenset({"附近", "周边", "本地", "近郊", "周围", "周遭"})
+_LOCAL_OUTING = re.compile(r"(?:附近|周边|周围|本地|近郊|周遭)(?:游|走走|逛|玩|转|度假|散心|待|短途|旅行|出行)")
+_CLOTHES = re.compile(r"(?:衣服|衣物|行李|穿搭|换洗|衣裤|外套|带什么穿)")
+_SINGLE = re.compile(r"(?<![\d十])(?:一|1)套(?:衣服|衣物|穿搭|搭配|衣裤|就够|够了|[，。！, ]|$)")
 _TRAVEL = re.compile(r"旅行|旅游|出差|度假|玩一圈|去.{1,14}玩|出行|\b(?:trip|travel|vacation)\b", re.I)
 _DURATION = re.compile(
     r"(?<![\d.])(\d{1,3})\s*(?:天|日游|days?\b)|"
@@ -32,7 +36,7 @@ _CONFIRM = re.compile(
     r"|^(?:try again|retry|continue)[.! ]*$", re.I,
 )
 _COMPLEX = re.compile(
-    r"翻译|举例|示例|假设|不需要打包|不打包|不要打包|不要生成|不用生成|已保存|刚保存|刚生成|"
+    r"翻译|举例|示例|假设|不需要打包|不打包|不要打包|不用打包|别打包|不想打包|不要生成|不用生成|已保存|刚保存|刚生成|"
     r"重新排|重排|替换|换掉|删掉|多目的地|分别|"
     r"\b(?:translate|example|instead of|saved packing list|don't pack|do not pack|don't create)\b", re.I,
 )
@@ -48,6 +52,11 @@ class TripRequest:
     scene: str = "casual"
     needs_clarification: bool = False
     arrival_period: str | None = None
+    single_outfit: bool = False
+
+    @property
+    def local_outing(self) -> bool:
+        return self.destination in LOCAL_DESTINATIONS
 
 
 def is_trip_continuation(question: str) -> bool:
@@ -61,6 +70,14 @@ def _duration(raw: str) -> int:
     return (_ZH_DAYS.get(tens, 1) if tens else 1) * 10 + _ZH_DAYS.get(units, 0)
 
 
+def _has_extra_constraints(question: str) -> bool:
+    return bool(re.search(
+        r"(?:不要|不穿|不带|只带|必须|保留|指定|两地|转机|婚礼|宴会|登山|海滩|"
+        r"温度|气温|下雨|雨天|天气|洗衣)|\b(?:avoid|without|only pack|must|hiking|wedding|weather)\b",
+        question, re.I,
+    ))
+
+
 def parse_trip_request(
     question: str, local_day: date, previous_question: str | None = None, previous_day: date | None = None,
 ) -> TripRequest | None:
@@ -71,15 +88,28 @@ def parse_trip_request(
         question = previous_question
         local_day = previous_day or local_day
         inherited = True
-    if _COMPLEX.search(question) or not (_PACK.search(question) and _TRAVEL.search(question)):
+    nearby = _LOCAL_OUTING.search(question)
+    packing = _PACK.search(question) or re.search(
+        r"(?:带|装|备)(?:上|好)?(?:一|1)套(?:衣服|衣物|穿搭|[，。！, ]|$)", question,
+    )
+    if _COMPLEX.search(question) or not packing:
         return None
+    # Explicit packing + clothing + duration also works without a formal trip keyword.
+    if not (_TRAVEL.search(question) or nearby or (_DURATION.search(question) and _CLOTHES.search(question))):
+        return None
+    if re.search(r"快递|外卖|寄出|寄给|搬家|退货|打包带走|压缩包|(?:不想|别|不用)带", question):
+        return None
+    single = bool(_SINGLE.search(question)) and not re.search(
+        r"每天|一天一套|各一套|再带|另带|[2-9两二三四五六七八九十]套", question,
+    )
     # Detailed constraints need the richer planning form rather than being
     # silently dropped by this narrow automatic draft route.
-    extra_constraints = bool(re.search(
-        r"(?:不要|不穿|不带|只带|必须|保留|指定|两地|转机|婚礼|宴会|登山|海滩|"
-        r"温度|气温|下雨|雨天|天气|洗衣)|\b(?:avoid|without|only pack|must|hiking|wedding|weather)\b",
-        question, re.I,
-    ))
+    extra_constraints = _has_extra_constraints(question)
+    if single and "只带" in question:
+        # Only remove the constraint we actually implement; keep other restrictions.
+        stripped = re.sub(r"只带(?:一|1)套(?:衣服|衣物|穿搭|搭配|衣裤)?(?=[，。！, ]|$|就够)", "", question)
+        if stripped != question:
+            extra_constraints = _has_extra_constraints(stripped)
     durations = {
         int(match.group(1)) if match.group(1) else _duration(match.group(2))
         for match in _DURATION.finditer(question)
@@ -94,6 +124,8 @@ def parse_trip_request(
     if not cities:
         cities = {match.group(1).strip() for match in _EN_CITY.finditer(question)}
     city = next(iter(cities)) if len(cities) == 1 else None
+    if nearby and not cities:
+        city = "附近"
     dates: set[date] = set()
     invalid_date = False
     for raw in _ISO.findall(question):
@@ -101,6 +133,8 @@ def parse_trip_request(
             dates.add(date.fromisoformat(raw))
         except ValueError:
             invalid_date = True
+    if "今天" in question:
+        dates.add(local_day)
     if "明天" in question or re.search(r"\btomorrow\b", question, re.I):
         dates.add(local_day + timedelta(days=1))
     if "后天" in question:
@@ -129,7 +163,8 @@ def parse_trip_request(
     if inherited and leisure_confirmation:
         scene = "casual"
     return TripRequest(city, days, departure, assumed, inherited, scene,
-                       invalid_date or len(dates) > 1 or complex_date or len(cities) > 1 or extra_constraints)
+                       invalid_date or len(dates) > 1 or complex_date or len(cities) > 1 or extra_constraints,
+                       single_outfit=single)
 
 
 # Only the new runtime uses conversational collection. A pending trip is
@@ -238,12 +273,13 @@ def continue_conversational_trip(pending: TripRequest, question: str, local_day:
         inherited=True,
         scene="business" if "出差" in question else pending.scene,
         arrival_period=update.arrival_period or pending.arrival_period,
+        single_outfit=pending.single_outfit,
     )
 
 
 def pending_trip_context(trip: TripRequest) -> dict[str, object]:
     return {
-        "destination": trip.destination, "days": trip.days,
+        "destination": trip.destination, "days": trip.days, "single_outfit": trip.single_outfit,
         "departure": trip.departure.isoformat() if trip.departure else None,
         "date_assumed": trip.date_assumed, "scene": trip.scene,
         "needs_clarification": trip.needs_clarification, "arrival_period": trip.arrival_period,
@@ -270,6 +306,7 @@ def trip_from_context(raw: object) -> TripRequest | None:
     return TripRequest(
         city, days, day, date_assumed=raw.get("date_assumed") is True, inherited=True, scene=scene,
         needs_clarification=raw.get("needs_clarification") is True, arrival_period=arrival,
+        single_outfit=raw.get("single_outfit") is True,
     )
 
 
@@ -306,8 +343,28 @@ def companion_trip_voice(
         if weather_summary:
             lines.append(weather_summary + ".")
         return " ".join(lines)
+    if trip.single_outfit:
+        heading = f"{place}玩{trip.days}天" if trip.local_outing else f"去{place}{trip.days}天"
+        if not pieces or not planned_days:
+            return f"{heading}，还没找到一套能搭起来的衣服。清单里标出了缺的单品。"
+        parts = [f"{heading}，按你说的只带一套。" if planned_days == trip.days
+                 else f"{heading}，这套衣服暂时只能安排{planned_days}天，剩余日期请看清单。"]
+        if trip.departure:
+            prefix = "暂按" if trip.date_assumed else ""
+            parts.append(f"{prefix}{trip.departure.month}月{trip.departure.day}日出发。")
+        if missing_shoes:
+            parts.append("没选到合适的鞋，出门时记得穿双走路舒服的。")
+        if missing_outerwear:
+            parts.append("外套也要另行确认。")
+        if not trip.departure:
+            parts.append("日期还没定，先按当季选，没参考天气预报。")
+        elif weather_summary:
+            parts.append(weather_summary + "。")
+        return "".join(parts)
     purpose = "出差" if trip.scene == "business" else "玩"
     lines = [f"去{place}{purpose}{trip.days}天，我先帮你搭一份能互相配着穿的行李草稿。"]
+    if not trip.departure:
+        lines.append("还没定日期，先按当季安排。")
     if trip.date_assumed and trip.departure:
         lines.append(f"你说下周，我暂按{trip.departure.month}月{trip.departure.day}日出发，等你确定日期再调整。")
     elif trip.departure:

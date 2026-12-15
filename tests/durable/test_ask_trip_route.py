@@ -134,9 +134,10 @@ async def test_trip_draft_and_short_followup_never_enter_single_outfit_loop(
         await engine.dispose()
 
 
+@pytest.mark.parametrize("nearby", [False, True])
 @pytest.mark.parametrize("recover_legacy_failure", [False, True])
 async def test_conversational_trip_collects_followup_and_reuses_saved_list(
-    postgres_url, monkeypatch, recover_legacy_failure,
+    postgres_url, monkeypatch, recover_legacy_failure, nearby,
 ):
     settings = get_settings()
     for key, value in {
@@ -148,7 +149,7 @@ async def test_conversational_trip_collects_followup_and_reuses_saved_list(
         monkeypatch.setattr(settings, key, value)
     owner, conv, thread = uuid4(), uuid4(), str(uuid4())
     first = "我要出门旅游，帮我打个包吧"
-    details = "我要去苏州，3天，后天出发，晚上到"
+    details = "我想在附近玩两天，打包一套衣服" if nearby else "我要去苏州，3天，后天出发，晚上到"
     now = datetime.now(UTC)
     engine = create_async_engine(postgres_url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -182,6 +183,8 @@ async def test_conversational_trip_collects_followup_and_reuses_saved_list(
                                           role=role, content=content, created_at=stamp))
         target = (now - timedelta(seconds=1)).date() + timedelta(days=2) if recover_legacy_failure else None
         questions = ("再试一次", "继续") if recover_legacy_failure else (first, details, "再试一次")
+        if nearby and not recover_legacy_failure:
+            questions = (details, "再试一次")
         first_id = None
         for question in questions:
             run = str(uuid4())
@@ -222,12 +225,19 @@ async def test_conversational_trip_collects_followup_and_reuses_saved_list(
                 else:
                     assert len(packs) == 1
                     pack = packs[0]
-                    assert (pack["destination"], pack["days"], pack["departure_date"]) == ("苏州", 3, target)
-                    assert len(pack["plan_json"]["daily_outfits"]) == 3
                     assert pack["items"]
-                    assert answer["context"]["resolved_trip"]["arrival_period"] == "晚上"
+                    if nearby:
+                        assert (pack["destination"], pack["days"], pack["departure_date"]) == ("附近", 2, None)
+                        a, b = pack["plan_json"]["daily_outfits"]
+                        assert set(a["item_ids"]) == set(b["item_ids"])
+                        assert answer["context"]["resolved_trip"]["single_outfit"] is True
+                    else:
+                        assert (pack["destination"], pack["days"], pack["departure_date"]) == ("苏州", 3, target)
+                        assert len(pack["plan_json"]["daily_outfits"]) == 3
+                        assert answer["context"]["resolved_trip"]["arrival_period"] == "晚上"
                     if first_id is None:
-                        assert "晚上到" in answer["answer"] and "第1天" in answer["answer"]
+                        if not nearby:
+                            assert "晚上到" in answer["answer"] and "第1天" in answer["answer"]
                         first_id = pack["id"]
                     else:
                         assert pack["id"] == first_id

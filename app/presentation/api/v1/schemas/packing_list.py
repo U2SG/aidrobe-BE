@@ -24,6 +24,7 @@ class CreatePackingListRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     expected_revision: Annotated[int, Field(ge=0)] | None = None
     request_id: uuid.UUID | None = None
+    single_outfit: bool | None = None
 
 
 class UpdatePackingListRequest(BaseModel):

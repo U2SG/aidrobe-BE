@@ -305,6 +305,7 @@ async def build_trip_plan(
     departure_date: date | None = None,
     locale: str = "en-US",
     saved_outfit: tuple[int, list[str]] | None = None,
+    single_outfit: bool = False,
 ) -> TripPlan:
     """Build a per-day outfit plan + packing list + missing-item warnings.
 
@@ -336,6 +337,13 @@ async def build_trip_plan(
     trip_weather = max(observed, key=lambda w: w.rain_probability, default=None)
 
     occasions = scenes or ["casual"]
+    if single_outfit and departure_date is not None:
+        # One set must be wearable throughout, even on a season boundary.
+        seasons = {current_season(departure_date + timedelta(days=i)) for i in range(days)}
+        candidate_items = [
+            item for item in candidate_items
+            if all(in_season(season_tags_of(item.season_tags), season) for season in seasons)
+        ]
     engine_items = [_to_engine_item(i) for i in candidate_items]
     t = _TEXTS[locale]
     summaries = []
@@ -383,6 +391,8 @@ async def build_trip_plan(
                 item for item in engine_items
                 if target_date is None or in_season(item.season_tags, current_season(target_date))
             ]
+            if single_outfit and seen_items:
+                day_items = [item for item in day_items if item.item_id in seen_items]
             result = await engine.generate(
                 day_items,
                 weather=day_weather,
@@ -392,15 +402,18 @@ async def build_trip_plan(
                 relationship_edges=relationship_edges or [],
                 style_profile=style_profile or {},
                 fit_profile=fit_profile or {},
-                recent_worn_outfit_item_ids=[set(sig) for sig in prior_signatures],
-                avoid_exact_repeats=True,
+                recent_worn_outfit_item_ids=[] if single_outfit else [set(sig) for sig in prior_signatures],
+                avoid_exact_repeats=not single_outfit,
             )
-            if result.status != "ready" or not result.outfits:
+            best = next((
+                outfit for outfit in result.outfits
+                if not single_outfit or not seen_items or set(outfit.item_ids) == seen_items
+            ), None)
+            if result.status != "ready" or best is None:
                 # A failed day must not erase all later days. Persist a dated
                 # gap and continue checking the rest of the itinerary.
                 missing.append(MissingItem(category="daily_outfit", reason=t["day_gap"].format(day=day)))
                 continue
-            best = result.outfits[0]
             selected = list(best.item_ids)
             reuses = any(item_id in seen_items for item_id in selected)
             reasoning = _daily_reasoning(

@@ -91,6 +91,7 @@ async def create_packing_list(
         await resolve_user_locale(session, current_user.id),
         conversation_id=payload.conversation_id,
         expected_revision=payload.expected_revision,
+        single_outfit=payload.single_outfit is True,
         request_id=payload.request_id,
     )
     return render_packing_list(packing_list)

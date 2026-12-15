@@ -341,7 +341,8 @@ async def ask_history(
                 item_refs=refs,
                 item_ref_snapshots=_to_schema(row_snaps),
                 created_at=row.created_at,
-                trip_intent=_trip_intent_from_context(row.context, row.question),
+                trip_intent=_trip_intent_from_context(row.context, row.question, row.created_at),
+                failure_reason=_failure_reason(row.context),
                 weather_contexts=_weather_contexts_from_metadata(row.context),
                 styling=await _styling_from_metadata(session, current_user.id, row.context, action_date),
                 design_brief=_brief_from_metadata(row.context),
@@ -419,7 +420,10 @@ async def get_conversation(
             styling=await _styling_from_metadata(session, current_user.id, message.message_metadata, action_date),
             design_brief=_brief_from_metadata(message.message_metadata),
             item_refs=refs, item_ref_snapshots=_to_schema([by_item[ref] for ref in refs if ref in by_item]),
-            trip_intent=_trip_intent_from_context(turn.context, turn.question) if turn is not None else None,
+            trip_intent=(
+                _trip_intent_from_context(turn.context, turn.question, turn.created_at) if turn is not None else None
+            ),
+            failure_reason=_failure_reason(turn.context) if turn is not None else None,
             weather_contexts=_weather_contexts_from_metadata(turn.context) if turn is not None else [],
         ))
     settings = get_settings()
@@ -491,8 +495,15 @@ async def adopt_styling(
     return result
 
 
-def _trip_intent_from_context(context: dict[str, Any] | None, question: str) -> AskTripIntent | None:
-    intent = ask_uc.saved_trip_intent(context, question)
+def _failure_reason(context: dict[str, Any] | None) -> str | None:
+    code = (context or {}).get("failure_reason")
+    return code if isinstance(code, str) and code and code.isidentifier() and len(code) <= 64 else None
+
+
+def _trip_intent_from_context(
+    context: dict[str, Any] | None, question: str, created_at: datetime | None = None,
+) -> AskTripIntent | None:
+    intent = ask_uc.saved_trip_intent(context, question, created_at)
     return AskTripIntent.model_validate(intent, from_attributes=True) if intent else None
 
 

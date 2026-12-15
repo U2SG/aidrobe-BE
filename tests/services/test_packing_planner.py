@@ -241,3 +241,17 @@ async def test_partial_weather_coverage_and_dark_shoes_do_not_imply_waterproofne
     assert any("not a verified forecast" in reason for reason in plan.daily_outfits[1].reasoning)
     assert any("water resistance is not verified" in reason for reason in plan.daily_outfits[1].reasoning)
     assert all("handles rain" not in piece.reason for piece in plan.packing_items)
+
+
+async def test_share_one_outfit_across_days_without_using_summer_shoes_in_winter() -> None:
+    wardrobe = _full_wardrobe()
+    shoes = next(item for item in wardrobe if item.category == "shoes")
+    shoes.season_tags = {"tags": ["summer"]}
+    plan = await build_trip_plan(
+        candidate_items=wardrobe, scenes=["casual"], days=2, weather=None,
+        engine=RecommendationEngine(), departure_date=date(2026, 12, 15), single_outfit=True,
+    )
+    shared = {item.item_id for item in plan.packing_items}
+    assert shared and str(shoes.id) not in shared
+    assert [set(day.item_ids) for day in plan.daily_outfits] == [shared, shared]
+    assert [gap.category for gap in plan.missing_items] == ["shoes"]

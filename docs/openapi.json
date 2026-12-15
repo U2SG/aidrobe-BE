@@ -9327,6 +9327,17 @@
             },
             "type": "array",
             "title": "Weather Contexts"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
           }
         },
         "type": "object",
@@ -9503,6 +9514,17 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
           }
         },
         "type": "object",
@@ -9938,6 +9960,17 @@
               }
             ],
             "title": "Scene"
+          },
+          "single_outfit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Single Outfit"
           }
         },
         "type": "object",
@@ -11619,6 +11652,17 @@
               }
             ],
             "title": "Request Id"
+          },
+          "single_outfit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Single Outfit"
           }
         },
         "type": "object",

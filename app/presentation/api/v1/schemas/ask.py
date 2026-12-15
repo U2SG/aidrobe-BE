@@ -107,6 +107,7 @@ class AskConversationMessage(BaseModel):
     item_ref_snapshots: list[AskItemRefSnapshot] = Field(default_factory=list)
     trip_intent: AskTripIntent | None = None
     weather_contexts: list[AskWeatherContext] = Field(default_factory=list)
+    failure_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AskConversationResponse(BaseModel):
@@ -150,6 +151,7 @@ class AskTripIntent(BaseModel):
     destination: str | None = Field(default=None, exclude_if=lambda value: value is None)
     departure_date: DateValue | None = Field(default=None, exclude_if=lambda value: value is None)
     scene: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    single_outfit: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AskToolUse(BaseModel):
@@ -214,3 +216,4 @@ class AskHistoryItem(BaseModel):
     item_refs: list[str] = Field(default_factory=list)
     item_ref_snapshots: list[AskItemRefSnapshot] = Field(default_factory=list)
     created_at: datetime
+    failure_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)

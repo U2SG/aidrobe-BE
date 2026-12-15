@@ -20,15 +20,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ask.design_types import StylingConstraints
 from app.application.ask.styling import StylingService, conflict, fingerprint, lock_request
+from app.application.ask.trip_request import LOCAL_DESTINATIONS
 from app.application.ports.weather import WeatherInfo, WeatherPort
 from app.common import error_codes
 from app.common.exceptions import FriendlyException
 from app.common.item_labels import localized_item_name
+from app.common.local_time import local_datetime, utc_now
 from app.common.locale import DEFAULT_LOCALE
 from app.common.season import current_season, in_season, season_tags_of
 from app.config.settings import get_settings
 from app.infrastructure.persistence.models.ask_conversation import AskStylingRevision
 from app.infrastructure.persistence.models.packing_list import PackingList
+from app.infrastructure.persistence.models.user import UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
 from app.infrastructure.persistence.repositories.packing_list_repo import (
     SqlAlchemyPackingListRepository,
@@ -138,6 +141,8 @@ class GeneratePackingList:
         expected_revision: int | None = None,
         request_id: uuid.UUID | None = None,
         prepare_only: bool = False,
+        single_outfit: bool = False,
+        season_reference: date | None = None,
     ) -> PackingList:
         if not 1 <= days <= 90:
             raise FriendlyException(
@@ -166,7 +171,8 @@ class GeneratePackingList:
             request = _PackingRequest(
                 uuid.uuid5(uuid.NAMESPACE_URL, f"aidrobe:packing-list:{user_id}:{request_id}"),
                 fingerprint(
-                    "design-packing", conversation_id=conversation_id, expected_revision=expected_revision,
+                    "single-outfit-packing" if single_outfit else "design-packing",
+                    conversation_id=conversation_id, expected_revision=expected_revision,
                     destination=destination, days=days, scenes=scenes, weather_hint=weather_hint,
                     departure_date=departure_date,
                 ),
@@ -184,13 +190,26 @@ class GeneratePackingList:
         if expected_revision == 0 and request_id is None:
             raise FriendlyException(error_codes.VALIDATION_ERROR, "Ask packing requires a request ID", 422)
         source = await self._resolve_design_source(user_id, conversation_id, expected_revision)
+        if single_outfit and (
+            source is not None or not get_settings().ENABLE_PACKING_PLANNER
+            or len({canonical_packing_scene(scene) for scene in scenes}) != 1
+        ):
+            raise FriendlyException(
+                error_codes.VALIDATION_ERROR, "A shared outfit requires one occasion and no pinned design.", 422,
+                data={"reason": "packing_shared_outfit_conflict"},
+            )
+        if departure_date is None and season_reference is None and (destination in LOCAL_DESTINATIONS or single_outfit):
+            timezone = await self.repository.session.scalar(
+                select(UserSettings.timezone).where(UserSettings.user_id == user_id)
+            )
+            season_reference = local_datetime(utc_now(), timezone, get_settings().DEFAULT_TIMEZONE).date()
         candidates = await self.repository.list_candidate_items(user_id)
 
         # Skip items worn in the 7 days before departure — anchored to the trip,
         # not today, so items packed for a future trip are still available now.
         # Applied to BOTH paths (BE#68 review): the planner must also respect DB
         # wear history, not only the looks it plans within this trip.
-        anchor = departure_date if departure_date is not None else date.today()
+        anchor = departure_date or season_reference or date.today()
         since = anchor - timedelta(days=RECENT_WEAR_DAYS)
         recently_worn = await self.repository.recent_worn_item_ids(user_id, since, until=anchor)
         candidates = [item for item in candidates if item.id not in recently_worn]
@@ -201,7 +220,7 @@ class GeneratePackingList:
         if get_settings().ENABLE_PACKING_PLANNER:
             return await self._generate_with_planner(
                 user_id, destination, days, scenes, weather_hint, departure_date, candidates, locale, source, request,
-                prepare_only=prepare_only,
+                prepare_only=prepare_only, single_outfit=single_outfit, season_reference=season_reference,
                 ask_conversation_id=conversation_id if expected_revision == 0 else None,
             )
 
@@ -278,7 +297,7 @@ class GeneratePackingList:
         port plus both destination and departure date; every failure degrades to
         None for that day (planner falls back to the parsed weather hint), so a
         provider outage can never block list creation."""
-        if self.weather is None or not destination or departure_date is None:
+        if self.weather is None or not destination or departure_date is None or destination in LOCAL_DESTINATIONS:
             return None
         weather = self.weather
         forecast: list[WeatherInfo | None] = [None] * days
@@ -317,6 +336,8 @@ class GeneratePackingList:
         *,
         prepare_only: bool = False,
         ask_conversation_id: uuid.UUID | None = None,
+        single_outfit: bool = False,
+        season_reference: date | None = None,
     ) -> PackingList:
         # Lazy import breaks the planner<->generate import cycle (planner imports
         # SCENE_CATEGORIES from this module at load time).
@@ -406,7 +427,8 @@ class GeneratePackingList:
             days=days,
             weather=parse_weather_hint(weather_hint),
             daily_weather=daily_weather,
-            departure_date=departure_date,
+            departure_date=departure_date or season_reference,
+            single_outfit=single_outfit,
             engine=gen.engine,
             disliked_colors=disliked_colors,
             relationship_edges=relationship_edges,
@@ -430,6 +452,8 @@ class GeneratePackingList:
             for item_id in daily.item_ids
         ]
         plan_json = plan.to_dict()
+        if single_outfit:
+            plan_json["_single_outfit"] = True
         if request is not None:
             plan_json[_REQUEST_FINGERPRINT] = request.fingerprint
         packing_list = PackingList(

@@ -5611,6 +5611,11 @@ components:
             $ref: '#/components/schemas/AskWeatherContext'
           type: array
           title: Weather Contexts
+        failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Reason
       type: object
       required:
       - id
@@ -5711,6 +5716,11 @@ components:
           type: string
           format: date-time
           title: Created At
+        failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Reason
       type: object
       required:
       - ask_session_id
@@ -5982,6 +5992,11 @@ components:
           - type: string
           - type: 'null'
           title: Scene
+        single_outfit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Single Outfit
       type: object
       required:
       - is_trip
@@ -7085,6 +7100,11 @@ components:
             format: uuid
           - type: 'null'
           title: Request Id
+        single_outfit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Single Outfit
       type: object
       required:
       - days
