@@ -54,7 +54,7 @@ from app.application.ask.materials import (
     reference_comparison,
     reference_images,
 )
-from app.application.ask.packing_answer import read_saved_packing_answer
+from app.application.ask.packing_answer import read_saved_packing_answer, saved_packing_summary
 from app.application.ask.purchase_context import (
     PurchaseContinuation,
     explicit_purchase_choice,
@@ -1116,11 +1116,6 @@ async def _answer_trip_turn(
         conversational_trip = True
         trip = agent.trip
         saved_answer = None
-        if choice.action == "read":
-            saved_answer = await read_saved_packing_answer(
-                session, user_id, conversation.id, "read saved packing list", effective_locale,
-            ) or ("No saved packing list in this chat." if lang_subtag(effective_locale) == "en"
-                  else "这段对话里还没有行李清单。")
     else:
         previous = None
         previous_day = None
@@ -1221,8 +1216,8 @@ async def _answer_trip_turn(
             and all(scene == trip.scene for scene in existing.scenes)
             and (trip.departure is None or trip.departure >= today)
         ):
-            answer_text = await read_saved_packing_answer(
-                session, user_id, conversation.id, "read saved packing list", effective_locale,
+            answer_text = await saved_packing_summary(
+                session, user_id, conversation.id, effective_locale,
             ) or ("Your existing packing list is below." if english else "原来的行李清单就在下面。")
         elif trip.needs_clarification or trip.days is None or trip.destination is None or (
             (trip.departure is None and not trip.local_outing and choice is None)
@@ -1925,6 +1920,15 @@ async def answer_question(
     agent = None
     exact = parse_exact_wardrobe_lookup(question) if agent_routing else None
     if agent_routing and not conversation_only:
+        list_conversation_id = conversation.id
+
+        async def read_list() -> str | None:
+            summary = await saved_packing_summary(session, user_id, list_conversation_id, effective_locale)
+            if not summary:
+                return None
+            cleaned = sanitize_llm_text(summary.replace("\n", " "), max_len=3001)
+            return cleaned if len(cleaned) <= 3000 else cleaned[:3000] + " [partial]"
+
         agent = AgentActions(
             local_datetime(
                 request_created_at or turn_started_at, user_settings.timezone if user_settings else None,
@@ -1932,7 +1936,7 @@ async def answer_question(
             ).date(),
             [question, *(m.content for m in recent_messages if m.role == "user")],
             packing=settings.ENABLE_PACKING_LIST and settings.ENABLE_PACKING_PLANNER and not read_only,
-            exact=exact is not None,
+            exact=exact is not None, saved_list=read_list,
         )
     butler = None
     if tooling and not inspiration_only and packing_answer is None:

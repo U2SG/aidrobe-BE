@@ -29,6 +29,12 @@ async def read_saved_packing_answer(
         or any(request in text for request in _EDIT_REQUESTS)
     ):
         return None
+    return await saved_packing_summary(session, user_id, conversation_id, locale)
+
+
+async def saved_packing_summary(
+    session: AsyncSession, user_id: uuid.UUID, conversation_id: uuid.UUID, locale: str,
+) -> str | None:
     packing = await load_conversation_packing_list(session, user_id, conversation_id)
     if packing is None:
         return None

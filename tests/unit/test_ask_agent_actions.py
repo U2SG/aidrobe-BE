@@ -55,16 +55,24 @@ async def test_trip_exclusions_do_not_change_preferences_or_another_turn():
     assert other.choice and not other.choice.exclusions()
 
 
-@pytest.mark.parametrize("reference", [None, "让我看行李清单"])
-async def test_list_read_cannot_use_previous_turn_as_authorization(reference):
-    actions = AgentActions(DAY, ["我偏爱什么颜色？", "让我看行李清单"], packing=True, exact=False)
-    result = await actions.plan({"action": "read", "read_reference": reference})
-    assert result.content["error"] == "missing_current_list_request"
-    assert actions.choice is None and actions.trip is None
+async def test_list_read_is_evidence_and_cannot_short_circuit_the_current_question():
+    async def saved_list():
+        return "第 1 天：白色上衣"
+
+    actions = AgentActions(
+        DAY, ["我偏爱什么颜色？", "让我看行李清单"], packing=True, exact=False, saved_list=saved_list,
+    )
+    assert "error" in (await actions.plan({"action": "read"})).content
+    assert "error" in (await actions.read({"user_id": "someone else"})).content
+    result = await actions.read({})
+    assert result.content["saved_packing"] == "第 1 天：白色上衣"
+    assert actions.choice is None and actions.trip is None and not actions.lookup
 
 
-async def test_agent_can_resolve_an_implicit_current_request_to_reopen():
-    actions = AgentActions(DAY, ["把刚才那份再打开", "打包两天"], packing=True, exact=False)
-    result = await actions.plan({"action": "read", "read_reference": "刚才那份再打开"})
-    assert result.content["selected"] == "read"
-    assert actions.trip is None
+async def test_packing_disabled_does_not_expose_or_fetch_saved_list():
+    async def denied():
+        raise AssertionError("should not fetch")
+
+    actions = AgentActions(DAY, ["再看看"], packing=False, exact=False, saved_list=denied)
+    assert not actions.tools()
+    assert "error" in (await actions.read({})).content

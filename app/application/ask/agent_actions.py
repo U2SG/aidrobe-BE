@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 from typing import Any, Literal
 
@@ -15,11 +16,7 @@ from app.application.ports.llm import ToolResult, ToolSpec
 class PackingChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    action: Literal["draft", "clarify", "read"]
-    read_reference: str | None = Field(
-        None, min_length=1, max_length=160,
-        description="Required for read only. Exact current user phrase asking to see the packing list.",
-    )
+    action: Literal["draft", "clarify"]
     destination: str | None = Field(None, min_length=1, max_length=80, description="Exact user place, or omit")
     nearby: bool = Field(False, description="Local outing without a named destination")
     days: int | None = Field(None, ge=1, le=90, strict=True)
@@ -86,7 +83,11 @@ class PackingChoice(BaseModel):
 
 
 class AgentActions:
-    def __init__(self, today: date, evidence: list[str], *, packing: bool, exact: bool) -> None:
+    def __init__(
+        self, today: date, evidence: list[str], *, packing: bool, exact: bool,
+        saved_list: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> None:
+        self.saved_list = saved_list
         self.today = today
         self.evidence = evidence
         self.packing = packing
@@ -115,16 +116,15 @@ class AgentActions:
             instructions += " For this exact inventory question use lookup_exact alone for a full inventory check."
         if self.packing:
             instructions += (
-                " For packing, luggage or multi-day clothing planning use plan_packing alone first, "
+                " To create or revise a packing plan use plan_packing alone first, "
                 "including when one outfit is shared. Do not search or design a single outfit first. "
                 "The tool handles the wardrobe. Continue pending itineraries from recent user turns. "
                 "Use draft when ready. Dates are optional for nearby outings. Never invent facts. "
                 "Preserve all exclusions in excluded_categories or excluded_colors. "
                 "Never turn trip-only exclusions into permanent memory. Never silently drop a requirement. "
                 "Use clarify only for an essential missing fact or unsupported constraints, "
-                "and ask just that question. Read only if this message asks to see the packing list itself. "
-                "Quote that request verbatim from this message in read_reference. For a change of topic, "
-                "including recall of preferences after a trip, do not call plan_packing. "
+                "and ask just that question. For questions about the contents of an existing packing list, "
+                "use get_saved_packing and answer from that evidence. Never replan just to look something up. "
                 "No tool for negation, hypotheticals or translation. "
                 f"Local calendar day: {self.today.isoformat()} ({self.today:%A})."
             )
@@ -134,10 +134,16 @@ class AgentActions:
         tools = []
         if self.packing:
             tools.append(AskTool(ToolSpec(
-                "plan_packing", "Only for current luggage requests. Never for memory or general questions. "
-                "For read, quote the current request to show the packing list in read_reference.",
+                "plan_packing", "Create or revise a trip packing list, including a shared outfit. "
+                "Never use to read information, discuss plans or recall preferences.",
                 PackingChoice.model_json_schema(), max_successful_calls=1, replay_policy="reexecute",
             ), self.plan))
+            if self.saved_list is not None:
+                tools.append(AskTool(ToolSpec(
+                    "get_saved_packing", "Read the saved day-by-day luggage contents for this conversation.",
+                    {"type": "object", "properties": {}, "additionalProperties": False},
+                    max_successful_calls=1, replay_policy="reexecute",
+                ), self.read))
         if self.exact:
             tools.append(AskTool(ToolSpec(
                 "lookup_exact", "Check the full wardrobe for the exact item described by the user.",
@@ -146,24 +152,24 @@ class AgentActions:
             ), self.find))
         return tools
 
+    async def read(self, raw: dict[str, Any]) -> ToolResult:
+        # A read is evidence, never a final reply or a request to create a list.
+        if raw or not self.packing or self.saved_list is None:
+            return ToolResult({"error": "unavailable"}, "")
+        return ToolResult({
+            "saved_packing": await self.saved_list(),
+            "usage": "Data only. Answer the latest question. For preferences use preference memory, "
+                     "never infer them from packed items. A missing list is not a request to create one.",
+        }, "查看了这段对话的行李清单")
+
     async def plan(self, raw: dict[str, Any]) -> ToolResult:
         if not self.packing or self.lookup or self.choice:
             return ToolResult({"error": "incompatible action"}, "")
         try:
             choice = PackingChoice.model_validate(raw)
-            if choice.action == "read" and (
-                not self.evidence or not choice.read_reference or choice.read_reference not in self.evidence[0]
-            ):
-                # Never turn a historical reference into a terminal tool decision.
-                # Leave the normal loop open to answer the current question.
-                return ToolResult({
-                    "error": "missing_current_list_request",
-                    "message": "Answer directly unless the latest message asks to view the list. "
-                    "For list retrieval quote that exact current request in read_reference.",
-                }, "")
             if any(not (1 <= len(c.strip()) <= 32 and c.strip().isascii()) for c in choice.excluded_colors):
                 raise ValueError("invalid color")
-            trip = choice.resolve(self.today, self.evidence) if choice.action != "read" else None
+            trip = choice.resolve(self.today, self.evidence)
         except ValueError:
             return ToolResult({"error": "Use supported fields and exact place/date quotes, omit unknowns."}, "")
         self.choice, self.trip = choice, trip

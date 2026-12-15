@@ -83,8 +83,9 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 assert result.content["selected"] == "draft"
                 return ToolAskAnswer("", 21)
             if question == RECALL:
-                rejected = await execute("plan_packing", {"action": "read", "read_reference": "帮我打包"})
-                assert rejected.content.get("error")
+                assert "get_saved_packing" in names
+                evidence = await execute("get_saved_packing", {})
+                assert "苏州" in evidence.content["saved_packing"]
                 return answer("你说过喜欢蓝色。", turn_kind="question",
                               trip_intent={"is_trip": True, "duration_days": 5})
             if question in (CHAT, PREFERENCE):
