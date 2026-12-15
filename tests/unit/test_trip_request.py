@@ -10,6 +10,7 @@ from app.application.ask.trip_request import (
     parse_itinerary_reply,
     parse_trip_request,
     pending_trip_context,
+    restore_trip,
     trip_from_context,
 )
 
@@ -37,7 +38,9 @@ def test_other_requests_are_not_misrouted(message):
 
 
 @pytest.mark.parametrize("message", [
-    "下周五去苏州旅游5天，帮我打包",
+    "下周五或下周六去苏州旅游5天，帮我打包",
+    "下周末去苏州旅游5天，帮我打包",
+    "不是下周三去苏州旅游5天，帮我打包",
     "下周去苏州旅行5天，帮我打包，不带鞋",
     "下周去苏州旅行5天，打包，气温4度",
 ])
@@ -98,3 +101,18 @@ def test_cancelled_or_complex_trip_is_not_silently_planned():
     pending = parse_conversational_trip("去苏州旅行，帮我打个包，不带鞋", DAY)
     assert pending is not None and pending.needs_clarification
     assert continue_conversational_trip(pending, "3天，后天出发", DAY) is None
+
+
+@pytest.mark.parametrize(("day", "target"), [
+    ("下周一", 21), ("下周三", 23), ("下星期五", 25), ("下周日", 27), ("下礼拜天", 27),
+])
+def test_specific_weekday_and_legacy_pending_trip(day: str, target: int) -> None:
+    text = f"我{day}去苏州旅游三天，帮我打个包吧"
+    trip = parse_conversational_trip(text, date(2026, 12, 15))
+    assert trip is not None and not trip.needs_clarification and not trip.date_assumed
+    assert (trip.destination, trip.days, trip.departure) == ("苏州", 3, date(2026, 12, target))
+    pending = {"departure": "2026-12-21", "date_assumed": True, "needs_clarification": True,
+               "scene": "casual", "destination": "苏州", "days": 3}
+    assert restore_trip(pending, text) == trip
+    followup = parse_itinerary_reply(day + "出发", DAY)
+    assert followup is not None and followup.departure == trip.departure

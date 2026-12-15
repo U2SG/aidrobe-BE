@@ -147,6 +147,9 @@ class AskTripIntent(BaseModel):
 
     is_trip: bool
     duration_days: int | None = None
+    destination: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    departure_date: DateValue | None = Field(default=None, exclude_if=lambda value: value is None)
+    scene: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AskToolUse(BaseModel):

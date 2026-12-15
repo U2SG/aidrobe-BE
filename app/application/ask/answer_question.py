@@ -71,6 +71,7 @@ from app.application.ask.trip_request import (
     parse_itinerary_reply,
     parse_trip_request,
     pending_trip_context,
+    restore_trip,
     trip_from_context,
 )
 from app.application.ask.wardrobe_context import (
@@ -380,6 +381,9 @@ class TripIntent:
 
     is_trip: bool
     duration_days: int | None = None
+    destination: str | None = None
+    departure_date: date | None = None
+    scene: str | None = None
 
 
 @dataclass(frozen=True)
@@ -932,6 +936,17 @@ def _summarize_old_messages(messages: list[AskMessage]) -> str | None:
     return " | ".join(reversed(parts)) or None
 
 
+def saved_trip_intent(context: dict[str, Any] | None, question: str) -> TripIntent | None:
+    intent = _extract_trip_intent(context or {})
+    if intent is None:
+        return None
+    pending = restore_trip((context or {}).get("pending_trip"), question)
+    if pending is None:
+        return intent
+    return TripIntent(True, pending.days, pending.destination,
+                      None if pending.date_assumed else pending.departure, pending.scene)
+
+
 async def _replay_ask(service: StylingService, saved: AskSession) -> AskResult:
     context = saved.context or {}
     conversation_data = context.get("conversation", {})
@@ -948,7 +963,7 @@ async def _replay_ask(service: StylingService, saved: AskSession) -> AskResult:
         tokens_used=saved.tokens_used or 0,
         deltas=ConversationDeltas(raw_deltas.get("reasoning"), raw_deltas.get("applied_constraints", [])),
         effective_locale=str(context.get("response_locale", "zh-CN")),
-        trip_intent=_extract_trip_intent(context),
+        trip_intent=saved_trip_intent(context, saved.question),
         used=[ToolUse(str(entry["tool"]), str(entry["summary"])) for entry in used if isinstance(entry, dict)],
         tool_trace=[ToolTrace(**{key: entry[key] for key in trace_fields})
                     for entry in context.get("tool_trace", [])
@@ -1124,7 +1139,7 @@ async def _answer_trip_turn(
                     continue
                 row = prior_rows.get(message.ask_session_id)
                 prior_context = (row.context or {}) if row is not None else {}
-                pending_state = trip_from_context(prior_context.get("pending_trip"))
+                pending_state = restore_trip(prior_context.get("pending_trip"), message.content)
                 if pending_state is None and is_trip_continuation(question):
                     pending_state = trip_from_context(prior_context.get("resolved_trip"))
                 if pending_state is not None:
@@ -1164,7 +1179,8 @@ async def _answer_trip_turn(
         if (
             not trip.needs_clarification and existing is not None
             and existing.destination == trip.destination and existing.days == trip.days
-            and existing.departure_date == trip.departure and existing.scenes == [trip.scene]
+            and existing.departure_date == trip.departure and existing.scenes
+            and all(scene == trip.scene for scene in existing.scenes)
             and (trip.departure is None or trip.departure >= today)
         ):
             answer_text = await read_saved_packing_answer(
@@ -1174,7 +1190,10 @@ async def _answer_trip_turn(
             trip.departure is None or trip.departure < today
         ):
             # Ask just for genuinely missing/conflicting fields; retain known duration.
-            intent = TripIntent(is_trip=True, duration_days=trip.days)
+            intent = TripIntent(
+                is_trip=True, duration_days=trip.days, destination=trip.destination, scene=trip.scene,
+                departure_date=None if trip.date_assumed else trip.departure,
+            )
             if trip.needs_clarification or (trip.departure is not None and trip.departure < today):
                 answer_text = (
                     "I've got the trip in mind. Let's confirm the itinerary and special requirements "

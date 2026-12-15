@@ -181,6 +181,8 @@ class GeneratePackingList:
                     )
                 return existing
 
+        if expected_revision == 0 and request_id is None:
+            raise FriendlyException(error_codes.VALIDATION_ERROR, "Ask packing requires a request ID", 422)
         source = await self._resolve_design_source(user_id, conversation_id, expected_revision)
         candidates = await self.repository.list_candidate_items(user_id)
 
@@ -200,6 +202,7 @@ class GeneratePackingList:
             return await self._generate_with_planner(
                 user_id, destination, days, scenes, weather_hint, departure_date, candidates, locale, source, request,
                 prepare_only=prepare_only,
+                ask_conversation_id=conversation_id if expected_revision == 0 else None,
             )
 
         by_category: dict[str, list[WardrobeItem]] = {}
@@ -255,6 +258,10 @@ class GeneratePackingList:
             raise FriendlyException(error_codes.NOT_FOUND, "Conversation not found", 404)
         if expected_revision is not None and expected_revision != conversation.styling_revision:
             raise conflict()
+        # An explicit zero is a plain Ask turn without a saved outfit. Never
+        # downgrade a stale design revision, or infer this from an omitted value.
+        if expected_revision == 0:
+            return None
         current = await service.current(conversation.id)
         if current is None:
             raise conflict("Save an outfit version before planning this trip.")
@@ -309,6 +316,7 @@ class GeneratePackingList:
         request: _PackingRequest | None,
         *,
         prepare_only: bool = False,
+        ask_conversation_id: uuid.UUID | None = None,
     ) -> PackingList:
         # Lazy import breaks the planner<->generate import cycle (planner imports
         # SCENE_CATEGORIES from this module at load time).
@@ -326,6 +334,8 @@ class GeneratePackingList:
         session = self.repository.session
         settings = get_settings()
         daily_weather = await self._destination_forecast(destination, departure_date, days)
+        if ask_conversation_id is not None:
+            await StylingService(session, user_id).lock_conversation(ask_conversation_id, 0)
         saved_outfit: tuple[int, list[str]] | None = None
         if source is not None:
             revision = source.outfit_revision
@@ -425,7 +435,7 @@ class GeneratePackingList:
         packing_list = PackingList(
             id=request.packing_list_id if request is not None else uuid.uuid4(),
             user_id=user_id,
-            conversation_id=source.outfit_revision.conversation_id if source else None,
+            conversation_id=source.outfit_revision.conversation_id if source else ask_conversation_id,
             styling_revision_id=source.outfit_revision.id if source else None,
             destination=destination,
             days=days,

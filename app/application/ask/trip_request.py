@@ -15,6 +15,15 @@ _DURATION = re.compile(
 _ZH_DAYS = {word: i for i, word in enumerate("一二三四五六七八九十", start=1)} | {"两": 2}
 _CITY = re.compile(r"(?:去|到)([\u4e00-\u9fff]{1,12}?)(?:玩(?:一圈)?|旅游|旅行|出差|度假|[，。！、,]|$)")
 _EN_CITY = re.compile(r"\b(?:to|in) ([A-Za-z][A-Za-z -]{0,40}?)(?= for | on | next |[,.!?]|$)", re.I)
+_NEXT_WEEKDAY = re.compile(r"(?<!下)下(?:周|星期|礼拜)([一二三四五六日天])")
+_WEEKDAYS = "一二三四五六日天"
+
+
+def _next_weekday(local_day: date, weekday: str) -> date:
+    monday = local_day + timedelta(days=7 - local_day.weekday())
+    return monday + timedelta(days=min(_WEEKDAYS.index(weekday), 6))
+
+
 _ISO = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 _CONFIRM = re.compile(
     r"^(?:就是|是|对[，, ]*就是|对[，, ]*是)?(?:旅游|旅行|休闲旅游|休闲旅行)(?:啊|呀|吧|嘛|的)?[。！! ]*$"
@@ -96,6 +105,8 @@ def parse_trip_request(
         dates.add(local_day + timedelta(days=1))
     if "后天" in question:
         dates.add(local_day + timedelta(days=2))
+    for weekday in _NEXT_WEEKDAY.findall(question):
+        dates.add(_next_weekday(local_day, weekday))
     assumed = False
     if not dates and ("下周" in question or re.search(r"\bnext week\b", question, re.I)):
         dates.add(local_day + timedelta(days=7 - local_day.weekday()))
@@ -104,13 +115,16 @@ def parse_trip_request(
     # Exact day unspecified is okay, but don't silently guess a conflicting date,
     # multiple destinations, or more elaborate itinerary constraints.
     complex_date = bool(re.search(
-        r"下周[一二三四五六日天末]|周[一二三四五六日天末]出发|星期[一二三四五六日天]|"
+        r"下下(?:周|星期|礼拜)|下周末|(?<!下)(?:周|星期|礼拜)[一二三四五六日天末]|"
+        r"(?:不是|不要|不在|改到)[^，。；]{0,8}下(?:周|星期|礼拜)|"
         r"\d{1,2}月\d{1,2}[日号]|\d{1,2}号出发|大后天|"
         r"(?:不是|不要|不在|改到)[^，。；]{0,8}(?:明天|下周|后天|今天)|"
         r"\b(?:next (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
         r"not tomorrow|not next week)\b",
         question, re.I,
     ))
+    if complex_date or invalid_date:
+        departure, assumed = None, False
     scene = "business" if "出差" in question or re.search(r"\bbusiness trip\b", question, re.I) else "casual"
     if inherited and leisure_confirmation:
         scene = "casual"
@@ -130,7 +144,7 @@ _REPLY_PLACE = re.compile(
     r"([\u4e00-\u9fff]{2,12}?)(?:玩|旅游|旅行|度假|出差)?"
 )
 _REPLY_DURATION = re.compile(r"(?:待|玩|住|去)?(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*天(?:左右|吧)?")
-_REPLY_DATE = re.compile(r"(?:今天|明天|后天|\d{4}-\d{2}-\d{2})(?:出发|走)?")
+_REPLY_DATE = re.compile(r"(?:今天|明天|后天|下(?:周|星期|礼拜)[一二三四五六日天]|\d{4}-\d{2}-\d{2})(?:出发|走)?")
 _REPLY_ARRIVAL = re.compile(r"(早上|上午|中午|下午|晚上|晚间|凌晨)(?:到达|抵达|到)")
 _REPLY_BARE_PLACE = re.compile(r"[\u4e00-\u9fff]{2,8}")
 
@@ -161,6 +175,9 @@ def parse_itinerary_reply(question: str, local_day: date) -> TripRequest | None:
             if departure is not None:
                 return None
             raw = part.removesuffix("出发").removesuffix("走")
+            if weekday := _NEXT_WEEKDAY.fullmatch(raw):
+                departure = _next_weekday(local_day, weekday.group(1))
+                continue
             offsets = {"今天": 0, "明天": 1, "后天": 2}
             try:
                 departure = local_day + timedelta(days=offsets[raw]) if raw in offsets else date.fromisoformat(raw)
@@ -256,6 +273,19 @@ def trip_from_context(raw: object) -> TripRequest | None:
     )
 
 
+def restore_trip(raw: object, question: str) -> TripRequest | None:
+    """Recover pre-fix weekday drafts relative to their stored Monday, never to the day of reopening."""
+    trip = trip_from_context(raw)
+    if (
+        trip and trip.date_assumed and trip.needs_clarification and trip.departure
+        and trip.departure.weekday() == 0 and _NEXT_WEEKDAY.search(question)
+    ):
+        parsed = parse_conversational_trip(question, trip.departure - timedelta(days=7))
+        if parsed and parsed.destination == trip.destination and parsed.days == trip.days:
+            return parsed
+    return trip
+
+
 def companion_trip_voice(
     locale: str, trip: TripRequest, *, pieces: int, planned_days: int,
     missing_shoes: bool, missing_outerwear: bool, weather_summary: str | None,
@@ -280,6 +310,8 @@ def companion_trip_voice(
     lines = [f"去{place}{purpose}{trip.days}天，我先帮你搭一份能互相配着穿的行李草稿。"]
     if trip.date_assumed and trip.departure:
         lines.append(f"你说下周，我暂按{trip.departure.month}月{trip.departure.day}日出发，等你确定日期再调整。")
+    elif trip.departure:
+        lines.append(f"{trip.departure.month}月{trip.departure.day}日出发。")
     if pieces:
         lines.append(f"从你已有的衣橱挑了{pieces}件，先排了{planned_days}天的衣物，不用每一天都带一整套新的。")
     else:

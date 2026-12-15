@@ -519,6 +519,35 @@ async def test_linked_trip_restores_the_actual_saved_selection(
     assert await packing_generate.load_conversation_packing_list(db_session, uuid.uuid4(), conversation.id) is None
 
 
+async def test_ask_trip_without_styling_restores_and_retries(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_planner(monkeypatch, designer_sessions=True)
+    owner, other = uuid.uuid4(), uuid.uuid4()
+    await _ensure_user(db_session, owner)
+    await _ensure_user(db_session, other)
+    conversation = await StylingService(db_session, owner).conversations.create_conversation(user_id=owner)
+    for kind in ("top", "bottom", "shoes"):
+        await _seed_item(db_session, owner, kind)
+    headers = {"X-User-Id": str(owner)}
+    payload = {
+        "destination": "苏州", "departure_date": "2026-12-23", "days": 3, "scenes": ["casual"] * 3,
+        "conversation_id": str(conversation.id), "expected_revision": 0, "request_id": str(uuid.uuid4()),
+    }
+    async with _client(_build_app(db_session)) as client:
+        foreign = await client.post("/v1/packing-lists", headers={"X-User-Id": str(other)}, json=payload)
+        assert foreign.status_code == 404
+        created = await client.post("/v1/packing-lists", headers=headers, json=payload)
+        assert created.status_code == 200, created.text
+        trip = created.json()
+        assert trip["conversation_id"] == str(conversation.id) and trip["styling_revision_id"] is None
+        assert trip["departure_date"] == "2026-12-23" and trip["destination"] == "苏州"
+        again = await client.post("/v1/packing-lists", headers=headers, json=payload)
+        assert again.json() == trip
+        saved = await packing_generate.load_conversation_packing_list(db_session, owner, conversation.id)
+        assert saved is not None and str(saved.id) == trip["packing_list_id"]
+
+
 async def test_linked_trip_requires_owned_current_saved_outfit(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -552,6 +581,11 @@ async def test_linked_trip_requires_owned_current_saved_outfit(
             json={**payload, "expected_revision": revision.revision + 1},
         )
         assert stale.status_code == 409
+        plain = await client.post(
+            "/v1/packing-lists", headers=owner_headers,
+            json={**payload, "expected_revision": 0, "request_id": str(uuid.uuid4())},
+        )
+        assert plain.status_code == 409
         wrong_scene = await client.post(
             "/v1/packing-lists", headers=owner_headers, json={**payload, "scenes": ["business"]},
         )
