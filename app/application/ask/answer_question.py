@@ -84,7 +84,7 @@ from app.application.ask.wardrobe_context import (
 from app.application.cost_guard import assert_within_quota
 from app.application.llm_prompts.assemble import assemble_system_prompt
 from app.application.llm_prompts.persona import ask_companion_voice, stylist_persona
-from app.application.llm_prompts.preference_memory import render_preferences
+from app.application.llm_prompts.preference_memory import render_preferences, render_stated_preferences
 from app.application.llm_prompts.reasoning_policy import reasoning_policy
 from app.application.llm_prompts.response_contracts import (
     agent_reply_contract,
@@ -1847,7 +1847,7 @@ async def answer_question(
     preference_memory: dict[str, list[dict[str, Any]]] = {}
     if settings.ENABLE_PREFERENCE_MEMORY:
         preference_memory = await read_preference_memory(
-            SqlAlchemyPreferenceMemoryRepository(session), user_id,
+            SqlAlchemyPreferenceMemoryRepository(session), user_id, include_provenance=agent_routing,
             scene=design_constraints.scene if designing and not optional_design else (context or {}).get("scene"),
             target_date=design_constraints.target_date if designing and not optional_design else local_today,
             overrides=(
@@ -2122,6 +2122,8 @@ async def answer_question(
         composed_prompt = system_prompt + butler.prompt_context
         if agent is not None:
             composed_prompt += "\n" + agent.prompt
+        if agent_routing and (stated := render_stated_preferences(preference_memory, ctx.locale)):
+            composed_prompt += "\n" + stated
         prompt_state = conversation_context
         logger.info(
             "ask.prompt.composed",

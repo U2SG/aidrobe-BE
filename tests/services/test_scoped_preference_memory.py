@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.application.llm_prompts.preference_memory import render_stated_preferences
 from app.application.preferences.memory import (
     SOURCE_EXPLICIT,
     SOURCE_FEEDBACK,
@@ -377,3 +378,25 @@ async def test_parallel_new_conversations_can_write_memory_without_fk_lock_upgra
             assert {row.preference_value for row in rows} == {"red", "navy"}
     finally:
         await engine.dispose()
+
+
+async def test_recall_distinguishes_explicit_memory_from_inference_and_respects_forgetting(
+    db_session: AsyncSession,
+) -> None:
+    user, repo = await _setup(db_session)
+    explicit = await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="blue",
+        polarity="positive", confidence=0.4, source=SOURCE_EXPLICIT,
+    )
+    await record_preference(
+        repo, user_id=user.id, preference_type="color", preference_value="red",
+        polarity="negative", confidence=0.4, source=SOURCE_FEEDBACK,
+    )
+    memory = await read_preference_memory(repo, user.id, include_provenance=True)
+    assert memory["negative"] and memory["positive"]
+    facts = render_stated_preferences(memory, "zh")
+    assert "blue" in facts and "red" not in facts
+    assert not render_stated_preferences(await read_preference_memory(repo, user.id), "en")
+    assert await repo.soft_delete(user.id, explicit.id)
+    memory = await read_preference_memory(repo, user.id, include_provenance=True)
+    assert memory["negative"] and not render_stated_preferences(memory, "zh")

@@ -278,6 +278,7 @@ async def read_preference_memory(
     target_date: date | None = None,
     overrides: Sequence[Mapping[str, str]] = (),
     now: datetime | None = None,
+    include_provenance: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Compact `{"positive": [...], "negative": [...]}` view for prompts.
 
@@ -291,11 +292,15 @@ async def read_preference_memory(
     positive: list[dict[str, Any]] = []
     negative: list[dict[str, Any]] = []
     for row in rows:
-        entry = {
+        entry: dict[str, Any] = {
             "type": row.preference_type,
             "value": row.preference_value,
             "confidence": float(row.confidence),
         }
+        if include_provenance:
+            # Do not supply the original message, its ID or revoked history.
+            entry["explicit"] = row.source == SOURCE_EXPLICIT
+            entry["scope"] = dict(row.scope or {})
         if row.polarity == "positive" and len(positive) < _MAX_PER_POLARITY:
             positive.append(entry)
         elif row.polarity == "negative" and len(negative) < _MAX_PER_POLARITY:

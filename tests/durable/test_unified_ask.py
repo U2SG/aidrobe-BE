@@ -84,6 +84,7 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                 return ToolAskAnswer("", 21)
             if question == RECALL:
                 assert "get_saved_packing" in names
+                assert "用户亲口说过" in system_prompt and '"value":"blue","polarity":"positive"' in system_prompt
                 evidence = await execute("get_saved_packing", {})
                 assert "苏州" in evidence.content["saved_packing"]
                 return answer("你说过喜欢蓝色。", turn_kind="question",
