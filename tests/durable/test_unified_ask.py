@@ -4,6 +4,9 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import httpx
+import pytest
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from temporalio.testing import ActivityEnvironment
@@ -11,10 +14,16 @@ from temporalio.testing import ActivityEnvironment
 from app.application.durable.plugin import AidrobePlugin
 from app.application.durable.runtime import RunRef
 from app.application.ports.llm import ToolAskAnswer
-from app.application.ports.llm_context import SELF_CORRECTION_POLICY_VERSION, current_ask_execution_policy
+from app.application.ports.llm_context import (
+    SELF_CORRECTION_POLICY_VERSION,
+    ProviderRequestLedgerError,
+    current_ask_execution_policy,
+)
 from app.config.settings import get_settings
 from app.infrastructure.durable.control import admit
+from app.infrastructure.durable.provider_request_ledger import DurableProviderRequestRecorder
 from app.infrastructure.durable.runtime_activities import RuntimeActivities
+from app.infrastructure.llm.qwen_llm import QwenLlm
 from app.infrastructure.persistence.models.ask_conversation import AskConversation
 from app.infrastructure.persistence.models.user import User, UserSettings
 from app.infrastructure.persistence.models.wardrobe import WardrobeItem
@@ -329,5 +338,157 @@ async def test_single_thread_switches_capabilities_without_changing_prior_design
                     SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
                 """), {"conv": conv}) == revision
         assert calls == [DESIGN, CHAT, LOOKUP_MIXED, PREFERENCE, EDIT, ADD, REMOVE, MIX_ADD, MIX_REMOVE]
+    finally:
+        await engine.dispose()
+
+@pytest.mark.parametrize("crash_after_skip", [False, True])
+async def test_real_tool_loop_completes_unfinished_outfit_in_one_durable_run(
+    postgres_url, monkeypatch, crash_after_skip,
+):
+    """Exercise the real adapter, provider ledger, live verifier and commit fence."""
+    settings = get_settings()
+    for key, value in {
+        "ENABLE_ASK_AIDROBE": True, "ENABLE_ASK_TOOLS": True, "ENABLE_ASK_CONVERSATIONS": True,
+        "ENABLE_DESIGNER_SESSIONS": True, "ENABLE_ASK_STRUCTURED_OUTPUT": True, "ENABLE_COST_GUARD": False,
+        "LLM_PROVIDER": "qwen", "LLM_ROUTING_MODE": "static", "QWEN_API_KEY": "fixture",
+        "ASK_DURABLE_MAX_TOTAL_TOKENS": 36000, "ASK_DURABLE_MAX_ROUNDS": 8,
+        "ASK_DURABLE_MAX_OUTPUT_TOKENS_PER_ROUND": 4096, "DURABLE_CANONICAL_ANSWER_STREAM_ENABLED": True,
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+
+    owner, conv, thread, run = uuid4(), uuid4(), str(uuid4()), str(uuid4())
+    item_ids = [uuid4() for _ in range(3)]
+    question = "室内和朋友聚会，帮我搭一套白色上衣、黑色裤子和黑鞋。"
+    rejected_prose = "这是一套尚未核验的搭配。"
+    final_prose = "让[[item:1]]和其他单品形成黑白对比。"
+    positions = [1, 2, 3]
+    seen = []
+    actual_httpx = httpx.AsyncClient
+
+    def answer(content):
+        return {"role": "assistant", "content": json.dumps({
+            "answer": content, "reply_kind": "outfit", "referenced_items": positions,
+        }, ensure_ascii=False)}
+
+    def call(name, args, call_id):
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "id": call_id, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+        }]}
+
+    async def provider(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        index = len(seen)
+        offered = {tool["function"]["name"] for tool in body.get("tools", [])}
+        if index == 1:
+            assert "update_design_brief" in offered
+            message = answer(rejected_prose)
+        elif index == 2:
+            assert "UNVERIFIED" in body["messages"][0]["content"]
+            assert "update_design_brief" in offered
+            assert body["tool_choice"] == "auto"
+            message = call("update_design_brief", {"goal": question, "scene": "casual"}, "setup")
+        elif index == 3:
+            assert "validate_outfit" in offered
+            message = call("validate_outfit", {"positions": positions}, "verify")
+        elif index == 4:
+            assert not offered
+            message = answer(final_prose)
+        else:
+            raise AssertionError("Unexpected repeated or unnecessary provider request")
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 1200, "completion_tokens": 100, "total_tokens": 1300},
+        })
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: actual_httpx(transport=httpx.MockTransport(provider), **kw))
+    if crash_after_skip:
+        original_received = DurableProviderRequestRecorder.response_received
+        interrupted = False
+
+        async def receive_then_crash(self, request_attempt_id, **kwargs):
+            nonlocal interrupted
+            await original_received(self, request_attempt_id, **kwargs)
+            if not interrupted and (kwargs.get("assistant_message") or {}).get("execution_continuation") == "setup":
+                interrupted = True
+                raise RuntimeError("simulated interruption after correction checkpoint")
+
+        monkeypatch.setattr(DurableProviderRequestRecorder, "response_received", receive_then_crash)
+
+    engine = create_async_engine(postgres_url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    runtime = RuntimeActivities(factory, AidrobePlugin(lambda: QwenLlm(settings), lambda: None))
+    env = ActivityEnvironment()
+    try:
+        async with factory.begin() as db:
+            db.add(User(id=owner))
+            await db.flush()
+            db.add(UserSettings(user_id=owner, locale="zh-CN", timezone="UTC"))
+            db.add(AskConversation(id=conv, user_id=owner, styling_revision=0, message_count=0))
+            for ident, (slot, color) in zip(item_ids, [
+                ("top", "white"), ("bottom", "black"), ("shoes", "black"),
+            ], strict=True):
+                db.add(WardrobeItem(
+                    id=ident, user_id=owner, title=f"{color} {slot}", category=slot, color_main=color,
+                    status="wearable", fit_status="unknown", season_tags={"tags": ["all_season"]},
+                    formality_score=30, material="cotton",
+                ))
+        async with factory.begin() as db:
+            await admit(db, owner, thread, {
+                "threadId": thread, "runId": run,
+                "messages": [{"id": "q", "role": "user", "content": question}],
+            }, [{"aggregate_type": "ask_conversation", "aggregate_id": str(conv),
+                 "expected_revision": 0}], run, register_thread=True)
+            workflow = await db.scalar(text("""
+                SELECT workflow_id FROM agent_runs WHERE tenant_id=:owner AND run_id=:run
+            """), {"owner": owner, "run": run})
+        ref = RunRef(str(owner), thread, run, workflow, 0)
+        assert await env.run(runtime.prepare, ref) == "ready"
+        if crash_after_skip:
+            with pytest.raises(ProviderRequestLedgerError):
+                await env.run(runtime.decide, ref)
+            assert len(seen) == 1
+            async with runtime.transaction(ref) as db:
+                assert await db.scalar(text("""
+                    SELECT styling_revision FROM ask_conversations WHERE id=:conv
+                """), {"conv": conv}) == 0
+                assert await db.scalar(text("""
+                    SELECT count(*) FROM ask_sessions WHERE user_id=:owner
+                """), {"owner": owner}) == 0
+                assert await db.scalar(text("""
+                    SELECT assistant_message->>'execution_continuation' FROM agent_provider_requests WHERE run_id=:run
+                """), {"run": run}) == "setup"
+        assert await env.run(runtime.decide, ref) == "committed"
+        assert await env.run(runtime.decide, ref) == "committed"
+        assert await env.run(runtime.narrate, ref) == "committed"
+        assert await env.run(runtime.settle, ref, "committed") == "completed"
+        assert len(seen) == 4
+        async with runtime.transaction(ref) as db:
+            result = (await db.execute(text("""
+                SELECT answer,item_refs,context,tokens_used FROM ask_sessions WHERE user_id=:owner
+            """), {"owner": owner})).mappings().one()
+            assert set(result["item_refs"]) == {str(ident) for ident in item_ids}
+            assert result["context"]["failure_reason"] is None
+            assert result["context"]["narration_source"] == "provider_narration"
+            assert result["tokens_used"] == 5200
+            assert rejected_prose not in result["answer"] and "[[item:" not in result["answer"]
+            assert await db.scalar(text("""
+                SELECT styling_revision FROM ask_conversations WHERE id=:conv
+            """), {"conv": conv}) == 1
+            assert await db.scalar(text("""
+                SELECT count(*) FROM ask_styling_revisions WHERE conversation_id=:conv
+            """), {"conv": conv}) == 1
+            receipts = (await db.execute(text("""
+                SELECT round_number,round_status,assistant_message,status,tokens_used
+                FROM agent_provider_requests WHERE run_id=:run AND operation='tool_round'
+                ORDER BY round_number
+            """), {"run": run})).mappings().all()
+            assert [row["round_number"] for row in receipts] == [1, 2, 3, 4]
+            assert sum(row["tokens_used"] for row in receipts) == 5200
+            assert all(row["status"] == "consumed" for row in receipts)
+            assert receipts[0]["assistant_message"]["execution_continuation"] == "setup"
+            assert all(row["assistant_message"]["content"] == "" for row in receipts)
+            assert rejected_prose not in json.dumps([row["assistant_message"] for row in receipts], ensure_ascii=False)
     finally:
         await engine.dispose()

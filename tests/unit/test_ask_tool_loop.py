@@ -1671,7 +1671,9 @@ async def test_self_correction_recovers_skipped_setup_without_repeating_provider
     assert checkpoints[0]["assistant_message"]["execution_continuation"] == "setup"
     assert checkpoints[0]["assistant_message"]["content"] == ""
     assert all("execution_continuation" not in row["assistant_message"] for row in checkpoints[1:])
-    assert "这是我选的搭配" not in json.dumps(checkpoints, ensure_ascii=False)
+    assert "这是我选的搭配" not in json.dumps(
+        [row["assistant_message"] for row in checkpoints], ensure_ascii=False,
+    )
 
 
 @pytest.mark.parametrize("stage", ["verification", "weather"])

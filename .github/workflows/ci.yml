@@ -136,6 +136,12 @@ jobs:
         run: uv sync --group dev --frozen
       - name: Run deterministic Designer scenario matrix
         run: make designer-eval
+      - name: Verify Ask corrective execution and durable commit
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: >-
+          uv run pytest -q tests/unit/test_ask_tool_loop.py tests/unit/test_openai_tool_loop.py
+          tests/durable/test_unified_ask.py
       - name: Upload Designer evaluation report
         if: always()
         uses: actions/upload-artifact@v4
