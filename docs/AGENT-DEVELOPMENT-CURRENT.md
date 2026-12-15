@@ -366,3 +366,19 @@ normal chat, read-only tools and native Responses continuation. Full CI
 and isolated real-provider acceptance remain release gates. This does
 not repair every possible semantic error or authorize changes inferred
 solely from an ambiguous user message.
+
+
+Runtime/19 validation follow-up: the initial recovery CI failures were in a
+test-only serialization assertion (UUID in an in-memory receipt record), not
+the corrective execution. The four interruption variants reached the same
+verified result without replaying paid requests. Scope the assertion to the
+actual persisted assistant-message JSON. The existing Designer CI job now
+runs targeted Ask tool-loop and durable-commit regressions, including native
+Responses continuation and the real Qwen adapter with an injected HTTP
+response and PostgreSQL-backed receipt/commit checks. Both the uninterrupted
+and interrupted first-response scenarios verify exact item ownership,
+one committed styling revision, four provider receipts, and 5200 charged
+tokens. This focused check passed on 11bc5c7; the final lint-only correction
+must still pass the complete CI. Runtime code remains identical to the
+isolated real-provider acceptance on 88d6da4 (three consecutive exact
+selections, no naturally occurring skipped-tool response).
